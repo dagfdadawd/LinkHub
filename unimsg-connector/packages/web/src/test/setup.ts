@@ -1,4 +1,9 @@
 import '@testing-library/jest-dom/vitest';
+import { configure } from '@testing-library/react';
+
+// 默认 1000ms 的 waitFor 在冷启动 / 慢速 CI runner 上会把「渲染慢」误报成断言失败
+// （antd Modal + CSS-in-JS 首帧较慢）。放宽到 5s，真实失败仍在 5s 内快速暴露。
+configure({ asyncUtilTimeout: 5000 });
 
 // AntD 组件在 jsdom 下需要 matchMedia
 if (!window.matchMedia) {

@@ -573,6 +573,8 @@ describe('微信按需拉取（4.x）', () => {
     fireEvent.change(screen.getByLabelText('聊天名称'), { target: { value: '同名会话' } });
     fireEvent.click(screen.getByRole('button', { name: '导入消息' }));
     const panel = await screen.findByTestId('detail-panel');
+    // 导入完成后要等导航与选中态落地（慢速 CI 上详情面板会先沿用旧选中消息渲染一帧）
+    await within(panel).findByText('微信原文摘录 · 发送人未知');
     expect(within(panel).getByText('微信原文摘录 · 发送人未知')).toBeVisible();
     expect(within(panel).getByText(/导入时间/)).toBeVisible();
     expect(within(panel).getByText('只读')).toBeVisible();
