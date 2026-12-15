@@ -48,7 +48,7 @@ vi.mock('../store', () => ({
       event: 'received',
       status: MsgStatus.RECEIVED,
       at: '2026-01-01T00:00:00.000Z',
-      detail: `回放 ${id}`,
+      detail: `发送记录 ${id}`,
     }] })),
   },
 }));
@@ -121,22 +121,22 @@ describe('AppShell 顶栏布局', () => {
   });
 });
 
-describe('设置中的全链路回放', () => {
-  it('主导航和命令面板都通过设置访问回放', () => {
+describe('设置中的发送记录', () => {
+  it('主导航和命令面板都通过设置访问发送记录', () => {
     renderShell();
     const navigation = screen.getByRole('navigation', { name: '主导航' });
-    expect(within(navigation).queryByRole('link', { name: /回放/ })).toBeNull();
+    expect(within(navigation).queryByRole('link', { name: /发送记录/ })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: '打开命令面板' }));
-    expect(screen.queryByRole('option', { name: /回放/ })).toBeNull();
+    expect(screen.queryByRole('option', { name: /发送记录/ })).toBeNull();
     fireEvent.click(screen.getByRole('option', { name: '个人设置' }));
-    fireEvent.click(screen.getByRole('tab', { name: '链路回放' }));
+    fireEvent.click(screen.getByRole('tab', { name: '发送记录' }));
 
     const settings = screen.getByRole('dialog', { name: '设置' });
-    expect(within(settings).getByRole('heading', { name: '全链路回放' })).toBeInTheDocument();
+    expect(within(settings).getByRole('heading', { name: '发送记录' })).toBeInTheDocument();
   });
 
-  it('打开指定消息的回放后，关闭设置会回到同一个会话', async () => {
+  it('打开指定消息的发送记录后，关闭设置会回到同一个会话', async () => {
     const at = '2026-01-01T00:00:00.000Z';
     const message: UnifiedMessage = {
       traceId: 't-2', platform: Platform.FEISHU, externalId: 'm-2',
@@ -147,7 +147,7 @@ describe('设置中的全链路回放', () => {
     try {
       renderShell('/inbox/t-2?preview=groups&settings=trace&traceId=t-2');
       const settings = within(screen.getByRole('dialog', { name: '设置' }));
-      expect(await settings.findByText('回放 t-2')).toBeInTheDocument();
+      expect(await settings.findByText('发送记录 t-2')).toBeInTheDocument();
       fireEvent.click(settings.getByRole('button', { name: '完成' }));
       expect(screen.getByText('inbox-content /inbox/t-2?preview=groups')).toBeInTheDocument();
     } finally {

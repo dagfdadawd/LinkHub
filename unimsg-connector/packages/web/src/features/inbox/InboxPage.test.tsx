@@ -340,11 +340,11 @@ describe('首启提示按当前账号与实际部署显示', () => {
     mockState({ health: isolated });
     renderInboxPage();
     const guide = screen.getByTestId('first-run-guide');
-    expect(within(guide).getByText(/连接自己的邮箱或钉钉/)).toBeInTheDocument();
-    expect(within(guide).queryByTestId('first-run-mode-feishu')).toBeNull();
+    expect(within(guide).getByText(/连接自己的邮箱、钉钉或飞书/)).toBeInTheDocument();
+    expect(within(guide).getByTestId('first-run-mode-feishu')).toBeInTheDocument();
     expect(within(guide).queryByTestId('first-run-mode-wechat')).toBeNull();
     expect(screen.queryByText(/先归到主人|导入微信聊天|三平台/)).toBeNull();
-    expect(screen.getByRole('button', { name: '连接邮箱或钉钉' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '连接邮箱、钉钉或飞书' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '知道了' }));
     expect(onboardingStorageFor('uA')!.getItem(FIRST_RUN_DISMISS_KEY)).toBe('1');
     act(() => setSession(b));
@@ -362,14 +362,14 @@ describe('首启提示按当前账号与实际部署显示', () => {
     expect(onboardingStorageFor('uB')!.getItem(FIRST_RUN_DISMISS_KEY)).toBeNull();
   });
 
-  it('横幅也按账号记忆；隔离版不把微信、飞书列为可连接的平台', () => {
+  it('横幅也按账号记忆；隔离版列出邮箱、钉钉和飞书，不列微信', () => {
     window.localStorage.setItem(ONBOARDED_KEY, '1');
     setSession(a);
     mockState({ messages: [MESSAGE], health: isolated });
     renderInboxPage();
     const banner = screen.getByTestId('onboarding-banner');
-    expect(banner).toHaveTextContent('邮箱和钉钉');
-    expect(banner).not.toHaveTextContent(/微信|飞书|机器人/);
+    expect(banner).toHaveTextContent('邮箱、钉钉和飞书');
+    expect(banner).not.toHaveTextContent(/微信|机器人/);
     fireEvent.click(within(banner).getByRole('button', { name: '稍后再说' }));
     expect(screen.queryByTestId('onboarding-banner')).toBeNull();
     act(() => setSession(b));

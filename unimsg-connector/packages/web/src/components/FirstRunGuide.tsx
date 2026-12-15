@@ -161,7 +161,7 @@ export function FirstRunGuide({
   const resolvedStorage = storage === undefined ? defaultStorage() : storage ?? undefined;
   const isolated = role === 'isolated';
   const machine = role === 'owner' || role === 'legacy';
-  const platforms = isolated ? [Platform.MAIL, Platform.DINGTALK] : PLATFORM_ORDER;
+  const platforms = isolated ? [Platform.MAIL, Platform.DINGTALK, Platform.FEISHU] : PLATFORM_ORDER;
   const [dismissed, setDismissed] = useState(() => readFirstRunDismissed(resolvedStorage));
 
   // 诚实性优先：加载中/加载失败时不显示引导（失败时页面上方已有错误 Alert）
@@ -177,10 +177,11 @@ export function FirstRunGuide({
     const missing = account?.missing ?? [];
     return { platform, count: missing.length, names: humanizeMissingKeys(missing) };
   }).filter((item) => item.count > 0);
-  // 只有飞书需要企业管理员开通；邮箱/钉钉/微信可自助（添加账号 / 本人扫码 / 本地 RPA 桥）。
-  // 与首启横幅统一口径：管理员数量优先用 onboarding steps 的 needs_admin 计数。
-  const adminPlatforms = platformsMissingConfig.filter((item) => item.platform === 'feishu');
-  const selfServicePlatforms = platformsMissingConfig.filter((item) => item.platform === 'mail' || item.platform === 'dingtalk');
+  // 本机档只有飞书需要企业管理员开通；隔离档飞书由账号自己填应用凭据（与 onboarding steps 口径一致），
+  // 邮箱/钉钉/隔离档飞书都可自助。与首启横幅统一口径：管理员数量优先用 onboarding steps 的 needs_admin 计数。
+  const adminPlatforms = platformsMissingConfig.filter((item) => item.platform === 'feishu' && !isolated);
+  const selfServicePlatforms = platformsMissingConfig.filter((item) =>
+    item.platform === 'mail' || item.platform === 'dingtalk' || (isolated && item.platform === 'feishu'));
   const adminPlatformCount = needsAdminCount ?? adminPlatforms.length;
 
   const handleDismiss = () => {
@@ -200,7 +201,7 @@ export function FirstRunGuide({
           <div className="welcome__title">
             <div className="welcome__brand">欢迎使用 LinkHub</div>
             <h1>把各个平台的消息<br/>放到一个收件箱</h1>
-            <p>{isolated ? '连接自己的邮箱或钉钉。也可以先用两条模拟消息，试试核对信息、转待办和回复。'
+            <p>{isolated ? '连接自己的邮箱、钉钉或飞书。也可以先用两条模拟消息，试试核对信息、转待办和回复。'
               : role === 'member' ? '你是本机成员，可以先用两条模拟消息练习。平台连接由这台电脑的主人账号管理。'
               : machine ? '从群聊里核对信息，转成待办，再回到原会话答复。用两条示例试一遍，或直接连接自己的账号。'
               : '用两条模拟消息核对信息、转成待办，再回原会话答复。'}</p>

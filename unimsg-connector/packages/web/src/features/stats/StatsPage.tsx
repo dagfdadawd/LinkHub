@@ -171,7 +171,7 @@ export function StatsPage() {
         <div>
           <h1 className="page__title">看板</h1>
           <p className="auto-reply-page__sub">
-            {demoMode ? '当前统计使用演示数据。' : '统计来自收件箱与链路回放。'}
+            {demoMode ? '当前统计使用演示数据。' : '统计来自收件箱与发送记录。'}
             平均处理时长只统计有接收和发送记录的消息。
           </p>
         </div>

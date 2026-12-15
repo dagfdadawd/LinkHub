@@ -19,6 +19,7 @@ import {
   MsgStatus, Platform, type AttachmentInfo, type UnifiedMessage,
 } from '@unimsg/shared';
 import { genTraceId } from './base';
+import { accountIsolationEnabled, platformAccountOwner } from '../services/platformAccountIsolation';
 import {
   FEISHU_BASE_SCOPES,
   FEISHU_USER_RECEIVE_SCOPES as FEISHU_USER_RECEIVE_SCOPES_CORE,
@@ -513,12 +514,16 @@ export function mapFeishuUserMessage(
 // 当前用户信息缓存（账号页显示的本人名称；避免每轮轮询都多打一次接口）
 // ---------------------------------------------------------------------------
 
-let selfInfoCache: { openId: string; name?: string; at: number } | undefined;
+/** 按账号缓存本人信息：隔离档下不同账号的 openId/显示名绝不能互相串用 */
+const selfInfoCaches = new Map<string, { openId: string; name?: string; at: number }>();
 const SELF_INFO_TTL_MS = 30 * 60_000;
+function selfInfoKey(): string {
+  return accountIsolationEnabled() ? (platformAccountOwner() ?? '') : '';
+}
 
 /** 同步读取缓存的本人信息（identity 视图用，不阻塞） */
 export function peekSelfUserInfo(): { openId: string; name?: string } | undefined {
-  return selfInfoCache;
+  return selfInfoCaches.get(selfInfoKey());
 }
 
 /** 拉取并缓存本人信息（轮询器每轮尝试一次；失败静默，不阻断收消息） */
@@ -526,12 +531,14 @@ export async function refreshSelfUserInfo(
   token: string,
   opts: FeishuUserReceiveOptions = {},
 ): Promise<{ openId: string; name?: string } | undefined> {
-  if (selfInfoCache && Date.now() - selfInfoCache.at < SELF_INFO_TTL_MS) {
-    return { openId: selfInfoCache.openId, ...(selfInfoCache.name ? { name: selfInfoCache.name } : {}) };
+  const key = selfInfoKey();
+  const hit = selfInfoCaches.get(key);
+  if (hit && Date.now() - hit.at < SELF_INFO_TTL_MS) {
+    return { openId: hit.openId, ...(hit.name ? { name: hit.name } : {}) };
   }
   try {
     const info = await getSelfUserInfo(token, opts);
-    selfInfoCache = { ...info, at: Date.now() };
+    selfInfoCaches.set(key, { ...info, at: Date.now() });
     return info;
   } catch {
     return undefined;
@@ -540,5 +547,5 @@ export async function refreshSelfUserInfo(
 
 /** 单测用：清空本人信息缓存 */
 export function resetSelfUserInfoCache(): void {
-  selfInfoCache = undefined;
+  selfInfoCaches.clear();
 }

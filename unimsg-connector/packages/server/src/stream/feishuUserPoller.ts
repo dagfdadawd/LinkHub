@@ -18,7 +18,8 @@
  * 注意：轮询天然有 5–30s 延迟，且只能读到「用户本人可见」的会话，这两点在文档与 UI 如实标注。
  */
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
+import { accountIsolationEnabled, ownerNamespace, platformAccountOwner, platformAccountScope } from '../services/platformAccountIsolation';
 import { Platform, type UnifiedMessage } from '@unimsg/shared';
 import { config } from '../config';
 import { MessageService } from '../services/message';
@@ -346,6 +347,8 @@ export async function pollFeishuUserOnce(deps: PollUserOnceDeps): Promise<PollUs
 
 export interface FeishuUserPollerHandle {
   stop(): void;
+  /** 是否真的进入了轮询循环（被条件检查跳过时为 false，便于调用方稍后重试启动） */
+  isRunning(): boolean;
 }
 
 /**
@@ -354,11 +357,15 @@ export interface FeishuUserPollerHandle {
  */
 export function startFeishuUserPoller(svc: MessageService): FeishuUserPollerHandle | null {
   const conf = config.identity.feishu;
-  const stateFile = conf.stateFile;
+  const owner = accountIsolationEnabled() ? platformAccountOwner() : undefined;
+  const stateFile = owner
+    ? join(dirname(conf.stateFile), 'feishu-accounts', `${ownerNamespace(owner)}.receive.json`)
+    : conf.stateFile;
 
   // 延迟 import 会形成环，这里直接依赖 config.runtime（identity 服务在调用时才计算视图）
   // 为了避免循环依赖，identity 的判断通过动态导入在首次轮询前完成
   let stopped = false;
+  let started = false;
   let timer: NodeJS.Timeout | undefined;
   let running = false;
   const reportedErrors = new Set<string>();
@@ -388,8 +395,11 @@ export function startFeishuUserPoller(svc: MessageService): FeishuUserPollerHand
     try {
       const result = await pollFeishuUserOnce({
         state,
-        getToken: () => feishuUserAuth().accessToken(),
-        ingest: (msg) => svc.ingestUnified(Platform.FEISHU, msg),
+        // 隔离档：显式按启动时的账号上下文取令牌，避免异步计时器丢失上下文时误用整机令牌
+        getToken: () => (owner
+          ? platformAccountScope(owner, () => feishuUserAuth().accessToken())
+          : feishuUserAuth().accessToken()),
+        ingest: (msg) => svc.ingestUnified(Platform.FEISHU, msg, owner),
         now: Date.now,
         chatLimit: conf.chatLimit,
         backfillHours: conf.backfillHours,
@@ -455,6 +465,7 @@ export function startFeishuUserPoller(svc: MessageService): FeishuUserPollerHand
       `[feishu-user] 本人身份轮询已启动：每 ${Math.round(conf.pollMs / 1000)}s 检查最多 ${conf.chatLimit} 个会话`
       + `（延迟 5–30s；仅本人可见会话；水位文件 ${stateFile}）`,
     );
+    started = true;
     void pollOnce();
     timer = setInterval(() => void pollOnce(), conf.pollMs);
     timer.unref?.();
@@ -463,9 +474,11 @@ export function startFeishuUserPoller(svc: MessageService): FeishuUserPollerHand
   return {
     stop(): void {
       stopped = true;
+      started = false;
       if (timer) clearInterval(timer);
       timer = undefined;
       console.log('[feishu-user] 本人身份轮询已停止');
     },
+    isRunning: (): boolean => started && !stopped,
   };
 }

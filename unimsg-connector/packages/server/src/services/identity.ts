@@ -18,9 +18,10 @@ import {
   type UserIdentityStatus,
 } from '@unimsg/shared';
 import { config, MODE_ENV_KEYS, modeOf, runtimeOf } from '../config';
-import { feishuUserAuth } from '../connectors/feishuUserAuth';
+import { feishuOwnerReady, feishuUserAuth } from '../connectors/feishuUserAuth';
 import { dingtalkPersonalClient, scopedDingtalkReady } from '../connectors/dingtalkPersonal';
 import { dingtalkAccountsEnabled, currentDingtalkOwner, dingtalkAccountAvailable } from './dingtalkAccountContext';
+import { accountIsolationEnabled, platformAccountOwner } from './platformAccountIsolation';
 import { peekSelfUserInfo } from '../connectors/feishuUserReceive';
 
 /** 本次实际生效的身份；'mock' = 平台整体本地模拟 */
@@ -48,6 +49,8 @@ export function identityChannelsReal(platform: Platform): boolean {
   if (platform === Platform.DINGTALK && dingtalkAccountsEnabled()) {
     return Boolean(currentDingtalkOwner()) && dingtalkAccountAvailable();
   }
+  // 隔离档飞书：按当前账号的本人凭据/令牌判定，不看全局 FEISHU_MODE
+  if (platform === Platform.FEISHU && accountIsolationEnabled()) return feishuOwnerReady();
   const rt = runtimeOf(platform);
   if (rt.mode === 'real') return true;
   if (rt.policy === 'mock') return false;
@@ -81,17 +84,31 @@ export function receiveEnabled(policy: IdentityPolicy, toggle: 'auto' | boolean)
 // ---------------------------------------------------------------------------
 
 /**
- * 最近一次飞书本人接收轮询的错误（权限/授权类）。
+ * 最近一次飞书本人接收轮询的错误（权限/授权类），按账号隔离。
  * 轮询器把可操作中文提示写进来，账号页 hint 直接展示——用户不用翻日志。
  */
-let feishuReceiveError: string | undefined;
+const feishuReceiveErrors = new Map<string, string>();
+function feishuErrorKey(): string {
+  return accountIsolationEnabled() ? (platformAccountOwner() ?? '') : '';
+}
 
 export function setFeishuReceiveError(message: string | undefined): void {
-  feishuReceiveError = message;
+  const key = feishuErrorKey();
+  if (message) feishuReceiveErrors.set(key, message);
+  else feishuReceiveErrors.delete(key);
 }
 
 export function getFeishuReceiveError(): string | undefined {
-  return feishuReceiveError;
+  return feishuReceiveErrors.get(feishuErrorKey());
+}
+
+/** 隔离档下飞书本人身份的提示（引导到「连接账号 → 飞书」自助完成） */
+function feishuIsolatedHint(state: UserIdentityStatus['state']): string {
+  if (state === 'linked') return '已连接飞书本人账号：以你本人身份收发。';
+  if (state === 'not_linked') return '尚未连接飞书本人账号：到「连接账号 → 飞书」点「连接飞书本人账号」完成授权。';
+  if (state === 'unavailable') return '先在「连接账号 → 飞书」填写你们公司飞书应用的 App ID 和 App Secret，再完成授权。';
+  if (state === 'expired') return '飞书本人授权已过期：请到「连接账号 → 飞书」点「重新授权飞书本人账号」。';
+  return '飞书本人身份状态异常：请到「连接账号 → 飞书」重新授权。';
 }
 
 export function feishuUserIdentity(): UserIdentityStatus {
@@ -112,9 +129,11 @@ export function feishuUserIdentity(): UserIdentityStatus {
   if (st.accessExpiresAt) detailParts.push(`令牌有效至 ${formatTime(st.accessExpiresAt)}`);
   if (conf.policy === 'bot') detailParts.push('FEISHU_IDENTITY=bot：固定机器人');
 
-  const baseHint = feishuIdentityHint(state, canLink);
-  const hint = state === 'linked' && feishuReceiveError
-    ? `${baseHint}；本人接收轮询失败：${feishuReceiveError}`
+  const isolated = accountIsolationEnabled() && Boolean(platformAccountOwner());
+  const baseHint = isolated ? feishuIsolatedHint(state) : feishuIdentityHint(state, canLink);
+  const receiveError = getFeishuReceiveError();
+  const hint = state === 'linked' && receiveError
+    ? `${baseHint}；本人接收轮询失败：${receiveError}`
     : baseHint;
 
   return {
@@ -346,6 +365,17 @@ export function resolveIdentity(platform: Platform): PlatformIdentityView {
     };
   }
 
+  if (platform === Platform.FEISHU && accountIsolationEnabled()) {
+    // 独立账号的飞书：只用当前账号自己的授权，不提供机器人通道
+    const user = feishuUserIdentity();
+    return {
+      policy: 'user', effectiveSend: 'user', effectiveReceive: 'user',
+      user, botAvailable: false, botHint: '独立账号不使用机器人通道。',
+      receiveHint: user.linked ? '只接收本账号授权的飞书来信。' : user.hint,
+      sendHint: user.linked ? '仅以本账号授权的飞书本人身份发送。' : user.hint,
+    };
+  }
+
   const rt = runtimeOf(platform);
   const realChannels = identityChannelsReal(platform);
   const user = platform === Platform.FEISHU ? feishuUserIdentity() : dingtalkUserIdentity();
@@ -520,6 +550,12 @@ export function assertIdentityUsable(platform: Platform, requested: IdentityRole
     }
     return;
   }
+  if (platform === Platform.FEISHU && accountIsolationEnabled()) {
+    if (requested !== 'user' || !feishuOwnerReady()) {
+      throw new IdentityUnavailableError('只能用当前账号的飞书本人身份发送，请先到「连接账号 → 飞书」完成授权。');
+    }
+    return;
+  }
   // 平台根本不支持本人身份：无论是否 Mock，指定 identity 都是非法入参（400 中文）
   if (platform !== Platform.FEISHU && platform !== Platform.DINGTALK) {
     throw new IdentityUnavailableError(`${label}不支持指定发送身份：只有飞书 / 钉钉有「本人身份」通道，请去掉 identity 字段或改用支持的平台`);
@@ -667,5 +703,5 @@ export function identityStartupLines(): string[] {
 /** 单测用：清空 profile / 接收错误缓存 */
 export function resetIdentityCaches(): void {
   dingtalkProfileCache = undefined;
-  feishuReceiveError = undefined;
+  feishuReceiveErrors.clear();
 }

@@ -632,6 +632,9 @@ export interface MessageApi {
   /** 发起飞书用户身份授权，返回需要打开的飞书授权页 URL */
   desktopAction?(input: import('@unimsg/shared').DesktopRequest): Promise<import('@unimsg/shared').DesktopResult>;
   feishuReadiness?(): Promise<import('@unimsg/shared').FeishuReadiness>;
+  feishuAppStatus?(): Promise<{ configured: boolean; appId: string; hasSecret: boolean; redirectUri: string }>;
+  feishuAppSave?(input: { appId: string; appSecret: string }): Promise<{ configured: boolean; appId: string; hasSecret: boolean; redirectUri: string }>;
+  wechatAgentMe?(): Promise<{ token: string; online: boolean; pending: number }>;
   feishuOAuthStart(): Promise<FeishuOAuthStart>;
   /**
    * 拉起钉钉本人身份登录（本机 dws CLI）。接口立即返回操作指引，

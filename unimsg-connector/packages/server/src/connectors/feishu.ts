@@ -17,6 +17,7 @@ import { genTraceId, mockSend, verifyMock, inferType, inferDueAt, isMock, assert
 import { feishuDecrypt } from './crypto';
 import { feishuUserAuth } from './feishuUserAuth';
 import { feishuTenantToken, postJson, postMultipart } from './real';
+import { accountIsolationEnabled, platformAccountOwner } from '../services/platformAccountIsolation';
 import { decodeAttachment, describeAttachments } from '../services/outbound';
 
 /**
@@ -72,7 +73,14 @@ export function isSelfEcho(raw: unknown): boolean {
  */
 async function resolveSendToken(requested?: 'bot' | 'user'): Promise<{ token: string; identity: 'bot' | 'user' }> {
   const auth = feishuUserAuth();
-  const identity = requested ?? auth.effectiveIdentity();
+  let identity: 'bot' | 'user';
+  if (accountIsolationEnabled() && platformAccountOwner()) {
+    // 账号隔离档没有机器人通道：始终以本账号的飞书本人身份发送
+    if (requested === 'bot') throw new Error('独立账号模式不支持以机器人身份发送飞书消息，请改用本人身份。');
+    identity = 'user';
+  } else {
+    identity = requested ?? auth.effectiveIdentity();
+  }
   if (identity === 'user') {
     try {
       return { token: await auth.accessToken(), identity };

@@ -6,7 +6,7 @@ import {
   classifyDwsFailure, createSpawnRunner, dingtalkPersonalClient, scopedDingtalkReady,
 } from '../connectors/dingtalkPersonal';
 import { dingtalkAccountsEnabled } from './dingtalkAccountContext';
-import { feishuUserAuth } from '../connectors/feishuUserAuth';
+import { feishuOwnerReady, feishuUserAuth } from '../connectors/feishuUserAuth';
 import { fetchUserChats } from '../connectors/feishuUserReceive';
 
 export interface DirectoryEntry {
@@ -174,11 +174,16 @@ async function listDingtalk(): Promise<DirectoryResult> {
 /** 列出某平台可用于「发送给」的目标（带缓存，避免每次开弹窗都打平台接口） */
 export async function listDirectory(platform: Platform, query?: string): Promise<DirectoryResult> {
   if (dingtalkAccountsEnabled()) {
-    if (platform !== Platform.DINGTALK || !scopedDingtalkReady()) {
-      return unavailable(platform, '请先在当前 LinkHub 账号连接自己的钉钉。');
+    // 隔离档：只查当前登录账号自己的平台授权，且不复用进程级缓存（避免串号）
+    if (platform === Platform.DINGTALK) {
+      if (!scopedDingtalkReady()) return unavailable(platform, '请先在当前 LinkHub 账号连接自己的钉钉。');
+      return query ? searchDingtalk(query) : listDingtalk();
     }
-    // 不复用单机平台级缓存，切换账号/注销后不残留上一个人的联系人。
-    return query ? searchDingtalk(query) : listDingtalk();
+    if (platform === Platform.FEISHU) {
+      if (!feishuOwnerReady()) return unavailable(platform, '请先在当前 LinkHub 账号连接自己的飞书。');
+      return query ? searchFeishu(query) : listFeishu();
+    }
+    return unavailable(platform, '请先在当前 LinkHub 账号连接自己的钉钉或飞书。');
   }
   if (!identityChannelsReal(platform)) return unavailable(platform, '当前为模拟通道，可使用收件箱中的演示会话。');
   if (query && platform === Platform.FEISHU) return searchFeishu(query);

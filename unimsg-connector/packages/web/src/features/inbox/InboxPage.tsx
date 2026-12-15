@@ -164,7 +164,7 @@ function InboxContent() {
   const wechatNeedsConnection = wechatStep?.state === 'mock'
     || (wechatStep?.state === 'needs_install' && wechatBridge?.mode !== 'rpa');
   const showWechatImportForm = !state.demoMode && (!wechatNeedsConnection || pulling);
-  const enabledSteps = onboarding?.steps?.filter((step) => !isolated || step.id === 'mail' || step.id === 'dingtalk');
+  const enabledSteps = onboarding?.steps?.filter((step) => !isolated || step.id === 'mail' || step.id === 'dingtalk' || step.id === 'feishu');
   const showOnboarding = canConfigure && state.messages.length > 0 && !state.messages.some(m => m.desktop || isPracticeMessage(m)) && shouldShowOnboardingBanner({
     demoMode: state.demoMode,
     onboarded,
@@ -233,7 +233,7 @@ function InboxContent() {
     if (typeof api?.contacts !== 'function' || role === 'pending' || role === 'member' || role === 'unverified') return;
     let alive = true;
     void Promise.all(
-      (isolated ? [Platform.DINGTALK] : [Platform.FEISHU, Platform.DINGTALK]).map((p) => api.contacts(p).catch(() => undefined)),
+      (isolated ? [Platform.DINGTALK, Platform.FEISHU] : [Platform.FEISHU, Platform.DINGTALK]).map((p) => api.contacts(p).catch(() => undefined)),
     ).then((list) => {
       if (!alive) return;
       const map = new Map<string, DirectoryInfo>();
@@ -376,7 +376,8 @@ function InboxContent() {
     return CHANNEL_DEFS.filter(({ value }) => {
       if (!value) return true;
       if (import.meta.env.VITE_REVIEW === 'true') return value === Platform.FEISHU || value === Platform.DINGTALK;
-      return !isolated || value === Platform.MAIL || value === Platform.DINGTALK ||
+      return !isolated || value === Platform.MAIL || value === Platform.DINGTALK || value === Platform.FEISHU ||
+        value === Platform.WECHAT ||
         state.messages.some((m) => m.platform === value);
     }).map((def) => ({
       ...def,
@@ -669,8 +670,8 @@ function InboxContent() {
       isolated ? (
         <EmptyState
           title="这个账号还没有消息"
-          description="在「连接账号」里添加自己的邮箱，或用设备码授权钉钉。连接后，回到这里查看本账号收到的消息。"
-          action={<Button type="primary" onClick={openConnect}>连接邮箱或钉钉</Button>}
+          description="在「连接账号」里添加自己的邮箱、用设备码授权钉钉，或填写飞书应用凭据后连接飞书。连接后，回到这里查看本账号收到的消息。"
+          action={<Button type="primary" onClick={openConnect}>连接邮箱、钉钉或飞书</Button>}
         />
       ) : session ? (
         <EmptyState

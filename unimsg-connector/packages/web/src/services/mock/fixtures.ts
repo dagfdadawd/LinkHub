@@ -158,7 +158,7 @@ const SEEDS: Seed[] = [
     senderId: 'u_zhengyi',
     senderName: '郑一',
     externalId: 'om_1004',
-    body: '关于统一消息中枢下一阶段排期的讨论：本周先完成三平台真实验签联调，下周补前端收件箱与全链路回放页面，月底前完成容器化部署与演示视频。请各成员确认自己负责的部分。',
+    body: '关于统一消息中枢下一阶段排期的讨论：本周先完成三平台真实验签联调，下周补前端收件箱与发送记录页面，月底前完成容器化部署与演示视频。请各成员确认自己负责的部分。',
     type: 'text',
     status: MsgStatus.RECEIVED,
     intent: '通知',

@@ -31,7 +31,7 @@ export function ForwardModal({ message, open, onClose }: ForwardModalProps) {
   const platform = Form.useWatch('platform', form);
   const practice = isPracticeMessage(message);
   const choices = practice ? PRACTICE_CASE.map(x => x.platform)
-    : state.health?.accountIsolation ? [Platform.DINGTALK, Platform.MAIL] : Object.values(Platform);
+    : state.health?.accountIsolation ? [Platform.DINGTALK, Platform.MAIL, Platform.FEISHU] : Object.values(Platform);
   const rows = (state.messages ?? []).filter(row => row.platform === platform && row.conversation?.id &&
     !row.desktop && !row.importedExcerpt && isSimulatedMessage(row) === isSimulatedMessage(message) &&
     isPracticeMessage(row) === practice);

@@ -12,6 +12,8 @@
 import { randomUUID } from 'node:crypto';
 import { Platform } from '@unimsg/shared';
 import { config, MODE_ENV_KEYS, modeOf } from '../config';
+import { accountIsolationEnabled } from '../services/platformAccountIsolation';
+import { feishuOwnerReady } from './feishuUserAuth';
 
 export function genTraceId(): string {
   return randomUUID();
@@ -75,6 +77,8 @@ export async function sendMessageParts(parts: Array<() => Promise<void>>): Promi
 
 /** 是否走本地模拟（各连接器统一从这里取，禁止再读全局开关） */
 export function isMock(platform: Platform): boolean {
+  // 账号隔离档：飞书按「当前账号是否已连本人身份」判定真实通道，不受全局 FEISHU_MODE 影响
+  if (platform === Platform.FEISHU && accountIsolationEnabled()) return !feishuOwnerReady();
   return modeOf(platform) === 'mock';
 }
 
@@ -83,6 +87,10 @@ export function isMock(platform: Platform): boolean {
  * 这是"绝不静默假装成功"的最后一道防线。
  */
 export function assertRealSendable(platform: Platform): void {
+  if (platform === Platform.FEISHU && accountIsolationEnabled()) {
+    if (feishuOwnerReady()) return;
+    throw new Error('飞书还没有连接本人账号（或应用凭据不完整）。请到「连接账号 → 飞书」完成应用凭据填写与本人授权后再发送。');
+  }
   const r = config.runtime[platform];
   if (r.canSend) return;
   const detail = r.missing.length > 0 ? `缺少 ${r.missing.join(' / ')}` : '凭据不完整';

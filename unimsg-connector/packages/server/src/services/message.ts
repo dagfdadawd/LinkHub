@@ -9,9 +9,11 @@
  *  - getTrace / getLoopLog：全链路回放
  */
 import { randomUUID } from 'node:crypto';
-import { accountIsolationEnabled, hasScopedPlatform, scopedExternalId, unscopedExternalId } from './platformAccountIsolation';
+import { enqueueWechat } from './wechatAgent';
+import { accountIsolationEnabled, hasScopedPlatform, platformAccountScope, scopedExternalId, unscopedExternalId } from './platformAccountIsolation';
 import { dingtalkAccountReady, dingtalkAccountScope } from './dingtalkAccounts';
 import { usableIsolatedMail } from './isolatedMailAccounts';
+import { feishuOwnerReady } from '../connectors/feishuUserAuth';
 import { normalizeEchoText, rememberSent, learnedSelfIds, matchEcho } from './echoRegistry';
 import {
   Platform, MsgStatus, UnifiedMessage, PlatformConnector, isSimulatedMessage, isPracticeMessage,
@@ -870,9 +872,16 @@ export class MessageService {
 
     // 真实身份必须有明确目标。不能因缺少机器人凭据而给本人 CLI 发送模拟会话名。
     let conversationId = req.conversationId || req.dingtalkRecipient?.id;
+    // 隔离档：只有当前账号已授权飞书本人身份（凭据完整且令牌可用）才算真实通道
+    const feishuLive = (): boolean => {
+      const ownerId = viewer?.userId;
+      if (!ownerId) return false;
+      return platformAccountScope(ownerId, () => feishuOwnerReady());
+    };
     const live = practice ? false : !accountIsolationEnabled() ? identityChannelsReal(req.platform)
       : req.platform === Platform.MAIL ? usableIsolatedMail(viewer?.userId).length > 0
-        : req.platform === Platform.DINGTALK && dingtalkAccountReady();
+        : req.platform === Platform.FEISHU ? feishuLive()
+          : req.platform === Platform.DINGTALK && dingtalkAccountReady();
     if (accountIsolationEnabled()) {
       if (!viewer?.userId) throw new Error('请先登录自己的 LinkHub 账号');
       if (practice) {
@@ -880,7 +889,8 @@ export class MessageService {
           throw new Error('请选择自己账号下已有的演练会话。');
         }
       } else if (!hasScopedPlatform(req.platform) || !live) {
-        throw new Error('共享版只允许从当前 LinkHub 账号已连接的钉钉或邮箱真实发送');
+        // 微信（隔离档）只能回复收件箱里的消息，不支持「新建发送」主动发起
+        throw new Error('共享版只允许从当前 LinkHub 账号已连接的钉钉、邮箱或飞书真实发送（微信请直接回复收到的消息）');
       }
     }
     if (live && !conversationId?.trim()) throw new Error('真实发送缺少目标会话。请在收件箱打开一条消息点「回复」，或填写会话 ID，也可从通讯录明确选择收件人。');
@@ -1177,6 +1187,14 @@ export class MessageService {
     }
     if (!accountIsolationEnabled()) return this.connectors[outgoing.platform].send(outgoing, attachments);
     const ownerId = outgoing.ownerId;
+    // 微信（隔离档）：交给这个账号的微信助手——脚本在用户电脑上轮询取件，不需要公网地址
+    if (ownerId && outgoing.platform === Platform.WECHAT) {
+      if (attachments.length > 0) throw new Error('微信助手目前只支持发送文本，请先移除附件后再发送。');
+      const text = (outgoing.body ?? '').trim();
+      if (!text) throw new Error('微信发送内容不能为空。');
+      const job = enqueueWechat(ownerId, text, outgoing.conversation?.title ?? outgoing.conversation?.id ?? '', outgoing.traceId);
+      return { ok: true, mode: 'real', identity: 'user', verified: false, platformReply: '已交给微信助手（' + job.id.slice(0, 6) + '）' };
+    }
     if (!ownerId || !hasScopedPlatform(outgoing.platform)) throw new Error('共享版拒绝使用整机的发送身份');
     const isolated = { ...outgoing, externalId: unscopedExternalId(outgoing.externalId) };
     return dingtalkAccountScope(ownerId, () => this.connectors[outgoing.platform].send(isolated, attachments));

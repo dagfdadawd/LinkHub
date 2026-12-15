@@ -162,7 +162,7 @@ describe('ComposeModal（统一入口主动发送）', () => {
     fireEvent.click(screen.getByRole('button',{name:'查通讯录'}));
     fireEvent.click(await screen.findByRole('button',{name:/周宁（演练）/}));
     fireEvent.change(screen.getByLabelText('发送文本'),{target:{value:'请核实场地'}});
-    expect(screen.queryByText(/演示模式（模拟发送/)).toBeNull();
+    expect(screen.queryByText(/演示模式：只是模拟发送/)).toBeNull();
     fireEvent.click(screen.getByTestId('compose-send'));
     await waitFor(()=>expect(compose).toHaveBeenCalledTimes(1));
     expect(compose.mock.calls[0][0]).toMatchObject({platform,identity:'user',conversationId:'fake-open-zhou',
@@ -329,7 +329,7 @@ describe('ComposeModal（统一入口主动发送）', () => {
     hoisted.messages.splice(0, hoisted.messages.length);
     setup();
 
-    expect(screen.getByText(/该平台还没有可发送的个人会话/)).toBeInTheDocument();
+    expect(screen.getByText(/还没有可发送的个人，收到消息后会出现在这里/)).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: '发送给' })).toBeDisabled();
     expect(screen.getByTestId('compose-send')).toBeDisabled();
   });
@@ -422,7 +422,7 @@ describe('ComposeModal 发送身份（本人 / 机器人）', () => {
     const userRadio = await screen.findByRole('radio', { name: /本人/ });
     expect(userRadio).toBeChecked();
     expect(screen.getByRole('radio', { name: '机器人' })).not.toBeChecked();
-    expect(screen.getByText(/默认跟随后端策略（当前是本人）/)).toBeInTheDocument();
+    expect(screen.getByText(/当前默认用本人身份发送，可切换/)).toBeInTheDocument();
 
     await fillAndSend();
     await waitFor(() => expect(compose).toHaveBeenCalledTimes(1));
@@ -444,7 +444,7 @@ describe('ComposeModal 发送身份（本人 / 机器人）', () => {
     expect(compose.mock.calls[0][0]).toMatchObject({ identity: 'bot' });
   });
 
-  it('只有机器人可用：不给单选，明确提示「只能以机器人身份发送」并提交 bot', async () => {
+  it('只有机器人可用：不给单选，提示未连接本人账号、只能用机器人身份发送并提交 bot', async () => {
     mockFeishuIdentity(
       feishuIdentity(
         { effectiveSend: 'bot', effectiveReceive: 'bot' },
@@ -455,14 +455,14 @@ describe('ComposeModal 发送身份（本人 / 机器人）', () => {
 
     expect(await screen.findByText('机器人发送')).toBeInTheDocument();
     expect(screen.queryByRole('radio', { name: /本人|机器人/ })).toBeNull();
-    expect(screen.getByText(/当前只能以机器人身份发送/)).toBeInTheDocument();
+    expect(screen.getByText(/你还没连接本人账号，暂时只能用机器人身份发送/)).toBeInTheDocument();
 
     await fillAndSend();
     await waitFor(() => expect(compose).toHaveBeenCalledTimes(1));
     expect(compose.mock.calls[0][0]).toMatchObject({ identity: 'bot' });
   });
 
-  it('只有本人可用：不给单选，说明机器人通道不可用并提交 user', async () => {
+  it('只有本人可用：不给单选，说明会用本人账号发送并提交 user', async () => {
     mockFeishuIdentity(
       feishuIdentity({ botAvailable: false, botHint: '机器人凭据缺失' }),
     );
@@ -470,8 +470,7 @@ describe('ComposeModal 发送身份（本人 / 机器人）', () => {
 
     expect(await screen.findByText('本人发送')).toBeInTheDocument();
     expect(screen.queryByRole('radio', { name: /本人|机器人/ })).toBeNull();
-    expect(screen.getByText(/当前只能以本人身份发送/)).toBeInTheDocument();
-    expect(screen.getByText(/机器人凭据缺失/)).toBeInTheDocument();
+    expect(screen.getByText(/会用你自己的账号（陈晓）发出去/)).toBeInTheDocument();
 
     await fillAndSend();
     await waitFor(() => expect(compose).toHaveBeenCalledTimes(1));
@@ -489,7 +488,7 @@ describe('ComposeModal 发送身份（本人 / 机器人）', () => {
 
     expect(await screen.findByText('模拟发送')).toBeInTheDocument();
     expect(screen.queryByRole('radio', { name: /本人|机器人/ })).toBeNull();
-    expect(screen.getByText(/当前平台是演示模式/)).toBeInTheDocument();
+    expect(screen.getByText(/演示模式：不会真的发出去/)).toBeInTheDocument();
 
     await fillAndSend();
     await waitFor(() => expect(compose).toHaveBeenCalledTimes(1));

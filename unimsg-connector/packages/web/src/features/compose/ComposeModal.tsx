@@ -16,7 +16,7 @@ import { CheckSquareOutlined, PaperClipOutlined, SearchOutlined, SendOutlined, U
 import { FILE_LIMITS, Platform, TODO_TITLE_MAX } from '../../types';
 import type { ComposeRequest, IdentityRole, SendCapabilities } from '../../types';
 import type { AccountInfo, ContactDirectory, MailAccountInfo } from '../../services/api';
-import { PLATFORM_META, formatRelative, platformMeta } from '../../utils/format';
+import { PLATFORM_META, formatRelative } from '../../utils/format';
 import { buildConversations } from '../../utils/conversations';
 import { UserOutlined } from '@ant-design/icons';
 import { useAppState } from '../../hooks/useAppState';
@@ -171,9 +171,10 @@ export function ComposeModal({
   const mockChannel = effectiveSend ? effectiveSend === 'mock' : (cap?.mode ?? accountMode) === 'mock';
   const isolated = state.health?.accountIsolation === true;
   const linkedForSend = !isolated || (platform === Platform.DINGTALK && userAvailable)
-    || (platform === Platform.MAIL && mailAccounts.length > 0);
+    || (platform === Platform.MAIL && mailAccounts.length > 0)
+    || (platform === Platform.FEISHU && userAvailable);
   useEffect(() => {
-    if (isolated && platform !== Platform.DINGTALK && platform !== Platform.MAIL) setPlatform(Platform.DINGTALK);
+    if (isolated && platform !== Platform.DINGTALK && platform !== Platform.MAIL && platform !== Platform.FEISHU) setPlatform(Platform.DINGTALK);
   }, [isolated, platform]);
   const requiresWechatConfirmation = platform === Platform.WECHAT && !mockChannel;
   const isGroup = recipientType === 'group';
@@ -363,7 +364,7 @@ export function ComposeModal({
       };
       const taskId = await store.compose(req);
       if (requiresWechatConfirmation) {
-        toast.info('正在微信里搜索收件人。请在确认窗口核对聊天后点击「确认并发送」。');
+        toast.info('请在微信窗口里点「确认并发送」。');
       }
       setText('');
       setFiles([]);
@@ -376,7 +377,7 @@ export function ComposeModal({
       const rawMessage = e instanceof Error ? e.message : '发送失败';
       // 真实模式缺目标会话：给可执行的下一步，而不是只报 conversationId
       if (!mockChannel && /conversationId|目标会话|缺少会话/.test(rawMessage)) {
-        toast.error('真实发送需要目标会话：请从收件箱打开一条该平台消息点「回复」，或填写会话 ID 后重试。');
+        toast.error('请先选一个联系人或填写会话。');
       } else {
         // 后端建议「改用 identity=user」在本人身份未连接时做不到：按能力替换成去连接的指引（NEW-P2-3）
         toast.error(formatSendError(rawMessage, identity));
@@ -428,7 +429,7 @@ export function ComposeModal({
           <Select
             value={platform}
             options={state.health?.accountIsolation
-              ? PLATFORM_OPTIONS.filter(({ value }) => value === Platform.DINGTALK || value === Platform.MAIL)
+              ? PLATFORM_OPTIONS.filter(({ value }) => value === Platform.DINGTALK || value === Platform.MAIL || value === Platform.FEISHU)
               : PLATFORM_OPTIONS}
             onChange={(v) => {
               setPlatform(v as Platform);
@@ -532,7 +533,7 @@ export function ComposeModal({
                   <div className="compose-field__hint" role="status">
                     {contactResult?.reason
                       || (!contactResult ? '正在查询通讯录…' : targetOptions.length
-                        ? `找到 ${targetOptions.length} 个结果${selectedTarget ? '。' : '，请点击选择收件人。'}`
+                        ? `找到 ${targetOptions.length} 个${selectedTarget ? '' : '，点一下选中。'}`
                         : '未找到符合条件的联系人。')}
                     {targetOptions.length > 0 && contactResult?.source && ` · ${contactResult.source}`}
                   </div>
@@ -577,7 +578,7 @@ export function ComposeModal({
                     <div className="compose-field__hint">
                       {targetOptions.length === 0
                         ? platformDirectory?.reason
-                          || `该平台还没有可发送的${isGroup ? '群聊' : '个人会话'}。收到${isGroup ? '群' : '个人'}消息后，相应会话会出现在这里。`
+                          || `还没有可发送的${isGroup ? '群聊' : '个人'}，收到消息后会出现在这里。`
                         : platformDirectory?.reason || '可从收件箱会话和平台名录中选择。'}
                     </div>
                   )}
@@ -631,15 +632,14 @@ export function ComposeModal({
                   <Radio value="bot">机器人</Radio>
                 </Radio.Group>
                 <div className="compose-field__hint">
-                  默认跟随后端策略（当前是{effectiveSend === 'user' ? '本人' : '机器人'}）。
-                  以本人发送时，收件人看到的是你；以机器人发送时，收件人看到的是机器人。
+                  当前默认用{effectiveSend === 'user' ? '本人' : '机器人'}身份发送，可切换。
                 </div>
               </>
             ) : effectiveSend === 'mock' ? (
               <>
                 <IdentityTag role="mock" action="send" />
                 <div className="compose-field__hint">
-                  当前平台是演示模式：只会生成本地模拟发送记录，不会真的发到平台，因此不能选择本人 / 机器人身份。
+                  演示模式：不会真的发出去。
                 </div>
               </>
             ) : (
@@ -647,8 +647,8 @@ export function ComposeModal({
                 <IdentityTag role={effectiveSend === 'user' ? 'user' : 'bot'} action="send" />
                 <div className="compose-field__hint">
                   {effectiveSend === 'user'
-                    ? `当前只能以本人身份发送${identity.user.displayName ? `（${identity.user.displayName}）` : ''}：机器人通道不可用。${identity.botHint}`
-                    : `当前只能以机器人身份发送：本人账号未连接。${identity.user.hint}`}
+                    ? `会用你自己的账号${identity.user.displayName ? `（${identity.user.displayName}）` : ''}发出去。`
+                    : '你还没连接本人账号，暂时只能用机器人身份发送。'}
                 </div>
               </>
             )}
@@ -725,7 +725,7 @@ export function ComposeModal({
             <CheckSquareOutlined aria-hidden="true" /> 同时加为待办
           </Checkbox>
           <div className="compose-field__hint">
-            勾选后这条发出的消息会同时出现在「待办」清单里，可随时勾选完成；标题与截止时间都可以不填。
+            勾选后这条消息同时进「待办」。
           </div>
           {todoEnabled && (
             <div className="compose-todo__fields">
@@ -734,7 +734,7 @@ export function ComposeModal({
                 <Input
                   value={todoTitle}
                   onChange={(e) => setTodoTitle(e.target.value)}
-                  placeholder="默认用消息内容作为标题"
+                  placeholder="默认用消息内容"
                   maxLength={TODO_TITLE_MAX}
                   showCount
                   aria-label="待办标题"
@@ -746,7 +746,7 @@ export function ComposeModal({
                 <TodoDueInput
                   value={todoDue ?? null}
                   onChange={(value) => setTodoDue(value ?? undefined)}
-                  placeholder="不设置则不显示截止提醒"
+                  placeholder="可不填"
                   label="待办截止时间"
                 />
               </div>
@@ -758,9 +758,10 @@ export function ComposeModal({
           <Alert
             type={mockChannel ? 'info' : 'success'}
             showIcon
-            message={`当前 ${platformMeta(platform).name} 通道：${mockChannel ? '演示模式（模拟发送，不会真的调用平台）' :
-              effectiveSend === 'user' && !userAvailable ? '本人身份需先授权' : '真实平台接口'}`}
-            description={cap.note ?? '文本与文件都按统一消息格式转换后发送，状态会回流到全链路回放'}
+            message={mockChannel ? '演示模式：只是模拟发送，对方收不到'
+              : effectiveSend === 'user' && !userAvailable ? '还没授权：先到「连接账号」完成授权'
+                : '真实发送：对方会真的收到'}
+            description={cap.note ?? '发送后可以在收件箱里看到这条记录。'}
           />
         )}
       </Space>

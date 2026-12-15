@@ -12,7 +12,9 @@ import { randomBytes } from 'node:crypto';
 import {
   chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync,
 } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
+import { accountIsolationEnabled, ownerNamespace, platformAccountOwner } from '../services/platformAccountIsolation';
+import { loadFeishuAppCredentials } from '../services/feishuAppCredentials';
 import { config } from '../config';
 import type { FeishuSendAs } from '../config/runtime';
 
@@ -471,14 +473,25 @@ export class FeishuUserAuth {
 // 生产单例：配置变化时自动重建；单测可直接 new FeishuUserAuth
 // ---------------------------------------------------------------------------
 
-let cached: { key: string; auth: FeishuUserAuth } | undefined;
+/**
+ * 授权实例缓存：按 owner 各存一份（非隔离档为 ''）。
+ * 不能只留一个单例——隔离档并发请求 A/B 时，互相顶掉实例会破坏各自的
+ * refresh 单飞与 authEpoch，旧实例还可能把旧令牌写回覆盖新授权。
+ */
+const cached = new Map<string, { key: string; auth: FeishuUserAuth }>();
 
 export function feishuUserAuth(): FeishuUserAuth {
+  // 账号隔离档：每个 LinkHub 账号一份飞书令牌文件（按 owner 命名空间存放）
+  const owner = accountIsolationEnabled() ? platformAccountOwner() : undefined;
+  const tokenFile = owner
+    ? join(dirname(config.feishuAuth.tokenFile), 'feishu-accounts', `${ownerNamespace(owner)}.json`)
+    : config.feishuAuth.tokenFile;
+  const mine = owner ? loadFeishuAppCredentials(owner) : undefined;
   const opts: FeishuUserAuthOptions = {
-    appId: config.platforms.feishu.appId,
-    appSecret: config.platforms.feishu.appSecret,
+    appId: mine?.appId ?? config.platforms.feishu.appId,
+    appSecret: mine?.appSecret ?? config.platforms.feishu.appSecret,
     accountsBaseUrl: config.feishuAuth.accountsBaseUrl,
-    tokenFile: config.feishuAuth.tokenFile,
+    tokenFile,
     redirectUri: config.feishuAuth.redirectUri,
     scopes: config.feishuAuth.scopes,
     sendAs: config.feishuAuth.sendAs,
@@ -487,11 +500,31 @@ export function feishuUserAuth(): FeishuUserAuth {
     opts.appId, opts.appSecret, opts.accountsBaseUrl, opts.tokenFile,
     opts.redirectUri, opts.scopes, opts.sendAs,
   ]);
-  if (!cached || cached.key !== key) cached = { key, auth: new FeishuUserAuth(opts) };
-  return cached.auth;
+  const slot = owner ? ownerNamespace(owner) : '';
+  const hit = cached.get(slot);
+  if (!hit || hit.key !== key) {
+    const auth = new FeishuUserAuth(opts);
+    cached.set(slot, { key, auth });
+    return auth;
+  }
+  return hit.auth;
 }
 
-/** 单测/热更新用：清掉单例缓存 */
+/**
+ * 隔离档：当前账号的飞书本人通道是否可用。
+ * 需要已填本账号的飞书应用凭据（或部署全局回退）且令牌处于可用/可刷新状态。
+ * 非隔离档、或不在账号上下文时返回 false，走既有的全局 runtime 判定。
+ */
+export function feishuOwnerReady(): boolean {
+  if (!accountIsolationEnabled()) return false;
+  if (!platformAccountOwner()) return false;
+  const auth = feishuUserAuth();
+  if (!auth.canAuthorize()) return false;
+  const state = auth.status().state;
+  return state === 'active' || state === 'refreshable';
+}
+
+/** 单测/热更新用：清掉授权实例缓存（所有账号） */
 export function resetFeishuUserAuthCache(): void {
-  cached = undefined;
+  cached.clear();
 }

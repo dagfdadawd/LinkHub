@@ -93,7 +93,7 @@ test('reconcile：按 identity.effectiveReceive start/stop，幂等且串行（�
     refreshDingtalkStatus: async () => { refreshes += 1; },
     startFeishuPoller: () => {
       feishuStarts += 1;
-      return { stop: () => { feishuStops += 1; } };
+      return { stop: () => { feishuStops += 1; }, isRunning: () => true };
     },
     startDingtalkStream: () => {
       dingtalkStarts += 1;

@@ -20,6 +20,8 @@ import type { DingtalkReceiveStatus } from './dingtalkAccounts';
 import type { MailInboxState } from '../stream/mailPoller';
 import type { MaskedMailAccount } from './mailAccounts';
 import type { WechatBridgeStatus } from './wechatBridge';
+import { platformAccountOwner } from './platformAccountIsolation';
+import { loadFeishuAppCredentials } from './feishuAppCredentials';
 
 export type OnboardingStepId = 'mail' | 'dingtalk' | 'feishu' | 'wechat';
 export type OnboardingState = 'ready' | 'needs_user_auth' | 'needs_install' | 'needs_admin' | 'mock' | 'error';
@@ -351,6 +353,45 @@ function mailStep(deps: OnboardingDeps): OnboardingStep {
 }
 
 /** 独立账号的官方工具运行在服务器；评委不应收到本机安装或机器人配置动作。 */
+function isolatedFeishuStep(deps: OnboardingDeps): OnboardingStep {
+  const { view, runtime } = deps.feishu;
+  const ownerId = platformAccountOwner();
+  const mine = ownerId ? loadFeishuAppCredentials(ownerId) : undefined;
+  const configured = Boolean(runtime.configured) || Boolean(mine);
+  const linked = Boolean(view.user.linked);
+  const connectAction: OnboardingAction = {
+    id: 'feishu-oauth', kind: 'api',
+    label: linked ? '重新授权飞书本人账号' : '连接飞书本人账号',
+    path: '/api/feishu/oauth/start', method: 'POST',
+  };
+  const detail = {
+    identity: {
+      state: view.user.state, linked,
+      ...(view.user.displayName ? { displayName: view.user.displayName } : {}),
+      hint: view.user.hint,
+    },
+    configured,
+    redirectUri: deps.feishu.redirectUri,
+  };
+  if (!configured) return {
+    id: 'feishu', label: '飞书', state: 'needs_user_auth',
+    summary: '先填你们公司飞书应用的 App ID 和 App Secret。',
+    hints: ['问一下公司的飞书管理员，拿一个自建应用的 App ID 和 App Secret，填在下面。', '保存后再点「连接飞书本人账号」，用你的飞书登录点同意即可。'],
+    actions: [], detail,
+  };
+  if (!linked) return {
+    id: 'feishu', label: '飞书', state: 'needs_user_auth',
+    summary: '连接自己的飞书账号，登录确认即可。',
+    hints: ['点「连接飞书本人账号」，在飞书页面点同意。', '完成后回到这个页面等它自动变成已连接。'],
+    actions: [connectAction], detail,
+  };
+  return {
+    id: 'feishu', label: '飞书', state: 'ready',
+    summary: '飞书已连接，消息以你本人身份收发。',
+    hints: [], actions: [connectAction], detail,
+  };
+}
+
 function isolatedDingtalkStep(deps: OnboardingDeps): OnboardingStep {
   const { dws, view, checking, identityChannelsReal, receiveEnabled, receiveStatus } = deps.dingtalk;
   const available = dws.available && identityChannelsReal && !checking;
@@ -946,7 +987,7 @@ function wechatStep(deps: OnboardingDeps): OnboardingStep {
 export function buildOnboarding(deps: OnboardingDeps): OnboardingView {
   const generatedAt = new Date(deps.now?.() ?? Date.now()).toISOString();
   const platformSteps = deps.isolated
-    ? [mailStep(deps), isolatedDingtalkStep(deps)]
+    ? [mailStep(deps), isolatedDingtalkStep(deps), isolatedFeishuStep(deps)]
     : [mailStep(deps), dingtalkStep(deps), feishuStep(deps), wechatStep(deps)];
   // 本机普通成员只能看机器连接是否就绪；不要把机主的身份、邮箱和写入入口带给成员。
   const steps: OnboardingStep[] = deps.readOnly && !deps.isolated

@@ -70,9 +70,9 @@ export function explainPlatformError(message: string): string | undefined {
   const found = extractPlatformError(message);
   if (!found) return undefined;
   const hint = found.code ? PLATFORM_ERROR_HINTS[found.code] : undefined;
-  if (hint) return `${hint}（错误码 ${found.code}，完整报文见「全链路回放」）`;
+  if (hint) return `${hint}（错误码 ${found.code}，完整报文见「发送记录」）`;
   if (!found.code) return undefined;
-  return `平台拒绝了这次发送（错误码 ${found.code}）。完整报文见「全链路回放」，可据此联系平台管理员排查。`;
+  return `平台拒绝了这次发送（错误码 ${found.code}）。完整报文见「发送记录」，可据此联系平台管理员排查。`;
 }
 
 /** 把内部键名/技术写法换成客户能读懂的词（只替换已知词，不臆造原因） */

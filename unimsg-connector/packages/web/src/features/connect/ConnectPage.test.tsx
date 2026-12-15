@@ -248,7 +248,7 @@ describe('连接权限与部署能力', () => {
     expect(hoisted.store.refreshOnboarding).not.toHaveBeenCalled();
   });
 
-  it('独立账号只可自助连接邮箱和钉钉，忽略旧返回中的额外平台和机器人入口', async () => {
+  it('独立账号只可自助连接邮箱、钉钉和飞书，忽略旧返回中的额外平台和机器人入口', async () => {
     setSession({ token: 'two', user: member });
     makeState({ health: { accountIsolation: true } });
     const view = onboardingView();
@@ -261,13 +261,18 @@ describe('连接权限与部署能力', () => {
     hoisted.store.refreshOnboarding.mockResolvedValue(view);
     renderPage();
     const card = await showSetup('dingtalk');
-    expect(screen.getByText('已就绪 0 / 2')).toBeInTheDocument();
-    expect(screen.queryByTestId('connect-step-feishu')).toBeNull();
+    expect(screen.getByText('已就绪 0 / 3')).toBeInTheDocument();
+    expect(screen.getByTestId('connect-step-feishu')).toBeInTheDocument();
     expect(screen.queryByTestId('connect-step-wechat')).toBeNull();
-    expect(screen.queryByText(/高级配置|开发者后台|机器人|进阶设置与排查/)).toBeNull();
+    expect(screen.queryByText(/高级配置|机器人|进阶设置与排查/)).toBeNull();
+    expect(screen.queryByRole('link', { name: /开发者后台/ })).toBeNull();
     expect(within(card).getByRole('button', { name: /登录钉钉本人账号/ })).toBeInTheDocument();
     fireEvent.click(within(card).getByRole('button', { name: /再查一次连接/ }));
     await waitFor(() => expect(hoisted.store.refreshOnboarding).toHaveBeenCalledTimes(2));
+    const feishuCard = await showSetup('feishu');
+    expect(within(feishuCard).getByText('三步连上你的飞书')).toBeVisible();
+    // 旧返回里不带 feishu- 前缀的飞书动作不应变成隔离档主按钮。
+    expect(within(feishuCard).queryByRole('button', { name: /连接飞书账号|复制管理员清单/ })).toBeNull();
     const mailCard = await showSetup('mail');
     expect(within(mailCard).getByRole('button', { name: /添加邮箱账号/ })).toBeInTheDocument();
     expect(hoisted.authStatus).not.toHaveBeenCalled();

@@ -29,5 +29,5 @@ export function unscopedExternalId(externalId: string): string {
 }
 
 export function hasScopedPlatform(platform: Platform): boolean {
-  return accountIsolationEnabled() && (platform === Platform.DINGTALK || platform === Platform.MAIL);
+  return accountIsolationEnabled() && (platform === Platform.DINGTALK || platform === Platform.MAIL || platform === Platform.FEISHU);
 }

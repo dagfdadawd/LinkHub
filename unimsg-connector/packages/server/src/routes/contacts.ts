@@ -19,8 +19,9 @@ export function contactsRouter(svc: MessageService): Router {
     res.setHeader('Cache-Control', 'no-store');
     const user = (req as AuthedRequest).user;
     if (dingtalkAccountsEnabled()) {
-      if (!user || user.id !== currentDingtalkOwner() || req.query.platform !== Platform.DINGTALK) {
-        res.status(403).json({ ok: false, error: '此服务仅提供当前账号独立授权的钉钉通讯录。' });
+      if (!user || user.id !== currentDingtalkOwner()
+        || (req.query.platform !== Platform.DINGTALK && req.query.platform !== Platform.FEISHU)) {
+        res.status(403).json({ ok: false, error: '此服务仅提供当前账号独立授权的钉钉或飞书通讯录。' });
         return;
       }
     } else if (user && user.id !== machineOwnerId(svc)) {

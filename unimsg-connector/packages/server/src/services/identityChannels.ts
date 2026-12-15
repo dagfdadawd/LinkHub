@@ -18,6 +18,8 @@
  * 该模块只做编排，不直接碰平台协议；真实启动器可注入（单测不启子进程）。
  */
 import { Platform } from '@unimsg/shared';
+import { accountIsolationEnabled } from './platformAccountIsolation';
+import { reconcileFeishuAccounts, stopAllFeishuAccounts } from './feishuAccounts';
 import type { MessageService } from './message';
 import {
   identityChannelsReal,
@@ -101,6 +103,11 @@ export class IdentityChannelsCoordinator {
   }
 
   private async reconcileFeishu(): Promise<void> {
+    if (accountIsolationEnabled()) {
+      // 账号隔离档：每个已授权账号各有一条轮询，不使用整机单例
+      reconcileFeishuAccounts(this.svc);
+      return;
+    }
     const view = this.resolveView(Platform.FEISHU);
     const want = view.effectiveReceive === 'user';
     if (want && !this.feishuPoller) {
@@ -148,6 +155,7 @@ export class IdentityChannelsCoordinator {
     this.dingtalkStream = undefined;
     if (dingtalk) await dingtalk.stop().catch(() => undefined);
     feishu?.stop();
+    if (accountIsolationEnabled()) stopAllFeishuAccounts();
   }
 }
 

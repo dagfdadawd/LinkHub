@@ -6,41 +6,84 @@
  *
  * 安全：state 一次性、10 分钟过期；回调页绝不回显 code / access_token / refresh_token。
  */
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { Router, type Request, type Response } from 'express';
 import { feishuUserAuth, type FeishuUserTokenStatus } from '../connectors/feishuUserAuth';
 import { config } from '../config';
 import { checkFeishuReadiness } from '../services/feishuReadiness';
 import { resetDirectoryCache } from '../services/contactDirectory';
 import { reconcileIdentityChannels } from '../services/identityChannels';
+import { ensureFeishuAccountPoller, rememberFeishuOwner } from '../services/feishuAccounts';
+import type { MessageService } from '../services/message';
+import { accountIsolationEnabled, platformAccountScope } from '../services/platformAccountIsolation';
+import { loadFeishuAppCredentials, saveFeishuAppCredentials } from '../services/feishuAppCredentials';
 
 const STATE_TTL_MS = 10 * 60_000;
-const pendingStates = new Map<string, number>();
+interface PendingState { expiresAt: number; ownerId?: string }
+/**
+ * 已消费过的 state（以签名 payload 为键）→ 过期时间。
+ * state 本身是自签名的（不依赖服务端待处理表，进程重启不会打断进行中的授权），
+ * 但同一个 state 只能成功消费一次，防止回调链接被重放。
+ */
+const consumedStates = new Map<string, number>();
 
-function pruneStates(now = Date.now()): void {
-  for (const [state, expiresAt] of pendingStates) {
-    if (expiresAt <= now) pendingStates.delete(state);
+/** state 签名密钥：落盘在数据目录，进程重启后仍能校验 */
+let memoryKey: Buffer | undefined;
+function stateKey(): Buffer {
+  const file = join(dirname(config.feishuAuth.tokenFile), '.oauth-state.key');
+  try {
+    if (existsSync(file)) {
+      const raw = readFileSync(file, 'utf8').trim();
+      if (raw.length >= 32) return Buffer.from(raw, 'hex');
+    }
+    mkdirSync(dirname(file), { recursive: true });
+    const key = randomBytes(32);
+    writeFileSync(file, key.toString('hex'), { encoding: 'utf8', mode: 0o600 });
+    return key;
+  } catch {
+    if (!memoryKey) memoryKey = randomBytes(32);
+    return memoryKey;
   }
 }
 
-function issueState(): string {
-  const now = Date.now();
-  pruneStates(now);
-  const state = randomBytes(24).toString('base64url');
-  pendingStates.set(state, now + STATE_TTL_MS);
-  return state;
+function issueState(ownerId?: string): string {
+  const payload = Buffer.from(JSON.stringify({
+    u: ownerId ?? '',
+    e: Date.now() + STATE_TTL_MS,
+    n: randomBytes(6).toString('hex'),
+  })).toString('base64url');
+  const sig = createHmac('sha256', stateKey()).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
 }
 
-function consumeState(state: string): boolean {
-  pruneStates();
-  const expiresAt = pendingStates.get(state);
-  pendingStates.delete(state);
-  return Boolean(expiresAt && expiresAt > Date.now());
+function consumeState(state: string): PendingState | undefined {
+  const parts = state.split('.');
+  if (parts.length !== 2) return undefined;
+  const [payload, sig] = parts;
+  const expected = createHmac('sha256', stateKey()).update(payload).digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return undefined;
+  try {
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as { u?: string; e?: number };
+    if (!data || typeof data.e !== 'number' || data.e <= Date.now()) return undefined;
+    const now = Date.now();
+    for (const [key, expiresAt] of consumedStates) {
+      if (expiresAt <= now) consumedStates.delete(key);
+    }
+    if (consumedStates.has(payload)) return undefined;
+    consumedStates.set(payload, data.e);
+    return { expiresAt: data.e, ...(data.u ? { ownerId: data.u } : {}) };
+  } catch {
+    return undefined;
+  }
 }
 
-/** 单测用：清空进行中的授权 state */
+/** 单测用：清空已消费的授权 state 记录 */
 export function resetFeishuOAuthStates(): void {
-  pendingStates.clear();
+  consumedStates.clear();
 }
 
 function queryString(value: unknown): string {
@@ -132,7 +175,7 @@ function sendHtml(res: Response, statusCode: number, html: string): void {
 }
 
 /** 公共回调路由：必须挂在 apiAuth 之前（浏览器跳转带不了 Bearer） */
-export function feishuOAuthCallbackRouter(): Router {
+export function feishuOAuthCallbackRouter(svc?: MessageService): Router {
   const r = Router();
 
   r.get('/feishu/oauth/callback', async (req: Request, res: Response) => {
@@ -149,7 +192,8 @@ export function feishuOAuthCallbackRouter(): Router {
     }
 
     const state = queryString(req.query.state);
-    if (!state || !consumeState(state)) {
+    const pending = state ? consumeState(state) : undefined;
+    if (!state || !pending) {
       sendHtml(res, 400, failurePage(
         '授权状态无效或已过期',
         '本次授权链接已失效（有效期 10 分钟，且只能使用一次）。',
@@ -169,10 +213,16 @@ export function feishuOAuthCallbackRouter(): Router {
     }
 
     try {
-      const status = await feishuUserAuth().exchange(code);
+      const exchange = () => feishuUserAuth().exchange(code);
+      const status = pending.ownerId ? await platformAccountScope(pending.ownerId, exchange) : await exchange();
       resetDirectoryCache();
       sendHtml(res, 200, successPage(status));
       // ④ 运行中完成授权后自动启动本人身份接收通道（无需重启后端）
+      if (pending.ownerId) {
+        rememberFeishuOwner(pending.ownerId);
+        // 隔离档没有全局 IdentityChannelsCoordinator，需直接为该账号拉起轮询
+        if (svc) ensureFeishuAccountPoller(pending.ownerId, svc);
+      }
       reconcileIdentityChannels('飞书授权完成');
       console.log('[feishu-oauth] 用户身份授权成功（令牌已落盘）');
     } catch (e) {
@@ -187,11 +237,16 @@ export function feishuOAuthCallbackRouter(): Router {
 }
 
 /** 受 Bearer 保护的授权启动路由 */
-export function feishuOAuthRouter(): Router {
+export function feishuOAuthRouter(svc?: MessageService): Router {
   const r = Router();
 
   r.post('/feishu/readiness', async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    // 隔离档每个账号的应用/令牌各不相同，全局 readniess 探测结果不适用，也不应暴露给普通账号
+    if (accountIsolationEnabled()) {
+      res.status(404).json({ ok: false, error: '这个版本不提供这项功能。' });
+      return;
+    }
     try {
       res.json({ ok: true, data: await checkFeishuReadiness() });
     } catch {
@@ -199,7 +254,7 @@ export function feishuOAuthRouter(): Router {
     }
   });
 
-  r.post('/feishu/oauth/start', (_req: Request, res: Response) => {
+  r.post('/feishu/oauth/start', (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     const auth = feishuUserAuth();
     if (!auth.canAuthorize()) {
@@ -212,7 +267,10 @@ export function feishuOAuthRouter(): Router {
       });
       return;
     }
-    const state = issueState();
+    const ownerId = accountIsolationEnabled()
+      ? (req as unknown as { user?: { id?: string } }).user?.id
+      : undefined;
+    const state = issueState(ownerId);
     res.json({
       ok: true,
       data: {
@@ -220,6 +278,44 @@ export function feishuOAuthRouter(): Router {
         redirectUri: auth.redirectUri,
       },
     });
+  });
+
+  // 账号隔离档：每个账号保存自己组织的飞书应用凭据
+  r.get('/feishu/oauth/app', (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!accountIsolationEnabled()) {
+      res.status(404).json({ ok: false, error: '这个版本不提供这项功能。' });
+      return;
+    }
+    const ownerId = (req as unknown as { user?: { id?: string } }).user?.id;
+    const saved = ownerId ? loadFeishuAppCredentials(ownerId) : undefined;
+    res.json({
+      ok: true,
+      data: {
+        configured: Boolean(saved),
+        appId: saved?.appId ?? '',
+        hasSecret: Boolean(saved?.appSecret),
+        redirectUri: config.feishuAuth.redirectUri,
+      },
+    });
+  });
+
+  r.post('/feishu/oauth/app', (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!accountIsolationEnabled()) {
+      res.status(404).json({ ok: false, error: '这个版本不提供这项功能。' });
+      return;
+    }
+    const ownerId = (req as unknown as { user?: { id?: string } }).user?.id;
+    if (!ownerId) { res.status(401).json({ ok: false, error: '请先登录' }); return; }
+    const appId = String((req.body as { appId?: unknown } | undefined)?.appId ?? '').trim();
+    const appSecret = String((req.body as { appSecret?: unknown } | undefined)?.appSecret ?? '').trim();
+    if (!appId || !appSecret) { res.status(400).json({ ok: false, error: 'App ID 和 App Secret 都要填。' }); return; }
+    if (appId.length > 128 || appSecret.length > 512) { res.status(400).json({ ok: false, error: '内容太长了，请检查是否粘贴错。' }); return; }
+    saveFeishuAppCredentials(ownerId, { appId, appSecret });
+    // 启动时若因缺应用凭据跳过了轮询，补填后立即重试（已有可用令牌时即可开始收信）
+    if (svc) ensureFeishuAccountPoller(ownerId, svc);
+    res.json({ ok: true, data: { configured: true, appId, hasSecret: true, redirectUri: config.feishuAuth.redirectUri } });
   });
 
   return r;

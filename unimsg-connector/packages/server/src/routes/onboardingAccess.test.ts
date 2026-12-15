@@ -93,8 +93,8 @@ test('新账号引导：机主、普通成员和两位独立账号看到的权�
       }
       for (const user of [a, b]) {
         const before = await read(user.token);
-        assert.deepEqual(before.steps.map(s => s.id), ['mail', 'dingtalk']);
-        assert.deepEqual(before.overall, { ready: 0, total: 2, needsAction: 2 });
+        assert.deepEqual(before.steps.map(s => s.id), ['mail', 'dingtalk', 'feishu']);
+        assert.deepEqual(before.overall, { ready: 0, total: 3, needsAction: 3 });
         assert.equal(before.dws.available, false);
         const step = before.steps[1];
         assert.equal(step.state, 'needs_admin');

@@ -82,7 +82,7 @@ export function ConversationRow({
     {
       key: 'trace',
       icon: <HistoryOutlined />,
-      label: '打开全链路回放',
+      label: '打开发送记录',
       onClick: () => setSettings('trace', conversation.lastMessage.traceId),
     },
   ];

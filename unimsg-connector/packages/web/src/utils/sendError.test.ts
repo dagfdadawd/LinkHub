@@ -74,7 +74,7 @@ describe('平台原始 JSON 报错 → 中文可操作结论', () => {
   it('未收录的飞书错误码：给通用结论 + 错误码，保留排查入口', () => {
     const text = formatSendError(feishuUnknown, identity(true));
     expect(text).toContain('234999');
-    expect(text).toContain('全链路回放');
+    expect(text).toContain('发送记录');
     expect(text).not.toContain('log_id');
   });
 

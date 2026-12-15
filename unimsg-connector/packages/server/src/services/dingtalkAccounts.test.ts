@@ -233,7 +233,10 @@ test('同一服务两名评委：钉钉登录、收发、名录、登出、重�
   assert.throws(() => dingtalkPersonalClient(), /LinkHub/);
   assert.equal(dingtalkAccountReady(), false);
   await call('/dingtalk/personal/status', undefined, undefined, 401);
-  await call('/contacts?platform=feishu', b.token, undefined, 403);
+  await call('/contacts?platform=wechat', b.token, undefined, 403);
+  // 隔离档飞书联系人按账号开放：未连接自己的飞书时返回「不可用」，不报错也不越权
+  const feishuDir = await call('/contacts?platform=feishu', b.token);
+  assert.equal(feishuDir.available, false);
   // 模拟旧版留下的有效登录；没有本账号授权标记，即使 CLI 返回已登录也不可借用。
   writeFileSync(join(a.home, '.dws', 'fixture-state'), a.tag);
   assert.equal((await a.status()).authenticated, false);

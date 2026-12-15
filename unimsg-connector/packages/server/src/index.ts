@@ -37,6 +37,7 @@ import { initWs, wsBroadcast } from './ws';
 import { resetDirectoryCache } from './services/contactDirectory';
 import { accountIsolationEnabled, platformAccountOwner } from './services/platformAccountIsolation';
 import { startDingtalkAccounts, stopDingtalkAccounts } from './services/dingtalkAccounts';
+import { reconcileFeishuAccounts, stopAllFeishuAccounts } from './services/feishuAccounts';
 import { usableIsolatedMail } from './services/isolatedMailAccounts';
 
 const isolated = accountIsolationEnabled();
@@ -296,7 +297,11 @@ startMailPoller(svc, isolated ? () => userStore().list().flatMap(({ id }) =>
 //  - 30–60s 兜底 reconcile：登录可能在本机终端外部完成，没有回调可依赖。
 // ---------------------------------------------------------------------------
 const identityChannels = isolated ? undefined : initIdentityChannels(svc);
-if (isolated) startDingtalkAccounts(svc, userStore().list().map((user) => user.id));
+if (isolated) {
+  startDingtalkAccounts(svc, userStore().list().map((user) => user.id));
+  // 恢复已授权账号的飞书本人轮询（每个 LinkHub 账号各一条）
+  reconcileFeishuAccounts(svc);
+}
 
 if (identityChannels) void (async () => {
   await warmIdentityProbes().catch((e) => {
@@ -329,8 +334,10 @@ async function shutdown(reason: string): Promise<void> {
   console.log(`[unimsg] 收到 ${reason}，正在停止本人身份接收器与子进程…`);
   try {
     stopMailPoller();
-    if (isolated) await stopDingtalkAccounts();
-    else {
+    if (isolated) {
+      stopAllFeishuAccounts();
+      await stopDingtalkAccounts();
+    } else {
       await identityChannels?.stopAll();
       dingtalkPersonalClient().dispose();
     }

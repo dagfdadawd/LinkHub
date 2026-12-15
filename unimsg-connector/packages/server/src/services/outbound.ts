@@ -21,6 +21,7 @@ import { identityChannelsReal } from './identity';
 import { accountIsolationEnabled, platformAccountOwner } from './platformAccountIsolation';
 import { usableIsolatedMail } from './isolatedMailAccounts';
 import { dingtalkAccountReady } from './dingtalkAccounts';
+import { feishuOwnerReady } from '../connectors/feishuUserAuth';
 
 /** 附件/主动发送请求不合法：路由层据此回 400，而不是混进 500 或静默丢文件 */
 export class InvalidOutboundRequest extends Error {
@@ -256,18 +257,20 @@ export function isOutboundComposed(msg: UnifiedMessage): boolean {
 
 /** 平台文件通道说明：如实写出真实接口侧的边界，避免演示时被误读为「平台已支持」 */
 const FILE_NOTES: Partial<Record<Platform, string>> = {
-  [Platform.DINGTALK]: '钉钉机器人发送文件需要应用具备媒体上传权限；Mock 通道可完整演示文件闭环',
-  [Platform.MAIL]: '邮箱文件以标准 MIME multipart/mixed 附件发送，大小受服务商限制',
+  [Platform.DINGTALK]: '文件会作为附件一起发送。',
+  [Platform.MAIL]: '文件会作为附件一起发送，大小受邮箱服务商限制。',
 };
 
 /** 各平台当前发送能力（含本次实际通道，供前端展示与按钮禁用判断） */
 export function sendCapabilities(): SendCapabilities[] {
   const isolated = accountIsolationEnabled();
-  const platforms = isolated ? [Platform.DINGTALK, Platform.MAIL] : Object.values(Platform);
+  const platforms = isolated ? [Platform.DINGTALK, Platform.MAIL, Platform.FEISHU] : Object.values(Platform);
   return platforms.map((platform) => ({
     platform,
     mode: (isolated
-      ? (platform === Platform.DINGTALK ? dingtalkAccountReady() : usableIsolatedMail(platformAccountOwner()).length > 0)
+      ? (platform === Platform.DINGTALK ? dingtalkAccountReady()
+        : platform === Platform.FEISHU ? feishuOwnerReady()
+          : usableIsolatedMail(platformAccountOwner()).length > 0)
       : identityChannelsReal(platform)) ? 'real' : 'mock',
     text: true,
     file: true,

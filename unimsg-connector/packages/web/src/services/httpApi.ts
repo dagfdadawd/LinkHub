@@ -425,6 +425,24 @@ export class HttpApi implements MessageApi {
     return result.data;
   }
 
+  async wechatAgentMe(): Promise<{ token: string; online: boolean; pending: number }> {
+    const r = await this.request<{ data: { token: string; online: boolean; pending: number } }>('/api/wechat-agent/me');
+    return r.data;
+  }
+
+  async feishuAppStatus(): Promise<{ configured: boolean; appId: string; hasSecret: boolean; redirectUri: string }> {
+    const r = await this.request<{ data: { configured: boolean; appId: string; hasSecret: boolean; redirectUri: string } }>('/api/feishu/oauth/app');
+    return r.data;
+  }
+
+  async feishuAppSave(input: { appId: string; appSecret: string }): Promise<{ configured: boolean; appId: string; hasSecret: boolean; redirectUri: string }> {
+    const r = await this.request<{ data: { configured: boolean; appId: string; hasSecret: boolean; redirectUri: string } }>('/api/feishu/oauth/app', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return r.data;
+  }
+
   async feishuReadiness(): Promise<import('@unimsg/shared').FeishuReadiness> {
     const result = await this.request<{ data: import('@unimsg/shared').FeishuReadiness }>(
       '/api/feishu/readiness', { method: 'POST', body: '{}' }, { timeoutMs: 32_000 },

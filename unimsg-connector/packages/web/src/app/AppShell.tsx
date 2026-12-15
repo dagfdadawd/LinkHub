@@ -10,6 +10,7 @@ import {
   DownOutlined,
   InboxOutlined,
   DesktopOutlined,
+  DownloadOutlined,
   LinkOutlined,
   LoginOutlined,
   LogoutOutlined,
@@ -316,7 +317,7 @@ export function AppShell() {
       : '';
     const reason = readableReason
       ? clamp(readableReason, 60)
-      : '具体原因见消息详情或全链路回放';
+      : '具体原因见消息详情或发送记录';
     message.error(
       <span className="failure-toast">
         <span>发送失败：{reason}</span>
@@ -517,8 +518,6 @@ export function AppShell() {
   const platformNav = useMemo(
     () =>
       [Platform.FEISHU, Platform.DINGTALK, Platform.MAIL, Platform.WECHAT]
-        .filter((platform) => !state.health?.accountIsolation || platform === Platform.DINGTALK ||
-          platform === Platform.MAIL || state.messages.some((m) => m.platform === platform))
         .map((platform) => ({
         platform,
         name:
@@ -776,6 +775,20 @@ export function AppShell() {
                 </button>
               </Dropdown>
             )}
+
+            <Tooltip title="下载 Windows 桌面版（微信、全平台都在本机跑）">
+              <a
+                className="icon-btn"
+                href="/downloads/LinkHub-Lite-1.2.0-win-x64.zip"
+                target="_blank"
+                rel="noreferrer"
+                aria-label="获取桌面版"
+                style={{ width: 'auto', padding: '0 10px', display: 'inline-flex', alignItems: 'center', gap: 6, textDecoration: 'none' }}
+              >
+                <DownloadOutlined />
+                桌面版
+              </a>
+            </Tooltip>
 
             <Tooltip title={mode === 'dark' ? '切换到明色' : '切换到暗色'}>
               <button

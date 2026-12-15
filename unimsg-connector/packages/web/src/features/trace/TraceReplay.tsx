@@ -130,7 +130,7 @@ export function TraceReplay({
   return (
     <div className="trace-replay">
       <header className="trace-replay__head">
-        <h2 className="trace-replay__title">全链路回放</h2>
+        <h2 className="trace-replay__title">发送记录</h2>
         <Select
           aria-label="选择一条消息"
           showSearch
@@ -220,7 +220,7 @@ export function TraceReplay({
             defaultOpen
           >
             {failed ? (
-              <EmptyState title="日志加载失败" description="请重新打开回放后再试。" />
+              <EmptyState title="日志加载失败" description="请重新打开「发送记录」后再试。" />
             ) : log.length === 0 && !loading ? (
               <EmptyState title="暂无日志" description="这条消息还没有产生闭环事件。" />
             ) : (

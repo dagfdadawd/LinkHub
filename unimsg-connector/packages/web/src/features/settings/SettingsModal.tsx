@@ -274,7 +274,7 @@ export function SettingsModal() {
   const progress = state.onboarding?.overall;
   const screens = Grid.useBreakpoint();
   // 措辞用「平台」而不是「账号」：这里数的是平台连接的就绪数，与登录账号无关（评审 D3）
-  const accountsReadyText = `平台 ${progress?.ready ?? 0}/${progress?.total ?? (state.health?.accountIsolation ? 2 : Object.values(Platform).length)} 已就绪（不代表已连真实平台）`;
+  const accountsReadyText = `平台 ${progress?.ready ?? 0}/${progress?.total ?? (state.health?.accountIsolation ? 3 : Object.values(Platform).length)} 已就绪（不代表已连真实平台）`;
 
   return (
     <Modal
@@ -722,7 +722,7 @@ export function SettingsModal() {
             key: 'trace',
             label: (
               <span>
-                <HistoryOutlined aria-hidden="true" /> 链路回放
+                <HistoryOutlined aria-hidden="true" /> 发送记录
               </span>
             ),
             children: tab === 'trace' && (

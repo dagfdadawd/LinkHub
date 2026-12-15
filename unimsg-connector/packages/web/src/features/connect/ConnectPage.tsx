@@ -9,20 +9,22 @@
  *  - .env 改动需重启 → 现有 checkEnvRestart 判定；
  *  - 管理员清单 / 命令 → 后端 onboarding.actions 下发，前端只负责复制或打开展示。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { App as AntApp, Alert, Button, Popconfirm, Progress, Skeleton, Tag, Typography } from 'antd';
+import { App as AntApp, Alert, Button, Popconfirm, Progress, Skeleton, Tag, Tooltip, Typography } from 'antd';
 import {
   CheckCircleOutlined,
   CopyOutlined,
   DingdingOutlined,
+  ExclamationCircleOutlined,
   ExportOutlined,
   GlobalOutlined,
   LinkOutlined,
   MailOutlined,
   ReloadOutlined,
   RocketOutlined,
+  DownloadOutlined,
   SettingOutlined,
   WechatOutlined,
 } from '@ant-design/icons';
@@ -104,7 +106,11 @@ export function ConnectPage() {
   const session = useSession();
   const { role, canConfigure, retry } = useConnectionAccess();
   const navigate = useNavigate();
-  if (role === 'review') return (
+  // 权限复核时不要整页清空（否则页面会闪一下变空白）：保留上一次已知角色
+  const lastRoleRef = useRef(role);
+  if (role !== 'pending') lastRoleRef.current = role;
+  const shownRole = role === 'pending' ? lastRoleRef.current : role;
+  if (shownRole === 'review') return (
     <div className="page connect-page">
       <header className="page__head connect-page__head"><h1 className="page__title">评审实例的连接范围</h1></header>
       <Alert type="info" showIcon message="当前连接独立服务器，平台消息为模拟数据"
@@ -115,25 +121,25 @@ export function ConnectPage() {
       </div>
     </div>
   );
-  if (role === 'pending') return <div className="page connect-page" role="status">正在确认连接权限…</div>;
+  if (shownRole === 'pending') return <div className="page connect-page" role="status">正在确认连接权限…</div>;
   if (!canConfigure) return (
     <div className="page connect-page">
       <header className="page__head connect-page__head"><h1 className="page__title">连接账号</h1></header>
       <Alert
         type="info" showIcon
-        message={role === 'member' ? '当前是本机成员，只有主人账号可以修改平台连接' : '暂时无法确认当前账号的连接权限'}
-        description={role === 'member'
+        message={shownRole === 'member' ? '当前是本机成员，只有主人账号可以修改平台连接' : '暂时无法确认当前账号的连接权限'}
+        description={shownRole === 'member'
           ? '这台电脑共用一套平台连接。请主人在自己的账号下设置，或点左下角设置齿轮上方的账号头像，切换到已登录的主人账号。你也可以回到收件箱体验演练。'
           : '请确认服务可用后重新检测。如果登录已失效，请重新登录。'}
       />
       <div className="connect-card__actions">
         <Button type="primary" onClick={() => navigate('/inbox')}>返回收件箱</Button>
-        <Button onClick={() => navigate('/login?add=1')}>{role === 'member' ? '登录主人账号' : '重新登录'}</Button>
+        <Button onClick={() => navigate('/login?add=1')}>{shownRole === 'member' ? '登录主人账号' : '重新登录'}</Button>
         <Button onClick={retry}>重新检测权限</Button>
       </div>
     </div>
   );
-  return <ConnectSetup key={JSON.stringify([session?.user.id, role])} owner={role === 'owner'} />;
+  return <ConnectSetup key={JSON.stringify([session?.user.id, role])} owner={shownRole === 'owner'} />;
 }
 
 function ConnectSetup({ owner }: { owner: boolean }) {
@@ -208,7 +214,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
 
   const steps = useMemo(
     () => sortOnboardingSteps((onboarding?.steps ?? []).filter((s) =>
-      isolated ? s.id === 'mail' || s.id === 'dingtalk' : (CONNECT_STEP_ORDER as string[]).includes(s.id))),
+      isolated ? s.id === 'mail' || s.id === 'dingtalk' || s.id === 'feishu' : (CONNECT_STEP_ORDER as string[]).includes(s.id))),
     [onboarding, isolated],
   );
   const readyCount = steps.filter((s) => s.state === 'ready').length;
@@ -703,7 +709,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
       ];
     }
     if (isolated && (step.state === 'needs_admin' || step.state === 'error' || step.detail?.personalBlocked === true)) {
-      return step.actions.filter((action) => action.id === 'dingtalk-status');
+      return step.actions.filter((action) => action.id === 'dingtalk-status' || action.id.startsWith('feishu-'));
     }
     if (step.detail?.personalBlocked === true) return step.actions;
     if (step.id === 'wechat') return step.actions.filter((action) => !action.id.endsWith('-configure'));
@@ -766,6 +772,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
     if (
       step.id !== 'mail'
       && step.id !== 'dingtalk'
+      && !isolated
       && step.state !== 'ready'
       && !hasConfigure
       && !actions.some((action) => action.kind === 'form')
@@ -827,6 +834,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
     const blocked = step.detail?.personalBlocked === true || step.detail?.readOnly === true ||
       (isolated && (step.state === 'needs_admin' || step.state === 'error'));
     let summary = setup.summary;
+    if (isolated && step.id === 'feishu') summary = step.summary;
     if (blocked || ready) summary = step.summary;
     else if (step.id === 'dingtalk' && onboarding?.dws.available) {
       summary = isolated
@@ -841,6 +849,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
     const mainActions = actions.filter((action) => {
       if (isolated) {
         if (step.id === 'mail') return action.kind === 'form' && !action.id.endsWith('-configure');
+        if (step.id === 'feishu') return action.kind === 'api' && action.id.startsWith('feishu-');
         return step.id === 'dingtalk' && action.kind === 'api'
           && ['dingtalk-login', 'dingtalk-manage-personal', 'dingtalk-status'].includes(action.id);
       }
@@ -853,7 +862,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
      * 凭据只有管理员能拿到，普通用户唯一能立刻做完的事就是把清单发出去；
      * 把它埋在「进阶设置与排查」里等于让用户对着空输入框卡住。
      */
-    if (step.id === 'feishu') {
+    if (step.id === 'feishu' && !isolated) {
       const checklist = actions.find((action) => action.id.endsWith('-admin-checklist'));
       if (checklist && !mainActions.includes(checklist)) mainActions.unshift(checklist);
     }
@@ -931,12 +940,32 @@ function ConnectSetup({ owner }: { owner: boolean }) {
             )}
 
             {renderActions(step, mainActions)}
-            {step.id === 'feishu' && !state.demoMode && services.api.feishuReadiness && (
+            {step.id === 'feishu' && !isolated && !state.demoMode && services.api.feishuReadiness && (
               <FeishuCheck check={() => services.api.feishuReadiness!()} loadGroups={() => services.api.contacts(Platform.FEISHU)} />
             )}
 
             {/* 飞书授权未完成（常见 20029 重定向 URL 有误）：在卡片动作旁就地给修复步骤与真实回调地址 */}
-            {step.id === 'feishu' && (
+            {step.id === 'feishu' && isolated && feishu.unfinished && step.state !== 'ready' && (
+              <Alert
+                className="connect-alert"
+                type="warning"
+                showIcon
+                message="还没连上？如果飞书页面提示「重定向 URL 有误」，按这 3 步处理"
+                description={
+                  <div>
+                    <div>1. 复制下面这串地址。</div>
+                    <div>2. 发给公司的飞书管理员：请他在飞书后台打开这个应用 →「安全设置」→「重定向 URL」→ 粘贴保存（只做一次）。</div>
+                    <div>3. 回来再点一次「连接飞书本人账号」。</div>
+                    {feishu.redirectUri && (
+                      <div style={{ marginTop: 6, wordBreak: 'break-all' }}>
+                        <Typography.Text code copyable={{ text: feishu.redirectUri }}>{feishu.redirectUri}</Typography.Text>
+                      </div>
+                    )}
+                  </div>
+                }
+              />
+            )}
+            {step.id === 'feishu' && !isolated && (
               <FeishuOAuthHelp
                 className="connect-alert"
                 unfinished={feishu.unfinished}
@@ -991,10 +1020,19 @@ function ConnectSetup({ owner }: { owner: boolean }) {
             <LinkOutlined /> 连接账号
           </h1>
           <p className="connect-page__sub">
-            {isolated ? '连接自己的钉钉和邮箱，不影响其他 LinkHub 账号。' : owner ? '你是本机主人。这里的设置会影响这台电脑的所有平台连接。' : '选择要连接的平台，按卡片提示完成授权或设置。'}
+            {isolated ? '连接自己的邮箱、钉钉、飞书；不影响其他 LinkHub 账号。微信请下载桌面版。' : owner ? '你是本机主人。这里的设置会影响这台电脑的所有平台连接。' : '选择要连接的平台，按卡片提示完成授权或设置。'}
           </p>
         </div>
         <div className="connect-page__head-actions">
+          <Button
+            type="primary"
+            icon={<DownloadOutlined />}
+            href="/downloads/LinkHub-Lite-1.2.0-win-x64.zip"
+            target="_blank"
+            rel="noreferrer"
+          >
+            获取桌面版（Windows）
+          </Button>
           {!isolated && <Button type="text" icon={<SettingOutlined />} onClick={() => openAppConfig('feishu')}>
             高级配置
           </Button>}
@@ -1007,6 +1045,8 @@ function ConnectSetup({ owner }: { owner: boolean }) {
           </Button>
         </div>
       </header>
+
+      {isolated && <WeChatAssistantCard />}
 
       {state.demoMode && (
         <Alert
@@ -1188,3 +1228,54 @@ function actionIcon(action: OnboardingAction): ReactNode {
 
 
 
+
+/** 微信助手卡片：隔离档用。三步说人话，右边的感叹号悬停给同样的话，不让人猜。 */
+function WeChatAssistantCard() {
+  const [info, setInfo] = useState<{ token: string; online: boolean; pending: number }>();
+  useEffect(() => {
+    let alive = true;
+    const load = () => {
+      services.api.wechatAgentMe?.()
+        .then((d) => { if (alive) setInfo(d); })
+        .catch(() => { /* 读不到就先不显示口令，不打断页面 */ });
+    };
+    load();
+    const timer = setInterval(load, 5000);
+    return () => { alive = false; clearInterval(timer); };
+  }, []);
+  const how = (
+    <div style={{ maxWidth: 280, lineHeight: 1.8 }}>
+      1. 复制下面的口令。<br />
+      2. 在你电脑上打开「微信助手」，把口令粘进去。<br />
+      3. 保持它开着：别人发你微信会出现在这里；你在这发，也从你的微信发出去。
+    </div>
+  );
+  return (
+    <div className="connect-alert" style={{ background: '#fff', border: '1px solid #e5e7eb', borderRadius: 10, padding: '12px 16px' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
+        <WechatOutlined />
+        微信
+        <span style={{ fontWeight: 400, fontSize: 12, color: info?.online ? '#389e0d' : '#8c8c8c' }}>
+          {info?.online ? '已在线' : '未连接'}
+        </span>
+        <span style={{ marginLeft: 'auto', display: 'inline-flex' }}>
+          <Tooltip title={how} placement="topRight" trigger={['hover', 'click']} mouseEnterDelay={0.05}>
+            <Button type="text" size="small" style={{ padding: '0 4px', height: 28 }} aria-label="微信怎么连接">
+              <ExclamationCircleOutlined style={{ color: '#fa8c16', fontSize: 18, cursor: 'pointer' }} />
+            </Button>
+          </Tooltip>
+        </span>
+      </div>
+      <div style={{ marginTop: 8, fontSize: 13, lineHeight: 1.9, color: '#444' }}>
+        1. 复制下面的口令。<br />
+        2. 在你电脑上打开「微信助手」，把口令粘进去。<br />
+        3. 保持它开着：别人发你微信会出现在这里；你在这发，也从你的微信发出去。
+      </div>
+      {info?.token && (
+        <div style={{ marginTop: 8, fontSize: 13 }}>
+          口令：<Typography.Text code copyable={{ text: info.token }}>{info.token}</Typography.Text>
+        </div>
+      )}
+    </div>
+  );
+}

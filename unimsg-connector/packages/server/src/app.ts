@@ -5,7 +5,8 @@
  * 都是无副作用的纯函数，index.ts 与单测共用，避免为了测试去 import 有启动副作用的入口文件。
  */
 import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express, { type ErrorRequestHandler, type RequestHandler } from 'express';
 import cors from 'cors';
 import { MessageService } from './services/message';
@@ -17,6 +18,7 @@ import { feishuOAuthCallbackRouter, feishuOAuthRouter } from './routes/feishuOAu
 import { dingtalkPersonalRouter } from './routes/dingtalkPersonal';
 import { onboardingRouter } from './routes/onboarding';
 import { wechatPullRouter } from './routes/wechatPull';
+import { wechatAgentAgentRouter, wechatAgentMeRouter } from './routes/wechatAgent';
 import { wechatBridgeRouter } from './routes/wechatBridge';
 import { mailAccountsRouter, type MailAccountsRouterDeps } from './routes/mailAccounts';
 import { appConfigRouter } from './routes/appConfig';
@@ -128,19 +130,22 @@ export function createApp(svc: MessageService, options: CreateAppOptions = {}) {
   if (process.env.LINKHUB_REVIEW_SERVER === '1') app.use('/api', restrictReview);
   if (accountIsolationEnabled()) {
     // Machine-wide integrations are never enabled for an isolated shared deployment.
-    app.use(['/api/webhook', '/api/feishu', '/api/wechat', '/api/ingest', '/api/doctor',
+    app.use(['/api/webhook', '/api/wechat', '/api/ingest', '/api/doctor',
       '/api/app-config', '/api/diagnostics', '/api/auto-rules', '/api/desktop'], (_req, res) => {
-      res.status(403).json({ ok: false, error: '共享版不开放整台服务器的设置或平台通道' });
+      res.status(403).json({ ok: false, error: '这个版本不提供这项功能。' });
     });
   }
   app.use('/api', healthRouter(svc)); // 公共
   app.use('/api', webhookRouter(svc)); // 平台验签
-  app.use('/api', feishuOAuthCallbackRouter()); // 公共 OAuth 回调（浏览器跳转，无 Bearer）
+  app.use('/api', feishuOAuthCallbackRouter(svc)); // 公共 OAuth 回调（浏览器跳转，无 Bearer）
   // 必须挂在任何 apiAuth 之前：否则「先有令牌才能登录」成死循环
   app.use('/api', authRouter(svc)); // 公共：注册/登录/当前用户/登出
+  // 微信助手只属于账号隔离档：非隔离部署不挂载，避免成员借此绕过整机微信桥的 ownerOnly 限制
+  if (accountIsolationEnabled()) app.use('/api', wechatAgentAgentRouter(svc)); // 助手脚本来取件/上报（助手令牌鉴权，不走 apiAuth）
   app.use('/api', apiAuth, messagesRouter(svc)); // Bearer 鉴权
+  if (accountIsolationEnabled()) app.use('/api', apiAuth, wechatAgentMeRouter()); // 微信助手：本账号令牌与在线状态
   if (!accountIsolationEnabled()) app.use(['/api/feishu', '/api/dingtalk/personal', '/api/mail/accounts'], apiAuth, ownerOnly(svc));
-  app.use('/api', apiAuth, feishuOAuthRouter()); // Bearer 鉴权：发起飞书用户授权
+  app.use('/api', apiAuth, feishuOAuthRouter(svc)); // Bearer 鉴权：发起飞书用户授权 / 保存应用凭据
   app.use('/api', apiAuth, dingtalkPersonalRouter()); // Bearer 鉴权：钉钉本人身份（dws 登录/状态/注销）
   app.use('/api', apiAuth, onboardingRouter(svc)); // Bearer 鉴权：授权中心/首次使用向导聚合视图
   app.use('/api', apiAuth, mailAccountsRouter(options.mailAccounts)); // Bearer 鉴权：邮箱账号运行时导入（个人版）
@@ -176,6 +181,32 @@ export function createApp(svc: MessageService, options: CreateAppOptions = {}) {
   // 前端能拿到可读原因，也避免把「接口不存在」误判成后端挂了。
   app.use('/api', (_req, res) => {
     res.status(404).json({ ok: false, error: '这个功能不存在或当前版本还没有：请确认 LinkHub 已更新到最新版本' });
+  });
+
+  // 桌面版安装包下载：优先 DESKTOP_DOWNLOAD_DIR，其次仓库内 desktop/dist、WEB_DIST/downloads。
+  // 只按白名单文件名取 zip，避免路径穿越；找不到时给明确提示而不是落到 SPA 回退页。
+  const downloadDirs = [
+    (process.env.DESKTOP_DOWNLOAD_DIR ?? '').trim(),
+    join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'desktop', 'dist'),
+    webDist ? resolve(webDist, 'downloads') : '',
+  ].filter(Boolean).map((dir) => resolve(dir));
+  app.get('/downloads/:file', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const file = String(req.params.file ?? '');
+    if (!/^[A-Za-z0-9._-]+\.zip$/.test(file)) {
+      res.status(404).json({ ok: false, error: '下载文件不存在' });
+      return;
+    }
+    for (const dir of downloadDirs) {
+      const full = resolve(dir, file);
+      if (full.startsWith(dir + '\\') || full.startsWith(dir + '/')) {
+        if (existsSync(full)) {
+          res.download(full, file);
+          return;
+        }
+      }
+    }
+    res.status(404).json({ ok: false, error: '桌面版安装包还没放到服务器上，请联系维护人。' });
   });
 
   // 同源部署（Docker 单容器）：server 直接托管前端构建产物 + SPA 回退。
