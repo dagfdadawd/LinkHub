@@ -21,6 +21,7 @@ import {
   Switch,
   Tabs,
   Tag,
+  Typography,
 } from 'antd';
 import { LockOutlined, SettingOutlined } from '@ant-design/icons';
 import type {
@@ -32,7 +33,8 @@ import type {
   WechatBridgeInfo,
 } from '../../services/api';
 import { useAppState } from '../../hooks/useAppState';
-import { store } from '../../store';
+import { store, services } from '../../store';
+import { Platform } from '../../types';
 import { RestartNotice } from './RestartNotice';
 import { interpretAppConfigSave } from './appConfigResult';
 import {
@@ -49,11 +51,40 @@ function fieldPath(group: AppConfigGroup, field: string): string {
   return `${group}.${field}`;
 }
 
+function GroupChooser({ platform, value, onChange, clearing }: {
+  platform: Platform; value: string; onChange: (s: string) => void; clearing: boolean;
+}) {
+  const [choices, setChoices] = useState<{ label: string; value: string }[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [hint, setHint] = useState('');
+  async function show() {
+    setBusy(true);
+    try {
+      const directory = await services.api.contacts(platform);
+      const groups = directory.items.filter(c => c.type === 'group');
+      setChoices(groups.map(row => ({ label: row.name + ' · ' + row.id.slice(-6), value: row.id })));
+      setHint(groups.length ? '保存将替换此前的选群范围，重新启动服务后生效。' : directory.reason || '当前没有可用的群，请确认已连接本人账号。');
+    } catch { setHint('群列表读取失败，请检查本人授权。'); }
+    finally { setBusy(false); }
+  }
+  return <div>
+    <Button type="link" onClick={() => void show()} loading={busy}>从本人会话选群</Button>
+    <Button type="text" onClick={() => onChange('')}>清除指定群</Button>
+    {choices.length > 0 && <Select mode="multiple" showSearch optionFilterProp="label" placeholder="选择允许接收的群"
+      maxCount={platform === Platform.DINGTALK ? 5 : 20}
+      style={{ width: '100%' }} options={choices} value={value.split(/[,，\s]+/u).filter(Boolean)}
+      onChange={(ids: string[]) => onChange(ids.join(','))} />}
+    {(hint || clearing) && <div className="app-config-field__note">{clearing ? '保存后将取消指定群的普通消息接收。' : hint}</div>}
+  </div>;
+}
+
 export function AppConfigModal({
   open,
   initialGroup = 'feishu',
   onClose,
   onSaved,
+  onWechatChanged,
+  onWechatInbox,
 }: {
   open: boolean;
   /** 从某张平台卡打开时直接定位到对应分组 */
@@ -61,6 +92,8 @@ export function AppConfigModal({
   onClose: () => void;
   /** 保存成功后通知页面刷新 onboarding / accounts */
   onSaved?: (result: AppConfigSaveResult) => void;
+  onWechatChanged?: () => void;
+  onWechatInbox?: () => void;
 }) {
   const state = useAppState();
   const { message: toast } = AntApp.useApp();
@@ -78,6 +111,7 @@ export function AppConfigModal({
   const [wechatMode, setWechatMode] = useState<'auto' | 'real' | 'mock'>('auto');
   const [wechatBridge, setWechatBridge] = useState<WechatBridgeInfo | null>(null);
   const [bridgeBusy, setBridgeBusy] = useState(false);
+  const [bridgeError, setBridgeError] = useState('');
 
   useEffect(() => {
     if (!open) return;
@@ -93,48 +127,68 @@ export function AppConfigModal({
   }, [open, initialGroup]);
 
   useEffect(() => {
-    if (open && activeGroup === 'wechat') void loadWechatBridge();
-    // 只在切到微信分组/重新打开时探测；Status 按钮可手动刷新
+    if (open && activeGroup === 'wechat' && !state.demoMode) void loadWechatBridge();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, activeGroup]);
+  }, [open, activeGroup, state.demoMode]);
 
-  async function loadWechatBridge(): Promise<void> {
+  async function loadWechatBridge(refreshPage = false): Promise<void> {
+    setBridgeBusy(true);
+    setBridgeError('');
     try {
       setWechatBridge(await store.wechatBridgeStatus());
+      if (refreshPage) onWechatChanged?.();
     } catch (e) {
       setWechatBridge(null);
-      toast.warning(e instanceof Error ? e.message : '检测本机辅助程序失败');
+      setBridgeError(e instanceof Error ? e.message : '检测微信连接失败');
+    } finally {
+      setBridgeBusy(false);
     }
   }
 
-  async function startWechatBridge(): Promise<void> {
+  async function connectWechat(): Promise<void> {
+    if (bridgeBusy || loading || saving || state.demoMode) return;
     setBridgeBusy(true);
+    setBridgeError('');
     try {
+      if (config?.modes?.wechat !== 'real') {
+        const saved = await store.saveAppConfig({ modes: { wechat: 'real' } });
+        const outcome = interpretAppConfigSave(saved);
+        if (outcome.status === 'restart') {
+          setSaveResult(saved);
+          onSaved?.(saved);
+          await loadConfig();
+          return;
+        }
+        if (outcome.status !== 'applied') {
+          setBridgeError(outcome.message);
+          return;
+        }
+        setConfig((current) => current && { ...current, modes: { ...current.modes, wechat: 'real' } });
+        setWechatMode('real');
+      }
       const result = await store.startWechatBridge();
       setWechatBridge(result);
-      if (result.error) toast.error(result.error);
-      else if (result.alreadyRunning) toast.info('本机辅助程序已在运行');
-      else toast.success('本机辅助程序已启动；请确认微信桌面端已登录');
+      if (result.error) setBridgeError(result.error);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : '启动本机辅助程序失败');
-      await loadWechatBridge();
+      setBridgeError(e instanceof Error ? e.message : '连接微信失败');
     } finally {
       setBridgeBusy(false);
+      onWechatChanged?.();
     }
   }
 
   async function stopWechatBridge(): Promise<void> {
     setBridgeBusy(true);
+    setBridgeError('');
     try {
       const result = await store.stopWechatBridge();
       setWechatBridge(result);
-      if (result.error) toast.error(result.error);
-      else toast.success('本机辅助程序已停止');
+      if (result.error) setBridgeError(result.error);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : '停止本机辅助程序失败');
-      await loadWechatBridge();
+      setBridgeError(e instanceof Error ? e.message : '停止辅助程序失败');
     } finally {
       setBridgeBusy(false);
+      onWechatChanged?.();
     }
   }
 
@@ -202,6 +256,10 @@ export function AppConfigModal({
           continue;
         }
         const raw = fieldValue(group.id, def.key).trim();
+        if (def.key === 'watchGroups' && values[path] !== undefined && !raw && !isLockedByEnv(group.id, def.key)) {
+          typed[def.key] = '';
+          continue;
+        }
         if (!raw || isLockedByEnv(group.id, def.key)) continue;
         const max = maxLengthOf(def.key);
         if (raw.length > max) {
@@ -244,7 +302,7 @@ export function AppConfigModal({
 
     const modes: Record<string, string> = {};
     const currentWechatMode = String(config?.modes?.wechat ?? 'auto');
-    if (wechatMode !== currentWechatMode) modes.wechat = wechatMode;
+    if (wechatMode !== currentWechatMode && config?.modeSources?.wechat !== 'env') modes.wechat = wechatMode;
 
     if (
       Object.keys(platforms).length === 0
@@ -364,7 +422,7 @@ export function AppConfigModal({
             />
             <span className="app-config-field__note">
               {switchValue(group.id, def.key) ? '已开启' : '已关闭'}
-              {existing?.source === 'none' ? '（默认开启长连接；关闭需保存后重新打开 LinkHub）' : ''}
+              {def.key === 'stream' && existing?.source === 'none' ? '（默认开启长连接；关闭需保存后重新打开 LinkHub）' : ''}
             </span>
           </div>
         ) : def.secret ? (
@@ -385,6 +443,12 @@ export function AppConfigModal({
             onChange={(e) => setField(group.id, def.key, e.target.value)}
           />
         )}
+        {def.key === 'watchGroups' && !locked && <GroupChooser
+          platform={group.id === 'feishu' ? Platform.FEISHU : Platform.DINGTALK}
+          value={fieldValue(group.id, def.key)}
+          onChange={value => setField(group.id, def.key, value)}
+          clearing={values[fieldPath(group.id, def.key)] === '' && configured}
+        />}
         {(note || def.note) && (
           <div className="app-config-field__note">
             {note}
@@ -430,74 +494,110 @@ export function AppConfigModal({
     );
   }
 
-  function renderWechatRpa(): ReactNode {
-    const b = wechatBridge?.bridge;
-    const online = Boolean(b?.reachable && b?.mode === 'rpa');
-    const stateText = !wechatBridge
-      ? '尚未检测'
-      : !b?.reachable
-        ? '未连接'
-        : b.mode === 'rpa'
-          ? '在线（真实可用）'
-          : b.mode === 'mock'
-            ? '在线（演示模式）'
-            : '在线，模式未知';
+  function renderWechat(group: AppConfigGroupDef): ReactNode {
+    const bridge = wechatBridge?.bridge;
+    const realMode = config?.modes?.wechat === 'real';
+    const locked = config?.modeSources?.wechat === 'env';
+    const running = bridge?.reachable && bridge.mode === 'rpa';
+    const restartPending = saveResult?.restartRequired && !applied;
+    const ready = realMode && !restartPending && running && bridge.receiveMode !== 'none';
+    const waitingForWechat = realMode && !restartPending && running && !ready;
+    const demo = state.demoMode || (locked && !realMode);
+    const status = demo ? '演示模式' : ready ? '已连接' : waitingForWechat ? '等待微信就绪' : '未连接';
+    let guidance = '先在这台 Windows 电脑上打开并登录微信，保持窗口打开，再点「连接微信」。';
+    if (demo) {
+      guidance = state.demoMode
+        ? '请在运行 LinkHub 的 Windows 电脑上连接个人微信。'
+        : '请联系管理员开启真实微信连接。';
+    } else if (restartPending) {
+      guidance = '请重新打开 LinkHub，再检测微信连接。';
+    } else if (ready) {
+      guidance = bridge.receiveMode === 'pull'
+        ? '在微信里打开目标聊天，再点收件箱顶部的「导入微信聊天」。如果没读到消息，可改用「手动粘贴」。'
+        : '新消息会自动进入收件箱。同步时微信可能会切换聊天。';
+    } else if (waitingForWechat) {
+      guidance = '请先登录微信并打开主窗口，然后点「重新检测」。';
+    }
+    let recovery = '请确认 LinkHub 和已登录的微信在同一台 Windows 电脑上，然后重试。';
+    if (bridgeError.includes('找不到 Python') || bridgeError.includes('登录已过期')) recovery = bridgeError;
+    else if (bridgeError.includes('缺少依赖')) recovery = '请让管理员安装微信连接组件。也可以点顶部「桌面会话」，手动选取文字。';
+    else if (bridgeError.includes('主人账号')) recovery = '请用这台电脑的主人账号连接微信。';
+    else if (bridge?.mode === 'mock') recovery = '演示辅助程序正在运行。请关闭它，再点「连接微信」。';
+
     return (
       <div className="app-config-wechat-rpa" data-testid="app-config-wechat-rpa">
         <div className="app-config-wechat-rpa__head">
-          <strong>本机辅助程序</strong>
-          <Tag color={online ? 'success' : b?.reachable ? 'warning' : 'default'}>{stateText}</Tag>
+          <strong>个人微信</strong>
+          <Tag color={ready ? 'success' : waitingForWechat ? 'warning' : 'default'}>{status}</Tag>
         </div>
-        <div className="app-config-wechat-rpa__row">
-          <label htmlFor="app-config-wechat-mode">运行模式</label>
-          <Select
-            id="app-config-wechat-mode"
-            value={wechatMode}
-            style={{ width: 210 }}
-            onChange={(v) => setWechatMode(v)}
-            options={[
-              { value: 'auto', label: '自动（默认演示）' },
-              { value: 'mock', label: '强制演示（不连真实微信）' },
-              { value: 'real', label: '真实操作微信（real）' },
-            ]}
-          />
-          <span className="app-config-field__note">
-            切到真实模式后要重新打开 LinkHub 才生效；辅助程序可以现在先启动。
-          </span>
-        </div>
-        <div className="app-config-wechat-rpa__row">
-          <span className="app-config-field__note">
-            给管理员：辅助程序地址默认在本机 8787 端口；改过端口请在上面的「辅助程序地址」同步。
-          </span>
-          <Button size="small" onClick={() => void loadWechatBridge()} disabled={bridgeBusy}>
-            检测辅助程序
-          </Button>
-          <Button
-            size="small"
-            type="primary"
-            onClick={() => void startWechatBridge()}
-            loading={bridgeBusy}
-            disabled={online}
-          >
-            启动辅助程序
-          </Button>
-          <Button size="small" danger onClick={() => void stopWechatBridge()} disabled={bridgeBusy || !wechatBridge?.managed}>
-            停止辅助程序
-          </Button>
-        </div>
-        {b && (
-          <div className="app-config-wechat-rpa__status">
-            {b.reachable
-              ? `${b.mode === 'rpa' ? '辅助程序已连接' : '辅助程序可访问'} · ${b.receiveMode === 'auto' ? '自动接收' : b.receiveMode === 'pull' ? '按需拉取' : '接收未就绪'} · ${b.receiveReason}`
-              : `未连接：${b.error ?? b.receiveReason}`}
-            {b.client?.kind === 'weixin4' && '（微信 4.x：不能自动收消息，请在收件箱按需拉取）'}
+        {!demo && !ready && (
+          <ol className="app-config-wechat-rpa__steps" data-testid="wechat-steps">
+            <li>在运行 LinkHub 的 Windows 电脑<a href="https://pc.weixin.qq.com/" target="_blank" rel="noopener noreferrer">打开微信官方下载页</a>，点「下载」安装。已安装可跳过；打开微信，按提示扫码并在手机确认，等电脑出现聊天列表。</li>
+            <li>回到此处点「连接微信」；若显示「等待微信就绪」，确认主窗口已登录，再点「重新检测」。</li>
+            <li>连接后点「打开微信收件箱」。手动导入时先打开目标聊天，再从「导入微信聊天」点「读取当前窗口」，填写聊天名称、选单聊或群聊，最后点「导入消息」。</li>
+          </ol>
+        )}
+        <p className="app-config-wechat-rpa__guidance">{guidance}</p>
+        {bridgeError && <Alert type="warning" showIcon message="微信自动连接需要处理" description={recovery} />}
+        {!demo && !restartPending && (
+          <div className="app-config-wechat-rpa__row">
+            {ready && onWechatInbox ? (
+              <Button type="primary" onClick={onWechatInbox} disabled={bridgeBusy}>打开微信收件箱</Button>
+            ) : waitingForWechat || ready ? (
+              <Button type="primary" loading={bridgeBusy} onClick={() => void loadWechatBridge(true)}>重新检测</Button>
+            ) : (
+              <Button type="primary" loading={bridgeBusy} disabled={loading || saving} onClick={() => void connectWechat()}>
+                连接微信
+              </Button>
+            )}
           </div>
         )}
+        <details className="app-config-wechat-rpa__advanced">
+          <summary>高级设置</summary>
+          <div className="app-config-fields">
+            <div className="app-config-wechat-rpa__row">
+              <label htmlFor="app-config-wechat-mode">运行模式</label>
+              <Select
+                id="app-config-wechat-mode"
+                value={wechatMode}
+                disabled={locked || state.demoMode}
+                style={{ width: 150 }}
+                onChange={setWechatMode}
+                options={[
+                  { value: 'auto', label: '默认' },
+                  { value: 'mock', label: '演示' },
+                  { value: 'real', label: '真实微信' },
+                ]}
+              />
+              {locked && <span className="app-config-field__note">由部署配置固定</span>}
+            </div>
+            {group.fields.map((def) => renderField(group, def))}
+            <div className="app-config-wechat-rpa__row">
+              <Button size="small" loading={saving} disabled={bridgeBusy || state.demoMode} onClick={() => void save()}>
+                保存配置
+              </Button>
+              <Button size="small" disabled={bridgeBusy || state.demoMode} onClick={() => void loadWechatBridge(true)}>检测连接</Button>
+              {wechatBridge?.managed && (
+                <Button size="small" danger disabled={bridgeBusy} onClick={() => void stopWechatBridge()}>停止辅助程序</Button>
+              )}
+            </div>
+            <div className="app-config-field__note">
+              安装微信连接组件（<strong>管理员操作，普通用户不用管</strong>）
+              <Typography.Text code copyable={{ tooltips: ['复制安装命令', '已复制'] }}>
+                python -m pip install pyautogui pyperclip pywin32 uiautomation
+              </Typography.Text>
+            </div>
+            {(bridgeError || bridge) && (
+              <p className="app-config-wechat-rpa__status">{bridgeError || bridge?.receiveReason}</p>
+            )}
+          </div>
+        </details>
       </div>
     );
   }
 
   function renderGroup(group: AppConfigGroupDef): ReactNode {
+    if (group.id === 'wechat') return renderWechat(group);
     const missing = group.id === 'llm' ? [] : humanizeMissingKeys(config?.platforms[group.id]?.missing);
     return (
       <div className="app-config-group">
@@ -511,7 +611,6 @@ export function AppConfigModal({
         <div className="app-config-fields">
           {group.fields.map((def) => renderField(group, def))}
         </div>
-        {group.id === 'wechat' && renderWechatRpa()}
       </div>
     );
   }
@@ -521,18 +620,20 @@ export function AppConfigModal({
       open={open}
       title={
         <span className="app-config-title">
-          <SettingOutlined /> 平台应用配置
+          <SettingOutlined aria-hidden="true" /> {activeGroup === 'wechat' ? '微信连接设置' : '平台应用配置'}
         </span>
       }
       width={720}
-      onCancel={onClose}
+      onCancel={() => { if (!(activeGroup === 'wechat' && bridgeBusy)) onClose(); }}
       destroyOnHidden
       footer={
         <div className="app-config-footer">
-          <Button onClick={onClose}>关闭</Button>
-          <Button type="primary" loading={saving} onClick={() => void save()}>
-            保存配置
-          </Button>
+          <Button disabled={activeGroup === 'wechat' && bridgeBusy} onClick={onClose}>关闭</Button>
+          {activeGroup !== 'wechat' && (
+            <Button type="primary" loading={saving} onClick={() => void save()}>
+              保存配置
+            </Button>
+          )}
         </div>
       }
     >
@@ -621,9 +722,9 @@ export function AppConfigModal({
             }))}
           />
 
-          <p className="app-config-footnote">
+          {activeGroup !== 'wechat' && <p className="app-config-footnote">
             已填的值只显示打码信息，密钥保存后不再回显；下面这些通常由企业管理员提供，普通用户不用管。由部署配置固定的项页面改不了。
-          </p>
+          </p>}
         </>
       ) : null}
     </Modal>

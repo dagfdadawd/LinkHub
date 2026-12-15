@@ -15,15 +15,19 @@
  *    不再看进程级的 `health.received`：那是「本机服务收到的消息数」（可能是别人的账号、
  *    重启后还会归零），用它判断会让成员账号的空收件箱既看不到引导、又显示「没有匹配的会话」。
  */
+import type { ConnectionRole } from '../hooks/useConnectionAccess';
 import { useState } from 'react';
-import { Button, Card, Tag, Typography } from 'antd';
-import { ArrowRightOutlined, PlayCircleOutlined, RocketOutlined } from '@ant-design/icons';
+import { Button, Tag, Typography } from 'antd';
+import { ArrowRightOutlined, PlayCircleOutlined, DesktopOutlined } from '@ant-design/icons';
 import type { AccountInfo } from '../services/api';
 import type { RealtimeStatus } from '../services/realtime';
 import { Platform } from '../types';
 import { platformMeta } from '../utils/format';
 import { humanizeMissingKeys } from '../features/connect/appConfigFields';
-import { FIRST_RUN_DISMISS_KEY } from '../utils/onboarding';
+import { PlatformGlyph } from './PlatformGlyph';
+import './welcome.css';
+import { FIRST_RUN_DISMISS_KEY, ONBOARDING_STATE_META } from '../utils/onboarding';
+import type { OnboardingStep } from '../services/api';
 
 /** 「知道了」标记沿用统一 key（与 onboarding 横幅分开；设置里可一起重置） */
 export { FIRST_RUN_DISMISS_KEY };
@@ -108,12 +112,14 @@ export interface FirstRunGuideProps {
   demoMode: boolean;
   /** 当前收件箱消息数（>0 时说明已有数据，不显示） */
   messageCount: number;
-  /** /api/accounts 的四平台通道状态（mode / missing 用于展示） */
+  /** /api/accounts 的平台通道状态（mode / missing 用于展示） */
   accounts: AccountInfo[];
   /** 实时连接状态（如实展示，不参与显示条件） */
   connection: RealtimeStatus;
   /** 可注入的本地存储（测试 / SSR 用）；默认 window.localStorage */
-  storage?: FirstRunStorage;
+  storage?: FirstRunStorage | null;
+  role?: ConnectionRole;
+  steps?: OnboardingStep[];
   /** 实际后端地址（来自 VITE_API_BASE），用于生成可复制的冒烟命令 */
   apiBase?: string;
   /** 是否仍在加载：加载中不显示，避免数据未就绪时误报「空收件箱」 */
@@ -127,7 +133,8 @@ export interface FirstRunGuideProps {
   /** 去「连接账号」授权中心（主 CTA） */
   onOpenConnect?: () => void;
   /** 先体验演示：注入一条示例消息（次 CTA） */
-  onDemo?: () => void;
+  onDemo?: () => Promise<void> | void;
+  onDesktop?: () => void;
   /** 点「知道了」后通知页面（页面据此把注入入口放回空态） */
   onDismiss?: () => void;
 }
@@ -138,6 +145,8 @@ export function FirstRunGuide({
   accounts,
   connection,
   storage,
+  role = 'legacy',
+  steps,
   apiBase,
   loading = false,
   error = null,
@@ -145,9 +154,14 @@ export function FirstRunGuide({
   needsAuthCount,
   onOpenConnect,
   onDemo,
+  onDesktop,
   onDismiss,
 }: FirstRunGuideProps) {
-  const resolvedStorage = storage ?? defaultStorage();
+  const [starting, setStarting] = useState(false);
+  const resolvedStorage = storage === undefined ? defaultStorage() : storage ?? undefined;
+  const isolated = role === 'isolated';
+  const machine = role === 'owner' || role === 'legacy';
+  const platforms = isolated ? [Platform.MAIL, Platform.DINGTALK] : PLATFORM_ORDER;
   const [dismissed, setDismissed] = useState(() => readFirstRunDismissed(resolvedStorage));
 
   // 诚实性优先：加载中/加载失败时不显示引导（失败时页面上方已有错误 Alert）
@@ -158,7 +172,7 @@ export function FirstRunGuide({
   const smokeCommand = `python scripts/smoke.py ${smokeBaseUrl(apiBase)}`;
 
   /** 缺配置的平台（折叠展示数量，不暴露 env 键名） */
-  const platformsMissingConfig = PLATFORM_ORDER.map((platform) => {
+  const platformsMissingConfig = platforms.map((platform) => {
     const account = accounts.find((item) => item.platform === platform);
     const missing = account?.missing ?? [];
     return { platform, count: missing.length, names: humanizeMissingKeys(missing) };
@@ -181,43 +195,66 @@ export function FirstRunGuide({
 
   return (
     <section className="first-run-guide" data-testid="first-run-guide" aria-label="首次上手引导">
-      <Card
-        className="first-run-guide__card"
-        title={
-          <span className="first-run-guide__card-title">
-            <RocketOutlined /> 3 步上手
-          </span>
-        }
-      >
-        <div className="first-run-guide__lead">
-          <span className="first-run-guide__lead-strong">欢迎使用 LinkHub</span>
-          <span className="first-run-guide__lead-desc">
-            先连接你自己的账号，或注入一条示例消息，看看收件箱里能做什么。
-          </span>
-          <Tag color={connectionMeta.color} className="first-run-guide__connection">
-            {connectionMeta.label}
-          </Tag>
+      <div className="welcome">
+        <div className="welcome__intro">
+          <div className="welcome__title">
+            <div className="welcome__brand">欢迎使用 LinkHub</div>
+            <h1>把各个平台的消息<br/>放到一个收件箱</h1>
+            <p>{isolated ? '连接自己的邮箱或钉钉。也可以先用两条模拟消息，试试核对信息、转待办和回复。'
+              : role === 'member' ? '你是本机成员，可以先用两条模拟消息练习。平台连接由这台电脑的主人账号管理。'
+              : machine ? '从群聊里核对信息，转成待办，再回到原会话答复。用两条示例试一遍，或直接连接自己的账号。'
+              : '用两条模拟消息核对信息、转成待办，再回原会话答复。'}</p>
+            <div className="welcome__buttons">
+              {isolated && onOpenConnect && <Button type="primary" size="large" onClick={onOpenConnect}>
+                去连接账号 <ArrowRightOutlined />
+              </Button>}
+              {onDemo && <Button size="large" type={isolated ? 'default' : 'primary'} loading={starting} icon={<PlayCircleOutlined aria-hidden="true" />}
+                onClick={async () => { setStarting(true); try { await onDemo(); } finally { setStarting(false); } }}>
+                体验钉钉和飞书演练
+              </Button>}
+              {onDesktop && <Button size="large" icon={<DesktopOutlined aria-hidden="true" />} onClick={onDesktop}>使用桌面客户端</Button>}
+            </div>
+            {!isolated && onOpenConnect && <button type="button" className="welcome__link" onClick={onOpenConnect}>{machine ? '去连接账号' : '查看连接权限'} <ArrowRightOutlined /></button>}
+          </div>
+          <section className="welcome__case" aria-label="钉钉和飞书模拟案例">
+            <div className="welcome__case-head"><strong>答辩安排</strong><span>模拟示例</span></div>
+            {([
+              [Platform.FEISHU, '陈老师', '请核对教室、签到时间和设备情况。'],
+              [Platform.DINGTALK, '赛务协调群', '实训楼 B302，13:30 前签到，投影仪和麦克风已调试好。'],
+            ] as const).map(([platform, title, note]) => (
+              <div key={platform} className="welcome__case-row">
+                <span className={'welcome__icon welcome__icon--' + platform}><PlatformGlyph platform={platform} size={21} /></span>
+                <div><strong>{title}</strong><span>{platformMeta(platform).name}</span><p>{note}</p></div>
+              </div>
+            ))}
+            <p className="welcome__privacy">演练中的飞书和钉钉都是模拟消息，回复不会外发。</p>
+          </section>
+        </div>
+        <div className="welcome__state"><div><strong>平台连接</strong><Tag color={connectionMeta.color}>{connectionMeta.label}</Tag></div>
+          {onOpenConnect && <Button type="link" size="small" onClick={onOpenConnect}>{machine || isolated ? '去「连接账号」查看状态' : '查看本机权限说明'} <ArrowRightOutlined /></Button>}
         </div>
 
         <div className="first-run-guide__modes" data-testid="first-run-modes">
-          <span className="first-run-guide__modes-label">各平台连接情况</span>
-          {PLATFORM_ORDER.map((platform) => {
+
+          {platforms.map((platform) => {
             const account = accounts.find((item) => item.platform === platform);
             const meta = platformMeta(platform);
             const modeMeta = account?.mode ? MODE_META[account.mode] : undefined;
+            const step = steps?.find((s) => s.id === platform);
+            const status = step ? ONBOARDING_STATE_META[step.state] : undefined;
             return (
               <span
                 className="first-run-guide__mode-item"
                 key={platform}
                 data-testid={`first-run-mode-${platform}`}
               >
-                <Tag color={modeMeta?.color ?? 'default'}>
-                  {meta.name} · {modeMeta?.label ?? '通道未知'}
+                <Tag color={isolated ? status?.tagColor : modeMeta?.color ?? 'default'}>
+                  {meta.name} · {isolated ? status?.label ?? '待检测' : modeMeta?.label ?? '通道未知'}
                 </Tag>
               </span>
             );
           })}
-          {adminPlatformCount > 0 || adminPlatforms.length > 0 || selfServicePlatforms.length > 0 ? (
+          {machine && (adminPlatformCount > 0 || adminPlatforms.length > 0 || selfServicePlatforms.length > 0) ? (
             <details className="first-run-guide__admin" data-testid="first-run-admin-config">
               <summary>
                 {adminPlatformCount > 0 ? `需要管理员配置（${adminPlatformCount} 个平台）` : '还缺账号配置'}
@@ -243,83 +280,9 @@ export function FirstRunGuide({
           ) : null}
         </div>
 
-        <ol className="first-run-guide__steps">
-          <li className="first-run-guide__step">
-            <span className="first-run-guide__num">1</span>
-            <div className="first-run-guide__step-body">
-              <div className="first-run-guide__step-head">
-                <span className="first-run-guide__step-title">想先看看效果</span>
-                {onDemo ? (
-                  <Button
-                    type="primary"
-                    size="small"
-                    icon={<PlayCircleOutlined />}
-                    onClick={onDemo}
-                  >
-                    先体验演示（注入示例消息）
-                  </Button>
-                ) : (
-                  <span className="first-run-guide__step-desc">点收件箱空态里的「注入示例」。</span>
-                )}
-              </div>
-              <div className="first-run-guide__step-desc">
-                注入一条示例消息，它就在你的收件箱里，可以试着回复、处理，看看完整效果。
-              </div>
-            </div>
-          </li>
-
-          <li className="first-run-guide__step">
-            <span className="first-run-guide__num">2</span>
-            <div className="first-run-guide__step-body">
-              <div className="first-run-guide__step-head">
-                <span className="first-run-guide__step-title">想接真实平台</span>
-                {onOpenConnect ? (
-                  <Button
-                    type="primary"
-                    size="small"
-                    onClick={onOpenConnect}
-                  >
-                    去连接账号 <ArrowRightOutlined />
-                  </Button>
-                ) : (
-                  <span className="first-run-guide__step-desc">打开左侧「连接账号」页。</span>
-                )}
-              </div>
-              <div className="first-run-guide__step-desc">
-                在「连接账号」页按 邮箱 → 钉钉 → 飞书 → 微信 逐项连接。
-                钉钉用你本人的账号就能收发；需要管理员开通的项，可以把清单发给管理员。
-              </div>
-            </div>
-          </li>
-
-          <li className="first-run-guide__step">
-            <span className="first-run-guide__num">3</span>
-            <div className="first-run-guide__step-body">
-              <div className="first-run-guide__step-head">
-                <span className="first-run-guide__step-title">想确认每个平台连没连上</span>
-                {onOpenConnect ? (
-                  <Button
-                    type="link"
-                    size="small"
-                    className="first-run-guide__link"
-                    onClick={onOpenConnect}
-                  >
-                    去「连接账号」查看状态 <ArrowRightOutlined />
-                  </Button>
-                ) : (
-                  <span className="first-run-guide__step-desc">打开左侧「连接账号」页查看。</span>
-                )}
-              </div>
-              <div className="first-run-guide__step-desc">
-                每张卡会如实标注「已就绪 / 需本人授权 / 需安装 / 需管理员 / 演示模式」，
-                并给出下一步按钮；演示模式表示还没连上真实账号，只在本机演示。
-              </div>
-            </div>
-          </li>
-        </ol>
-
-        <details className="first-run-guide__dev">
-          <summary>开发者：命令行方式（可选）</summary>
+        <div className="welcome__footer">
+        {machine && <details className="first-run-guide__dev">
+          <summary>开发者工具（源码版）</summary>
           <div className="first-run-guide__dev-body">
             <div className="first-run-guide__dev-row">
               <span>冒烟脚本（在 unimsg-connector/ 下）：</span>
@@ -338,17 +301,11 @@ export function FirstRunGuide({
               <Command text="pnpm --filter @unimsg/web dev" />
             </div>
           </div>
-        </details>
+        </details>}
 
-        <div className="first-run-guide__footer">
-          <span className="first-run-guide__foot-hint">收到第一条消息后，这条引导会自动隐藏。</span>
-          <Button size="small" onClick={handleDismiss}>
-            知道了
-          </Button>
+          <Button size="small" type="text" onClick={handleDismiss}>知道了</Button>
         </div>
-      </Card>
+      </div>
     </section>
   );
 }
-
-

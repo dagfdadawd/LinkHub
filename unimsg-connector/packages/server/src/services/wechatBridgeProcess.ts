@@ -13,6 +13,7 @@ import { config, monorepoRoot } from '../config';
 import { bridgeUrl } from '../connectors/wechat';
 import {
   probeWechatBridge,
+  wechatBridgeStatus,
   type WechatBridgeStatus,
 } from './wechatBridge';
 
@@ -191,21 +192,27 @@ export function createWechatBridgeManager(deps: WechatBridgeManagerDeps): Wechat
       } finally {
         closeSync(fd);
       }
-      child = proc;
-      pid = proc.pid;
-      adoptedPid = undefined;
-      if (proc.pid) {
-        mkdirSync(dirname(deps.pidPath), { recursive: true });
-        writeFileSync(deps.pidPath, String(proc.pid), 'utf8');
-      }
-      proc.once('exit', () => {
+      let spawnError: NodeJS.ErrnoException | undefined;
+      function forgetProcess() {
         if (pid === proc.pid) {
           child = null;
           pid = undefined;
           removePidFile();
         }
+      }
+      proc.once('error', (error: NodeJS.ErrnoException) => {
+        spawnError = error;
+        forgetProcess();
       });
+      proc.once('exit', forgetProcess);
+      child = proc;
+      pid = proc.pid;
+      adoptedPid = undefined;
       proc.unref();
+      if (proc.pid) {
+        mkdirSync(dirname(deps.pidPath), { recursive: true });
+        writeFileSync(deps.pidPath, String(proc.pid), 'utf8');
+      }
 
       // 最多等 5 秒；桥启动失败时把日志尾部带给界面，而不是只说“启动失败”。
       for (let i = 0; i < 20; i += 1) {
@@ -214,7 +221,16 @@ export function createWechatBridgeManager(deps: WechatBridgeManagerDeps): Wechat
         if (now.reachable) {
           return { ...(await status()), started: true };
         }
-        if (proc.exitCode !== null) break;
+        if (spawnError || proc.exitCode !== null) break;
+      }
+      if (spawnError) {
+        return {
+          ...(await status()),
+          started: false,
+          error: spawnError.code === 'ENOENT'
+            ? '找不到 Python。请安装 Python，并在安装时勾选 Add Python to PATH，再重新打开 LinkHub。'
+            : spawnError.message,
+        };
       }
       const tail = logTail(deps.logPath);
       return {
@@ -266,19 +282,21 @@ export function createWechatBridgeManager(deps: WechatBridgeManagerDeps): Wechat
 
 function singleton(): WechatBridgeManager {
   const { host, port } = endpoint();
-  const logPath = join(monorepoRoot, '.wechat-rpa', 'bridge.log');
-  const pidPath = join(monorepoRoot, '.wechat-rpa', 'bridge.pid');
+  const dataDir = process.env.LINKHUB_DESKTOP === '1' ? process.env.DATA_DIR?.trim() : undefined;
+  const runtimeDir = join(dataDir || monorepoRoot, '.wechat-rpa');
   return createWechatBridgeManager({
-    probe: (opts) => probeWechatBridge(opts),
+    probe: (opts) => opts?.url === bridgeUrl()
+      ? wechatBridgeStatus({ ...opts, maxAgeMs: 0 })
+      : probeWechatBridge(opts),
     spawn,
     wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    scriptPath: join(monorepoRoot, 'scripts', 'wechat-rpa', 'rpa_bridge.py'),
+    scriptPath: process.env.LINKHUB_WECHAT_SCRIPT || join(monorepoRoot, 'scripts', 'wechat-rpa', 'rpa_bridge.py'),
     python: (process.env.WECHAT_PYTHON ?? '').trim() || (process.platform === 'win32' ? 'python' : 'python3'),
     host,
     port: Number.isFinite(port) && port > 0 ? port : 8787,
     linkhubBase: `http://127.0.0.1:${config.port}`,
-    logPath,
-    pidPath,
+    logPath: join(runtimeDir, 'bridge.log'),
+    pidPath: join(runtimeDir, 'bridge.pid'),
     platform: process.platform,
   });
 }

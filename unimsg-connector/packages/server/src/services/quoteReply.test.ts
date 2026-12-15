@@ -65,3 +65,19 @@ test('引用目标不存在时回中文错误，不静默发出去', async () =>
     /要引用的消息不存在|已被删除/,
   );
 });
+
+test('引用和附件下载均受账号归属限制，引用同时要求同一会话', async () => {
+  const { repo, svc } = makeSvc();
+  const { message } = await svc.ingest(Platform.WECHAT, wechatSample, 'owner');
+  const contact = { id: 'other-chat', type: 'p2p' as const };
+  repo.save({ ...message, traceId: 'other-owner', externalId: 'other-owner', ownerId: 'stranger' });
+  repo.save({ ...message, traceId: 'other-chat', externalId: 'other-chat', conversation: contact });
+  const viewer = { userId: 'owner' };
+  for (const id of ['other-owner', 'other-chat']) {
+    await assert.rejects(() => svc.reply(message.traceId, '回复', [], undefined, viewer, id), /要引用的消息不存在/);
+  }
+  await assert.rejects(() => svc.downloadAttachment(message.traceId, 0, 'attachments', { userId: 'stranger' }), /消息不存在/);
+  await assert.rejects(() => svc.downloadAttachment(message.traceId, 0, 'attachments', viewer), /附件不存在/);
+  await svc.reply(message.traceId, '回复当前消息', [], undefined, viewer, message.traceId);
+  assert.equal(repo.get(message.traceId)?.quoteRef?.messageId, message.externalId);
+});

@@ -10,6 +10,8 @@ import { randomBytes } from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { feishuUserAuth, type FeishuUserTokenStatus } from '../connectors/feishuUserAuth';
 import { config } from '../config';
+import { checkFeishuReadiness } from '../services/feishuReadiness';
+import { resetDirectoryCache } from '../services/contactDirectory';
 import { reconcileIdentityChannels } from '../services/identityChannels';
 
 const STATE_TTL_MS = 10 * 60_000;
@@ -94,7 +96,7 @@ function pageShell(title: string, tone: 'ok' | 'error', inner: string, autoClose
 
 function successPage(status: FeishuUserTokenStatus): string {
   return pageShell('飞书用户身份连接成功', 'ok', `
-    <p>后续从 LinkHub 回写到飞书的消息，将以<strong>你本人</strong>的身份发出。</p>
+    <p>飞书本人账号已授权。请回到 LinkHub「连接账号」刷新状态，核对本人收发是否已启用。</p>
     <p class="muted">access_token 有效至：${escapeHtml(formatTime(status.accessExpiresAt))}</p>
     <p class="muted">refresh_token 有效至：${escapeHtml(formatTime(status.refreshExpiresAt))}</p>
     <p class="muted">本页会自动关闭；若未关闭，请返回 LinkHub 账号页并刷新。</p>
@@ -112,7 +114,7 @@ function hintForError(message: string): string {
     return `回调地址与飞书后台登记不一致：请把 ${config.feishuAuth.redirectUri} 原样填入「安全设置 → 重定向 URL」。`;
   }
   if (/invalid_grant|code expired|authorization code|授权码/i.test(message)) {
-    return '授权码已过期或已被使用：请回到 LinkHub「平台账号」页，重新点击「连接本人账号」。';
+    return '授权码已过期或已被使用：请回到 LinkHub「连接账号」页，重新点击「连接本人账号」。';
   }
   return '请检查飞书后台的权限、重定向 URL 与「刷新 user_access_token」开关，然后重新授权。';
 }
@@ -151,7 +153,7 @@ export function feishuOAuthCallbackRouter(): Router {
       sendHtml(res, 400, failurePage(
         '授权状态无效或已过期',
         '本次授权链接已失效（有效期 10 分钟，且只能使用一次）。',
-        '请回到 LinkHub「平台账号」页，重新点击「连接本人账号」。',
+        '请回到 LinkHub「连接账号」页，重新点击「连接本人账号」。',
       ));
       return;
     }
@@ -168,6 +170,7 @@ export function feishuOAuthCallbackRouter(): Router {
 
     try {
       const status = await feishuUserAuth().exchange(code);
+      resetDirectoryCache();
       sendHtml(res, 200, successPage(status));
       // ④ 运行中完成授权后自动启动本人身份接收通道（无需重启后端）
       reconcileIdentityChannels('飞书授权完成');
@@ -187,13 +190,25 @@ export function feishuOAuthCallbackRouter(): Router {
 export function feishuOAuthRouter(): Router {
   const r = Router();
 
+  r.post('/feishu/readiness', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      res.json({ ok: true, data: await checkFeishuReadiness() });
+    } catch {
+      res.status(503).json({ ok: false, error: '未能完成飞书接入检查，请检查配置与网络后重试。' });
+    }
+  });
+
   r.post('/feishu/oauth/start', (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     const auth = feishuUserAuth();
     if (!auth.canAuthorize()) {
       res.status(400).json({
         ok: false,
-        error: 'FEISHU_APP_ID / FEISHU_APP_SECRET 未配置，无法发起飞书用户授权',
+        error: '还不能授权飞书：请企业管理员打开飞书开放平台（https://open.feishu.cn/app），'
+          + '创建或选择「企业自建应用」，在「凭证与基础信息」获取 App ID 和 App Secret。'
+          + '请机主在 LinkHub「连接账号 → 飞书 → 填写飞书应用凭据」保存这两项，按提示重启后点「刷新状态」，再点「连接飞书本人账号」。'
+          + '请勿在聊天中发送密钥。（配置项：FEISHU_APP_ID / FEISHU_APP_SECRET）',
       });
       return;
     }

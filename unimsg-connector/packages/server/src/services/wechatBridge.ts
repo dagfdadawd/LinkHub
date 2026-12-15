@@ -94,7 +94,7 @@ function receiveVerdict(
     if (client?.kind === 'weixin4') {
       return {
         canReceive: false,
-        receiveReason: client.reason || '检测到微信 4.x（Qt 自绘）：不暴露可访问性控件树，无法读取消息；请改用微信 3.9.x',
+        receiveReason: client.reason || '该窗口不支持自动读取，请在微信中打开目标聊天，再点「导入微信聊天」。',
       };
     }
     return {

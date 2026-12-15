@@ -29,7 +29,7 @@ function bridge(patch: Partial<WechatBridgeStatus> = {}): WechatBridgeStatus {
 }
 
 class FakeChild extends EventEmitter {
-  pid = 4321;
+  pid: number | undefined = 4321;
   exitCode: number | null = null;
   killed = false;
   unrefCalled = false;
@@ -127,6 +127,23 @@ test('start：脚本不存在时给出可读错误，不 spawn', async () => {
   assert.equal(result.started, false);
   assert.match(result.error ?? '', /找不到桥脚本/);
   assert.equal(calls.command, undefined);
+});
+
+test('start：找不到 Python 时处理异步 spawn 错误', async () => {
+  const { manager } = makeManager({
+    probe: async () => bridge({ reachable: false, state: 'unreachable', receiveMode: 'none' }),
+    spawn: () => {
+      const child = new FakeChild();
+      child.pid = undefined;
+      setImmediate(() => child.emit('error', Object.assign(new Error('spawn python ENOENT'), { code: 'ENOENT' })));
+      return child as unknown as ChildProcess;
+    },
+    wait: () => new Promise((resolve) => setImmediate(resolve)),
+  });
+  const result = await manager.start();
+  assert.equal(result.started, false);
+  assert.equal(result.managed, false);
+  assert.match(result.error ?? '', /找不到 Python/);
 });
 
 test('stop：只停止本进程启动的桥', async () => {

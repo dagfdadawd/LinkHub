@@ -97,7 +97,7 @@ export function TodosPage() {
   const pending = todos.filter((m) => !m.done);
   const doneItems = todos.filter((m) => m.done);
   const groups = groupTodos(pending);
-  const open = (traceId: string) => navigate(`/inbox/${traceId}`);
+  const open = (traceId: string) => navigate(`/inbox/${traceId}`, { state: { replyToSelectedTodo: true } });
 
   return (
     <div className="page">

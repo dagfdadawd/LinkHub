@@ -3,12 +3,13 @@
  */
 import http from 'node:http';
 import { readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { Platform } from '@unimsg/shared';
 import { createApp, formatListenError, parseCorsOrigins } from './app';
 import { config, modeOf } from './config';
 import { DEFAULT_DEV_TOKEN, apiTokenWarning, productionTokenBlocker, resolveApiToken } from './middlewares/auth';
 import { InMemoryRepository } from './db/repository';
+import { SqliteRepository, importLegacySnapshot } from './db/sqliteRepository';
 import { connectors } from './connectors/registry';
 import { ensureDwsConfigDir } from './connectors/dwsConfigDir';
 import { maskAddress } from './services/account';
@@ -18,6 +19,7 @@ import { RateLimiter, DEFAULT_PLATFORM_QUOTAS } from './services/rateLimiter';
 import { MessageService } from './services/message';
 import { AutoRuleStore } from './services/autoReply';
 import { userStore } from './routes/auth';
+import { prepareReviewer } from './services/reviewServer';
 import { startDingtalkStream } from './stream/dingtalkStream';
 import { startFeishuStream } from './stream/feishuStream';
 import { loadUserReceiveState } from './stream/feishuUserPoller';
@@ -28,50 +30,74 @@ import {
   initIdentityChannels,
   reconcileIdentityChannels,
 } from './services/identityChannels';
-import { identityStartupLines, warmIdentityProbes } from './services/identity';
+import { identityChannelsReal, identityStartupLines, warmIdentityProbes } from './services/identity';
 import { maybeAutoEnableDingtalkPersonalIdentity } from './services/personalIdentity';
 import { dingtalkPersonalClient } from './connectors/dingtalkPersonal';
 import { initWs, wsBroadcast } from './ws';
+import { resetDirectoryCache } from './services/contactDirectory';
+import { accountIsolationEnabled, platformAccountOwner } from './services/platformAccountIsolation';
+import { startDingtalkAccounts, stopDingtalkAccounts } from './services/dingtalkAccounts';
+import { usableIsolatedMail } from './services/isolatedMailAccounts';
+
+const isolated = accountIsolationEnabled();
+if (isolated && (!isAbsolute((process.env.DATA_DIR ?? '').trim())
+    || config.memoryOnly || !config.usersFile || config.authRequireLoginMode !== 'on'
+    || process.env.LINKHUB_REVIEW_SERVER === '1'
+    || process.env.NODE_ENV === 'production' && config.authRegistrationMode !== 'closed' && config.authSignupCode.length < 16)) {
+  console.error('[unimsg] 账号隔离版需要独立的绝对 DATA_DIR、持久化存储、强制账号登录；生产需关闭开放注册或设置至少 16 字符的注册邀请码，也不能同时启用模拟评审实例。');
+  process.exit(1);
+}
 
 // 空 API_TOKEN 视同未配置 → 回退 dev-token（绝不因此关闭鉴权）
 const effectiveToken = resolveApiToken(config.apiToken);
 
 // 生产环境安全闸门：拒绝把默认演示令牌带到线上（宁可启动失败，也不裸奔）。
 // 传原始 env 值，便于区分「API_TOKEN 没填/空串」与「还写着 dev-token」。
-const tokenBlocker = productionTokenBlocker(process.env.API_TOKEN, process.env.NODE_ENV);
+const sessionOnly = config.authRequireLoginMode === 'on';
+const tokenBlocker = productionTokenBlocker(process.env.API_TOKEN, process.env.NODE_ENV, sessionOnly);
 if (tokenBlocker) {
   console.error(`[unimsg] ${tokenBlocker}`);
   process.exit(1);
 }
 
-// 持久化默认化（评审 P1-8）：默认落 .linkhub-data/，DATA_DIR/DATA_FILE 存量部署不变，DATA_FILE=none 退回纯内存
-const repo = new InMemoryRepository(config.dataFile);
+// 存储三档（config.storage 决策）：sqlite=单机落地默认档（真数据库形态）；
+// file=文件快照（存量 DATA_FILE 部署兼容）；memory=纯内存（DATA_FILE=none 逃生门 / 单测）。
+// 存量部署语义不变：显式 DATA_FILE 且未设 STORAGE 的安装仍走文件快照。
+const repo =
+  config.storage === 'memory'
+    ? new InMemoryRepository('')
+    : config.storage === 'file'
+      ? new InMemoryRepository(config.dataFile)
+      : new SqliteRepository(config.sqlitePath);
+if (repo instanceof SqliteRepository) {
+  console.log(`[repo] 存储档位：SQLite（${config.sqlitePath}）——消息/回放/死信落库，重启不丢`);
+  // 一次性迁移：文件快照时代的数据（含归属 ownerId）导入 SQLite，导入后快照改名 .migrated
+  if (config.dataFile) importLegacySnapshot(repo, config.dataFile);
+}
 // 自动回复规则：随收件箱一起落盘，重启后规则不丢（DATA_DIR 优先，默认进 .linkhub-data）
 const dataDir = (process.env.DATA_DIR ?? '').trim();
 const autoRules = new AutoRuleStore(
-  dataDir
-    ? join(dataDir, 'auto-rules.json')
-    : config.memoryOnly || !config.defaultDataDir
-      ? ''
-      : join(config.defaultDataDir, 'auto-rules.json'),
+  config.memoryOnly || (!dataDir && !config.defaultDataDir)
+    ? ''
+    : join(dataDir || config.defaultDataDir, 'auto-rules.json'),
 );
 const svc = new MessageService(
   repo,
   connectors,
-  new LlmService(),
+  new LlmService(isolated ? { mode: 'mock' } : {}),
   new OcrService(),
-  // 第 5 参按平台真实配额节流（飞书 900/min、钉钉 20/min、企微 600/min、邮箱 60/min），
+  // 第 5 参按平台真实配额节流（飞书 900/min、钉钉 20/min、邮箱 60/min），
   // 不再所有平台共用 60/30 的粗粒度桶
   new RateLimiter(config.sendMaxRetry, config.retryBaseMs, 60, 30, DEFAULT_PLATFORM_QUOTAS),
   wsBroadcast,
-  autoRules,
+  isolated ? undefined : autoRules,
 );
 
 // 已学习到的本人 ID 落到历史数据上：把以前误当「来信」入库的本人消息改标为「我发出的」
-svc.applyLearnedSelfDirections();
+if (!isolated) svc.applyLearnedSelfDirections();
 // 飞书的「本人」是轮询水位文件里的 selfOpenId（钉钉走上面那条学习链）
 {
-  const feishuSelf = loadUserReceiveState(config.identity.feishu.stateFile).state.selfOpenId;
+  const feishuSelf = isolated ? undefined : loadUserReceiveState(config.identity.feishu.stateFile).state.selfOpenId;
   if (feishuSelf) {
     const fixed = svc.markOwnMessagesAsOut(Platform.FEISHU, [feishuSelf]);
     if (fixed > 0) console.log(`[identity] 飞书：已纠正 ${fixed} 条本人消息的方向`);
@@ -83,8 +109,9 @@ svc.repairEchoDuplicates();
 svc.cleanupLegacySendIdentity();
 
 // 已有账号时，最早注册的那个默认为「机器主人」：新收的消息自动归属它（其余账号靠认领）
+if (process.env.LINKHUB_REVIEW_SERVER === '1') prepareReviewer(userStore());
 const machineOwner = userStore().list()[0];
-if (machineOwner) {
+if (machineOwner && !isolated) {
   svc.setDefaultOwner(machineOwner.id);
   // ① 归属指向已删除账号的消息先恢复为无主（否则谁都看不见，认领也认领不到）
   const validIds = new Set(userStore().list().map((u) => u.id));
@@ -101,7 +128,7 @@ if (machineOwner) {
  *  - 运行期增删账号 → 热加载：已有轮询器则立刻补跑一轮；启动时因无账号没起来的话，按需拉起（仅真实模式）。
  * 个人版用户因此不需要改 .env / 重启后端。
  */
-const mailAccountsStore = initMailAccounts({
+const mailAccountsStore = isolated ? undefined : initMailAccounts({
   onChange: () => {
     // P0-3：账号增删/验证后 config.runtime[MAIL] 已重算；据此启停/热加载轮询，无需重启
     const mailReal = config.runtime[Platform.MAIL].mode === 'real';
@@ -119,18 +146,28 @@ void mailAccountsStore;
 
 const corsOrigins = parseCorsOrigins(process.env.CORS_ORIGINS);
 // dws 配置目录：环境变量没设时自动探测本机已登录的目录（否则钉钉永远读不到登录态）
-ensureDwsConfigDir();
+if (!isolated && identityChannelsReal(Platform.DINGTALK)) ensureDwsConfigDir();
 
 const app = createApp(svc, {
   corsOrigins,
-  autoRules,
+  ...(isolated ? {} : { autoRules }),
   // 统计看板的数据源：消息全量 + 每条消息的闭环日志 + 死信 + 规则命中
   statsSource: {
-    listMessages: () => svc.list(),
-    getLoopLog: (traceId) => svc.getLoopLog(traceId),
-    dlqCount: () => svc.listDlq().length,
+    listMessages: () => {
+      const owner = platformAccountOwner();
+      return isolated ? (owner ? svc.list({}, { userId: owner }) : []) : svc.list();
+    },
+    getLoopLog: (traceId) => {
+      const owner = platformAccountOwner();
+      return isolated ? (owner ? svc.getLoopLog(traceId, { userId: owner }) : []) : svc.getLoopLog(traceId);
+    },
+    dlqCount: () => {
+      if (!isolated) return svc.listDlq().length;
+      const owner = platformAccountOwner();
+      return owner ? svc.listDlq().filter((row) => (row.payload as { ownerId?: string } | undefined)?.ownerId === owner).length : 0;
+    },
     rules: () => {
-      const all = autoRules.list();
+      const all = isolated ? [] : autoRules.list();
       return { total: all.length, hits: all.reduce((sum, r) => sum + (r.hitCount ?? 0), 0) };
     },
   },
@@ -191,7 +228,7 @@ server.on('error', onListenError);
 wss.on('error', onListenError);
 
 server.listen(config.port, listenHost, () => {
-  const store = config.dataFile ? `file-snapshot(${config.dataFile})` : 'memory';
+  const store = config.storage;
   console.log(`[unimsg] server listening on ${listenHost ?? '0.0.0.0'}:${config.port} (store=${store})`);
   console.log(`[unimsg] 本机访问: http://${displayHost}:${config.port}`);
   if (config.webDist) {
@@ -214,8 +251,8 @@ server.listen(config.port, listenHost, () => {
       // 目录结构不符（容器内等）时跳过检查，不影响启动
     }
   }
-  console.log(`[unimsg] auth=Bearer ${effectiveToken === DEFAULT_DEV_TOKEN ? 'dev-token(默认/空值回退)' : '***'}`);
-  const tokenWarning = apiTokenWarning(config.apiToken);
+  console.log(`[unimsg] auth=${sessionOnly ? 'user-session' : effectiveToken === DEFAULT_DEV_TOKEN ? 'Bearer dev-token(默认/空值回退)' : 'Bearer ***'}`);
+  const tokenWarning = sessionOnly ? null : apiTokenWarning(config.apiToken);
   if (tokenWarning) {
     console.warn('[unimsg] ============================================================');
     console.warn(`[unimsg] ⚠️ 安全警告：${tokenWarning}`);
@@ -227,7 +264,7 @@ server.listen(config.port, listenHost, () => {
   logRuntime();
 });
 
-if (config.dingtalkStream) {
+if (!isolated && config.dingtalkStream) {
   if (modeOf(Platform.DINGTALK) === 'real') {
     startDingtalkStream(svc).catch((e) => {
       console.error('[stream] 启动失败:', e instanceof Error ? e.message : e);
@@ -237,7 +274,7 @@ if (config.dingtalkStream) {
   }
 }
 
-if (config.platforms.feishu.stream) {
+if (!isolated && config.platforms.feishu.stream) {
   if (modeOf(Platform.FEISHU) === 'real') {
     startFeishuStream(svc).catch((e) => {
       console.error('[feishu-stream] 启动失败:', e instanceof Error ? e.message : e);
@@ -247,7 +284,8 @@ if (config.platforms.feishu.stream) {
   }
 }
 
-startMailPoller(svc);
+startMailPoller(svc, isolated ? () => userStore().list().flatMap(({ id }) =>
+  usableIsolatedMail(id).map((account) => ({ account, ownerId: id }))) : undefined);
 
 // ---------------------------------------------------------------------------
 // 本人身份通道（飞书用户轮询 / 钉钉 dws 个人事件）
@@ -257,9 +295,10 @@ startMailPoller(svc);
 //  - 平台为模拟模式 / 未连接本人身份 → 不起任何真实通道（契约 §1、§10.2）；
 //  - 30–60s 兜底 reconcile：登录可能在本机终端外部完成，没有回调可依赖。
 // ---------------------------------------------------------------------------
-const identityChannels = initIdentityChannels(svc);
+const identityChannels = isolated ? undefined : initIdentityChannels(svc);
+if (isolated) startDingtalkAccounts(svc, userStore().list().map((user) => user.id));
 
-void (async () => {
+if (identityChannels) void (async () => {
   await warmIdentityProbes().catch((e) => {
     console.warn('[unimsg] 身份探测失败（不影响其他平台）：', e instanceof Error ? e.message : e);
   });
@@ -269,6 +308,7 @@ void (async () => {
   // 登录子进程结束（通常是浏览器授权成功）→ 若尚无机器人凭据且身份策略为 auto，
   // 自动热应用「仅本人身份」（未完成授权/未登录则什么都不改），再对齐接收通道
   dingtalkPersonalClient().setLoginFinishedHandler(() => {
+    resetDirectoryCache();
     void (async () => {
       await maybeAutoEnableDingtalkPersonalIdentity('dws 登录会话结束').catch(() => undefined);
       reconcileIdentityChannels('钉钉登录会话结束');
@@ -289,8 +329,11 @@ async function shutdown(reason: string): Promise<void> {
   console.log(`[unimsg] 收到 ${reason}，正在停止本人身份接收器与子进程…`);
   try {
     stopMailPoller();
-    await identityChannels.stopAll();
-    dingtalkPersonalClient().dispose();
+    if (isolated) await stopDingtalkAccounts();
+    else {
+      await identityChannels?.stopAll();
+      dingtalkPersonalClient().dispose();
+    }
   } catch (e) {
     console.warn('[unimsg] 停止身份接收器时出错（继续关闭）：', e instanceof Error ? e.message : e);
   }

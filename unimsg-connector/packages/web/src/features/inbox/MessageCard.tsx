@@ -1,4 +1,5 @@
 import type { MouseEvent } from 'react';
+import { isSimulatedMessage } from '@unimsg/shared';
 import { CheckOutlined, HistoryOutlined, MessageOutlined, RightOutlined } from '@ant-design/icons';
 import { MsgStatus } from '../../types';
 import type { UnifiedMessage } from '../../types';
@@ -51,6 +52,7 @@ export function MessageCard({
   // Mock 下「自己新建发送」的模拟消息不是收到的来信：不算未读，并标「我发出的（模拟）」。
   const isRow = variant === 'row';
   const selfMock = isSelfComposedMock(message);
+  const receiveRole = isSimulatedMessage(message) ? 'mock' : message.receivedAs;
   const unread = !message.readAt && !selfMock;
   const classes = [
     'msg-card',
@@ -125,12 +127,12 @@ export function MessageCard({
               {message.delivery?.mode === 'real' && message.delivery.identity ? (
                 <IdentityTag role={message.delivery.identity} action="send" />
               ) : (
-                message.receivedAs && <IdentityTag role={message.receivedAs} action="receive" />
+                receiveRole && <IdentityTag role={receiveRole} action="receive" />
               )}
             </>
           ) : (
             <>
-              {message.receivedAs && <IdentityTag role={message.receivedAs} action="receive" />}
+              {receiveRole && <IdentityTag role={receiveRole} action="receive" />}
               {message.delivery?.mode === 'mock' && (
                 <IdentityTag role="mock" action={selfMock ? 'receive' : 'send'} />
               )}

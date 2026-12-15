@@ -1,10 +1,9 @@
 /**
  * `POST /api/messages/demo` 的 HTTP 契约测试（离线，只走 127.0.0.1 回环）：
- *  - 需要账号会话令牌（Bearer），示例消息归属**发起请求的账号**：
+ *  - 账号会话令牌（Bearer）注入的示例消息归属**发起请求的账号**：
  *    A 注入后 A 的 `GET /api/messages` 有 1 条，B 的列表看不到；
  *  - 成功返回 201 `{ ok:true, data:{ traceId, duplicate } }`；
- *  - 部署令牌（dev-token，无 req.user）在「纯内存账号库」的测试环境里能过 apiAuth，
- *    但路由因为没有用户身份 → 400 中文可操作提示；
+ *  - 部署令牌只可在尚未建号时注入无归属的模拟示例，首个注册账号可接管；
  *  - 「本机已建账号」的真实部署里部署令牌通道关闭 → apiAuth 先回 401（用强制登录模式模拟）；
  *  - platform 非法 / 缺失 → 400 中文提示，且不会落任何消息。
  */
@@ -87,6 +86,44 @@ beforeEach(() => {
   resetAuthRateLimit();
 });
 
+test('两平台协作演练按账号隔离，重复启动不重复入库，所有消息明确模拟', async () => {
+  await withApp(async ({ base, svc }) => {
+    const alice = await register(base, 'practice-a');
+    const bob = await register(base, 'practice-b');
+    const start = async (token: string) => {
+      const r = await fetch(base + '/api/messages/practice', { method: 'POST', headers: auth(token) });
+      assert.equal(r.status, 201);
+      const data = (await r.json() as { data: { ids: string[]; traceId: string } }).data;
+      assert.equal(data.ids.length, 2);
+      assert.equal(data.traceId, data.ids[1]);
+      return data.ids;
+    };
+    const a = await start(alice);
+    assert.deepEqual(await start(alice), a);
+    const b = await start(bob);
+    assert.equal(new Set([...a, ...b]).size, 4);
+    assert.deepEqual(a.map(id => svc.get(id)?.platform), ['dingtalk', 'feishu']);
+    assert.ok(a.every(id => svc.get(id)?.receivedMode === 'mock'));
+    assert.equal(svc.get(a[0])?.conversation?.type, 'group');
+    assert.equal(svc.get(a[1])?.conversation?.type, 'p2p');
+    async function custom(requestId: string, text: string) {
+      return fetch(base + '/api/messages/practice', {
+        method: 'POST', headers: { ...auth(alice), 'Content-Type':'application/json' },
+        body: JSON.stringify({ requestId, text, platform: 'dingtalk' }),
+      });
+    }
+    const reqId = 'test-change-001';
+    assert.equal((await custom('short', '1')).status, 400);
+    assert.equal((await custom(reqId, 'x'.repeat(501))).status, 400);
+    const first = (await (await custom(reqId, '改到 B308')).json() as any).data;
+    const twice = (await (await custom(reqId, '改到 B308')).json() as any).data;
+    assert.equal(twice.duplicate, true);
+    assert.equal(twice.traceId, first.traceId);
+    assert.equal(svc.get(first.traceId)?.conversation?.id, svc.get(a[0])?.conversation?.id);
+    assert.equal(svc.get(first.traceId)?.body, '改到 B308');
+  });
+});
+
 test('A 注入示例（飞书/钉钉/微信）→ 201 且带 traceId/duplicate；消息归属 A，B 看不到', async () => {
   await withApp(async ({ base }) => {
     const tokenA = await register(base, 'demo-a');
@@ -115,7 +152,25 @@ test('A 注入示例（飞书/钉钉/微信）→ 201 且带 traceId/duplicate�
   });
 });
 
-test('部署令牌（无 req.user）调 demo → 400 中文可操作提示，且不落任何消息', async () => {
+test('本机未建号时可加载模拟示例，首个注册账号接管', async () => {
+  await withApp(async ({ base }) => {
+    const injected = await demo(base, 'feishu', DEV_TOKEN);
+    assert.equal(injected.status, 201);
+    const traceId = injected.json.data.traceId;
+    const [anonymous] = await listMessages(base, DEV_TOKEN);
+    assert.equal(anonymous.traceId, traceId);
+    assert.equal(anonymous.receivedMode, 'mock');
+    assert.equal(anonymous.ownerId, undefined);
+
+    const owner = await register(base, 'demo-new-owner');
+    const [claimed] = await listMessages(base, owner);
+    assert.equal(claimed.traceId, traceId);
+    const other = await register(base, 'demo-other');
+    assert.equal((await listMessages(base, other)).length, 0);
+  });
+});
+
+test('本机已有账号时部署令牌无权注入无归属示例', async () => {
   await withApp(async ({ base }) => {
     const tokenA = await register(base, 'demo-dev-token');
     // 单测用纯内存账号库（config.usersFile 为空），loginRequired() 为 false，

@@ -58,34 +58,44 @@ function New-E2eDataDir {
 }
 $e2eData = New-E2eDataDir
 $env:DATA_DIR = $e2eData
-$env:DATA_FILE = Join-Path $e2eData "linkhub-state.json"
+$env:DATA_FILE = "none"
+$env:STORAGE = "memory"
+$env:USERS_FILE = Join-Path $e2eData "users.json"
 $env:FEISHU_USER_STATE_FILE = Join-Path $e2eData "feishu-user-receive.json"
-# e2e 必须完全离线可复现：强制四个平台 mock，不连真实平台/邮箱，也不受 .env 真实凭据影响
+$env:FEISHU_USER_TOKEN_FILE = Join-Path $e2eData "feishu-user-token.json"
+$env:LINKHUB_SKIP_ENV_FILE = "true"
+# Keep all platform traffic and enrichment in mock mode.
 $env:FEISHU_MODE = "mock"
 $env:DINGTALK_MODE = "mock"
 $env:WECHAT_MODE = "mock"
 $env:MAIL_MODE = "mock"
+$env:LLM_PROVIDER = "mock"
+$env:OCR_PROVIDER = "mock"
 $env:DINGTALK_STREAM = "false"
 $env:MAIL_ENABLED = "false"
+$env:SERVER_HOST = "127.0.0.1"
+$env:AUTH_REQUIRE_LOGIN = "false"
+$env:NODE_ENV = "test"
 # 入口令牌也固定，避免用户改了 .env 的 API_TOKEN 后 smoke.py 401
 $env:API_TOKEN = "dev-token"
 $env:LINKHUB_API_TOKEN = "dev-token"
-$proc = Start-Process -FilePath "cmd.exe" `
-  -ArgumentList "/c", "pnpm --filter @unimsg/server start" `
-  -WorkingDirectory $root -PassThru -WindowStyle Hidden `
+$proc = Start-Process -FilePath "node.exe" `
+  -ArgumentList "--import", "tsx", "src/index.ts" `
+  -WorkingDirectory (Join-Path $root "packages\server") -PassThru -WindowStyle Hidden `
   -RedirectStandardOutput $log -RedirectStandardError $err
 
 function Stop-Server {
   if ($proc -and -not $proc.HasExited) {
-    & taskkill /PID $proc.Id /T /F 2>$null | Out-Null
-  }
-  $listeners = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
-  foreach ($c in $listeners) {
-    try { Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue } catch {}
+    Stop-Process -InputObject $proc -Force -ErrorAction SilentlyContinue
+    $null = $proc.WaitForExit(5000)
   }
   # 清理本轮 e2e 的独立数据目录（消息快照 / 水位文件），保证下一轮可复现
   if ($e2eData) {
-    try { Remove-Item $e2eData -Recurse -Force -ErrorAction SilentlyContinue } catch {}
+    $resolvedData = Resolve-Path -LiteralPath $e2eData -ErrorAction SilentlyContinue
+    if ($resolvedData -and $resolvedData.ProviderPath -eq [System.IO.Path]::GetFullPath($e2eData) -and
+        (Split-Path -Leaf $resolvedData.ProviderPath) -match '^linkhub-e2e-[a-f0-9]{32}$') {
+      Remove-Item -LiteralPath $resolvedData.ProviderPath -Recurse -Force -ErrorAction SilentlyContinue
+    }
   }
 }
 
@@ -100,8 +110,8 @@ for ($i = 0; $i -lt 40; $i++) {
 
 if (-not $ready) {
   Write-Host "[e2e] server not ready within 20s. Log:" -ForegroundColor Red
-  if (Test-Path $log) { Get-Content $log -Tail 20 }
-  if (Test-Path $err) { Get-Content $err -Tail 20 }
+  if (Test-Path $log) { Get-Content -LiteralPath $log -Encoding UTF8 -Tail 20 }
+  if (Test-Path $err) { Get-Content -LiteralPath $err -Encoding UTF8 -Tail 20 }
   Stop-Server
   exit 1
 }

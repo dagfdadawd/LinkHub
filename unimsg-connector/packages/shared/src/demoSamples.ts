@@ -10,7 +10,36 @@
  *
  * 诚实性：发送人是演示身份，回复时按平台当前通道发送，界面会照实标注「模拟发送」。
  */
-import { Platform } from './message';
+import { Platform, type UnifiedMessage } from './message';
+
+type PracticeSource = Pick<UnifiedMessage, 'externalId' | 'receivedMode' | 'practice' | 'receivedAs' | 'conversation' | 'delivery'>;
+
+/** 旧消息无 practice 字段；仅剥掉服务端既定的账号命名空间，绝不对正文、联系人名作猜测。 */
+function sourceId(externalId: string): string {
+  return (externalId || '').replace(/^lh-owner-v1:[a-f0-9]{64}:/, '');
+}
+
+export function isPracticeMessage(message: PracticeSource): boolean {
+  if (message.receivedMode === 'real' || message.delivery?.mode === 'real') return false;
+  if (message.practice !== undefined) return message.practice;
+  const id = sourceId(message.externalId);
+  if (!id.startsWith('practice:')) return false;
+  // 兼容未写入显式标记的旧练习消息。真实平台也可使用自有的外部 ID，单有前缀不足为据。
+  if (message.receivedMode === 'mock') return true;
+  if (message.receivedAs) return false;
+  return message.conversation?.id?.startsWith('practice:') === true
+    || /^practice:(?:[0-9a-f]{24}|local):(?:dingtalk|feishu|wechat)(?::|$)/.test(id)
+    || /^practice:(?:typed|compose):[a-z0-9-]+$/i.test(id);
+}
+
+export function isSimulatedMessage(message: PracticeSource & Pick<UnifiedMessage, 'platform'>): boolean {
+  if (message.receivedMode !== undefined) return message.receivedMode === 'mock';
+  if (isPracticeMessage(message)) return true;
+  const id = sourceId(message.externalId);
+  // 兼容添加来源字段前写入的样例和 fake-dws 事件。
+  return id.startsWith(`demo_${message.platform}_`)
+    || (message.platform === Platform.DINGTALK && id.startsWith('dingtalk:fake-open-message-'));
+}
 
 /** 可注入的平台（邮箱是 IMAP 轮询拉取，没有入站推送，不能假装能推） */
 export type DemoInjectPlatform = Platform.FEISHU | Platform.DINGTALK | Platform.WECHAT;

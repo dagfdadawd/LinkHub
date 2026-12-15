@@ -274,6 +274,12 @@ export class UserStore {
     return { user: this.toPublic(user), token };
   }
 
+  /** 启动时验证独立评审卷与外置口令是否匹配，不创建会话、更新登录记录或改密。 */
+  matchesReviewerPassword(password: string): boolean {
+    const user = this.users.length === 1 && this.users[0].username === 'reviewer' ? this.users[0] : undefined;
+    return this.verifyOrBurn(user, normalizePassword(password));
+  }
+
   private verify(user: StoredUser, password: string): boolean {
     const expected = Buffer.from(user.passwordHash, 'hex');
     const actual = Buffer.from(hashPassword(password, user.salt), 'hex');

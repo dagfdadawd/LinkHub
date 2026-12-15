@@ -73,11 +73,12 @@ NO_SWITCH = False              # True=只读当前打开的会话，不点击会
 MAX_FILE_BYTES = 50 * 1024 * 1024
 MAX_SESSIONS_PER_POLL = 5      # 每轮最多切几个会话（避免抢焦点太久）
 MAX_MESSAGES_PER_CONV = 20
+MAX_CLIPBOARD_CODEPOINTS = 32_000
 
 _watch_thread = None
 _stop = threading.Event()
 _lock = threading.Lock()
-_pull_lock = threading.Lock()  # 同一时刻只允许一个按需拉取：否则两次拖选会互相抢焦点/剪贴板
+_desktop_lock = threading.Lock()  # 搜索、收取、粘贴共用窗口和剪贴板，不并发操作。
 _queue = deque()               # MOCK 态：注入待转发的消息
 _sent_log = deque(maxlen=50)   # 最近发送记录（/health 可见条数）
 _pulled_seen = set()           # 按需拉取已转发的 externalId（桥侧重去重；后端幂等键兜底）
@@ -199,7 +200,7 @@ def detect_client(force=False):
             "reason": (
                 "检测到微信 4.x（Weixin，Qt 自绘）：不暴露可访问性控件树"
                 f"（窗口类 {pick[1]}，UIA/MSAA 均为空），无法自动轮询读消息；"
-                "接收走「按需拉取」（拖选复制），或在 3.9.x 上自动接收。发送不受影响"
+                "接收走「按需拉取」（拖选复制），或在 3.9.x 上自动接收。发送前需确认目标聊天"
                 + ("" if visible else "；当前窗口已最小化到托盘，拉取时会临时拉回可见")
             ),
             "checkedAt": now_iso(),
@@ -352,103 +353,96 @@ class WechatDesktop:
             pass
 
     def focus_wechat(self):
-        """把微信窗口切到前台，并**校验真的到了前台**。
+        """找到微信主窗口并固定本次发送使用的窗口句柄。"""
+        import win32con
+        import win32gui
 
-        以前只调 SetForegroundWindow 就返回 True；Windows 前台锁会让它静默失败，
-        后续 Ctrl+F/粘贴/回车就打到别的窗口上。这里复用拉取用的 _force_foreground，
-        它带 AttachThreadInput 和 GetForegroundWindow 轮询。
-        """
-        try:
-            import win32gui
-            hwnd = win32gui.FindWindow("WeChatMainWndForPC", None)
-            if not hwnd:
-                hwnd = win32gui.FindWindow(None, "微信")
-            if hwnd:
-                return bool(_force_foreground(hwnd))
-        except Exception as e:
-            log(f"聚焦微信失败：{e}")
-        log("提示：未能自动聚焦微信窗口，请确保微信桌面端已打开并置于前台。")
-        return False
+        client = detect_client(force=True)
+        hwnd = client.get("hwnd")
+        if not hwnd:
+            raise RuntimeError("找不到微信窗口。请登录并打开微信桌面端。")
+        if not win32gui.IsWindowVisible(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+        if not _force_foreground(hwnd):
+            raise RuntimeError("无法聚焦微信窗口。请打开微信主窗口后重试。")
+        return hwnd, client["kind"]
 
-    def current_chat_name(self):
-        """3.x 用 UIA 读当前选中会话；4.x 没有控件树，返回 None（不猜）。"""
+    def current_chat_name(self, hwnd):
+        """读取 3.x 当前选中的会话。"""
         try:
-            if detect_client().get("kind") != "wechat3":
-                return None
             reader = WechatUiaReader()
-            window = reader._main_window()
-            if window is None:
-                return None
-            sessions, _ = reader._lists(window)
-            if not sessions:
-                return None
-            current = reader._current_conversation(sessions)
-            return (current.Name or "").strip() if current is not None else None
+            with reader.auto.UIAutomationInitializerInThread():
+                window = reader.auto.ControlFromHandle(hwnd)
+                if window is None:
+                    return None
+                sessions, _ = reader._lists(window)
+                current = reader._current_conversation(sessions, allow_first=False)
+                if current is None or not current.Name:
+                    return None
+                return current.Name.strip().partition("\n")[0].strip()
         except Exception:
             return None
 
-    def open_chat(self, contact):
-        """聚焦并按会话名打开聊天；返回是否**确认**打开了目标会话。
+    @staticmethod
+    def require_foreground(hwnd, allow_owned=False):
+        import win32con
+        import win32gui
 
-        3.x 能读当前选中会话：搜完名字对不上就直接报错，绝不把消息发到当前聊天；
-        4.x 没有控件树，只能确认「聚焦成功」，返回 False 表示未核对（不是成功）。
-        """
-        contact = (contact or "").strip()
-        if not contact:
-            return self.focus_wechat()
-        if not self.focus_wechat():
-            raise RuntimeError("无法聚焦微信窗口，已中止发送（没有把按键打到别的窗口）")
+        foreground = win32gui.GetForegroundWindow()
+        if foreground != hwnd and not (allow_owned and foreground and win32gui.GetWindow(foreground, win32con.GW_OWNER) == hwnd):
+            raise RuntimeError("微信窗口已切换，发送已停止。请检查微信中的发送结果。")
+
+    def require_chat(self, target, contact, allow_owned=False):
+        hwnd, kind = target
+        self.require_foreground(hwnd, allow_owned=allow_owned)
+        if kind == "wechat3" and self.current_chat_name(hwnd) != contact:
+            raise RuntimeError(f"无法核对当前聊天为「{contact}」。请检查好友备注名或群名后重试。")
+        self.require_foreground(hwnd, allow_owned=allow_owned)
+
+    def open_chat(self, contact):
+        """搜索并确认收件人，返回本次发送固定的微信主窗口。"""
+        hwnd, kind = self.focus_wechat()
         g = self.pyautogui
         backup = self._backup_clipboard()
         try:
+            self.require_foreground(hwnd)
             g.hotkey("ctrl", "f")
             self._human_pause()
+            self.require_foreground(hwnd, allow_owned=True)
             self.pyperclip.copy(contact)
             g.hotkey("ctrl", "v")
             self._human_pause()
+            self.require_foreground(hwnd, allow_owned=True)
             g.press("enter")
             self._human_pause()
-            current = self.current_chat_name()
         finally:
             self._restore_clipboard(backup)
-        if current:
-            # UIA 的 ListItem Name 可能带预览/未读数；只认第一行，避免
-            # 「张三丰」因为包含「张三」被误判成目标会话。
-            current_name = current.splitlines()[0].strip()
-            if current_name != contact and not current_name.startswith(contact + " "):
-                raise RuntimeError(
-                    f"目标会话校验失败：搜索后当前会话是「{current_name}」，不是「{contact}」；"
-                    "已中止发送，避免发错人/错群"
-                )
-            return True
-        if detect_client().get("kind") == "wechat3":
-            # 3.x 本来能读控件树；读不到说明 UIA 不可用/窗口结构变了。
-            # 这时无法核对会话，宁可中止，也不把消息发给当前聊天。
-            raise RuntimeError("3.x 无法读取当前会话（UI Automation 不可用），已中止发送")
-        # 4.x：界面不暴露当前会话标题，只能确认聚焦成功；标记为未核对
-        return False
+        target = hwnd, kind
+        self.require_chat(target, contact)
+        confirm_wechat_recipient(contact)
+        if not _force_foreground(hwnd):
+            raise RuntimeError("确认后无法回到微信窗口，发送已停止。")
+        self.require_chat(target, contact)
+        return target
 
-    def send_text(self, contact, text):
-        """定位联系人并发送文本。contact 为空时假定当前聊天窗口就是要发的对象。"""
+    def send_text(self, target, contact, text):
+        """在已确认的聊天中粘贴正文并按回车。"""
+        self.require_chat(target, contact)
         backup = self._backup_clipboard()
         try:
-            if not self.focus_wechat():
-                raise RuntimeError("无法聚焦微信窗口，已中止发送（没有把按键打到别的窗口）")
-            verified = True
-            if contact:
-                verified = self.open_chat(contact)
             g = self.pyautogui
             # 文本走剪贴板粘贴，避免中文/emoji 逐字输入失真
             self.pyperclip.copy(text)
+            self.require_foreground(target[0])
             g.hotkey("ctrl", "v")
             self._human_pause()
+            self.require_chat(target, contact)
             g.press("enter")
             self._human_pause()
-            return verified
         finally:
             self._restore_clipboard(backup)
 
-    def send_files(self, paths):
+    def send_files(self, target, contact, paths):
         """
         一次粘贴多个文件（微信支持 Ctrl+V 一次发多个）。
 
@@ -458,8 +452,7 @@ class WechatDesktop:
         """
         if not paths:
             return True
-        if not self.focus_wechat():
-            raise RuntimeError("无法聚焦微信窗口，已中止发送（没有把文件粘贴到别的窗口）")
+        self.require_chat(target, contact)
         backup = self._backup_clipboard()
         try:
             import struct
@@ -486,8 +479,10 @@ class WechatDesktop:
             finally:
                 win32clipboard.CloseClipboard()
 
+            self.require_chat(target, contact)
             self.pyautogui.hotkey("ctrl", "v")
             self._human_pause()
+            self.require_chat(target, contact, allow_owned=True)
             self.pyautogui.press("enter")
             self._human_pause()
         except Exception as e:
@@ -495,6 +490,47 @@ class WechatDesktop:
         finally:
             self._restore_clipboard(backup)
         return True
+
+
+def confirm_wechat_recipient(contact):
+    """请用户核对搜索打开的会话。确认窗口到期时自动取消。"""
+    import tkinter as tk
+
+    confirmed = False
+    dialog = tk.Tk()
+    try:
+        def confirm():
+            nonlocal confirmed
+            confirmed = True
+            dialog.quit()
+
+        dialog.title("LinkHub · 确认微信收件人")
+        dialog.attributes("-topmost", True)
+        dialog.resizable(False, False)
+        body = tk.Frame(dialog, padx=18, pady=14)
+        body.pack()
+        tk.Label(body, text=f"收件人：{contact}", wraplength=340, justify="left").pack(anchor="w")
+        tk.Label(
+            body,
+            text="请核对微信窗口顶部的聊天名称，并将光标点入空白的消息输入框。确认后 LinkHub 会粘贴并发送。",
+            wraplength=340,
+            justify="left",
+            pady=10,
+        ).pack(anchor="w")
+        actions = tk.Frame(body)
+        actions.pack(anchor="e")
+        tk.Button(actions, text="取消", command=dialog.quit).pack(side="left", padx=6)
+        tk.Button(actions, text="确认并发送", command=confirm).pack(side="left")
+        dialog.protocol("WM_DELETE_WINDOW", dialog.quit)
+        dialog.bind("<Escape>", lambda _event: dialog.quit())
+        dialog.geometry("+32+120")
+        timeout = dialog.after(20_000, dialog.quit)
+        dialog.mainloop()
+        dialog.after_cancel(timeout)
+    finally:
+        dialog.destroy()
+    if not confirmed:
+        raise RuntimeError("未确认微信收件人，消息未发送。")
 
 
 # ---------------------------------------------------------------------------
@@ -532,9 +568,12 @@ def make_stable_id(conversation, sender, text, index=None):
 # ---------------------------------------------------------------------------
 _SELF_NAME = os.environ.get("WECHAT_SELF_NAME", "").strip()
 
-_TIME_FULL = re.compile(r"^(\d{4})年(\d{1,2})月(\d{1,2})日\s*(上午|下午|中午|晚上|凌晨)?\s*(\d{1,2}):(\d{2})$")
-_TIME_REL = re.compile(r"^(昨天|前天|星期[一二三四五六日天])\s*(上午|下午|中午|晚上|凌晨)?\s*(\d{1,2}):(\d{2})$")
-_TIME_TODAY = re.compile(r"^(上午|下午|中午|晚上|凌晨)?\s*(\d{1,2}):(\d{2})$")
+_CLOCK = r"\s*(上午|下午|中午|晚上|凌晨)?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?$"
+_TIME_FULL = re.compile(r"^(\d{4})年(\d{1,2})月(\d{1,2})日" + _CLOCK)
+_TIME_REL = re.compile(r"^(今天|昨天|前天|星期[一二三四五六日天]|周[一二三四五六日天])" + _CLOCK)
+_TIME_TODAY = re.compile("^" + _CLOCK)
+# 仅完整日期或制表符分隔时接受同行昵称，避免把正文「开会 15:30」拆成新消息。
+_INLINE_DATE = re.compile(r"^(.{1,100}?)\s+(\d{4}(?:年|[-/.]).+)$")
 _WEEKDAY_INDEX = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "日": 6, "天": 6}
 
 
@@ -549,23 +588,26 @@ def _apply_meridiem(hour, pad):
 def parse_msg_time(text, now=None):
     """把微信复制文本里的时间行解析成本地 datetime；认不出返回 None。"""
     now = now or datetime.now()
-    s = (text or "").strip()
+    s = (text or "").strip().strip("\ufeff\u200e\u200f").strip().replace("：", ":")
+    s = re.sub(r"^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?=\s)", r"\1年\2月\3日", s)
     if not s:
         return None
 
     m = _TIME_FULL.match(s)
     if m:
-        y, mo, d, pad, hh, mm = m.groups()
+        y, mo, d, pad, hh, mm, ss = m.groups()
         try:
-            return datetime(int(y), int(mo), int(d), _apply_meridiem(int(hh), pad), int(mm))
+            return datetime(int(y), int(mo), int(d), _apply_meridiem(int(hh), pad), int(mm), int(ss or 0))
         except ValueError:
             return None
 
     m = _TIME_REL.match(s)
     if m:
-        rel, pad, hh, mm = m.groups()
+        rel, pad, hh, mm, ss = m.groups()
         hour, minute = _apply_meridiem(int(hh), pad), int(mm)
-        if rel == "昨天":
+        if rel == "今天":
+            day = now
+        elif rel == "昨天":
             day = now - timedelta(days=1)
         elif rel == "前天":
             day = now - timedelta(days=2)
@@ -577,15 +619,15 @@ def parse_msg_time(text, now=None):
             delta = (now.weekday() - target) % 7 or 7
             day = now - timedelta(days=delta)
         try:
-            return day.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            return day.replace(hour=hour, minute=minute, second=int(ss or 0), microsecond=0)
         except ValueError:
             return None
 
     m = _TIME_TODAY.match(s)
     if m:
-        pad, hh, mm = m.groups()
+        pad, hh, mm, ss = m.groups()
         try:
-            return now.replace(hour=_apply_meridiem(int(hh), pad), minute=int(mm), second=0, microsecond=0)
+            return now.replace(hour=_apply_meridiem(int(hh), pad), minute=int(mm), second=int(ss or 0), microsecond=0)
         except ValueError:
             return None
     return None
@@ -622,28 +664,43 @@ def parse_clipboard(raw, conversation="微信当前会话", self_name=None, now=
     返回 (messages, stats)：自己发的消息也保留（标 isSelf，供 LinkHub 显示在右侧）；
     stats 记录自己消息数与空正文数，不静默丢弃。
     """
-    raw = (raw or "").replace("\r\n", "\n").replace("\r", "\n")
+    raw = (raw or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     lines = raw.split("\n")
-    time_rows = [i for i, l in enumerate(lines) if parse_msg_time(l, now) is not None]
-
+    now = now or datetime.now()
     anchors = []
-    for i in time_rows:
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped or len(stripped) > 200:
+            continue
+        at = parse_msg_time(stripped, now)
+        if at is None:
+            inline = _INLINE_DATE.fullmatch(stripped)
+            if inline:
+                sender, stamp = inline.groups()
+            elif "\t" in stripped:
+                sender, stamp = stripped.rsplit("\t", 1)
+            else:
+                continue
+            at = parse_msg_time(stamp, now)
+            if at and sender.strip() and len(sender.strip()) <= 100:
+                anchors.append((i, i, sender.strip(), at))
+            continue
         j = i - 1
-        blanks = 0
-        while j >= 0 and not lines[j].strip():
-            blanks += 1
+        if j >= 0 and not lines[j].strip():
             j -= 1
-        if j < 0 or blanks > 1:
+        if j < 0 or not lines[j].strip() or len(lines[j].strip()) > 100:
             continue
         if parse_msg_time(lines[j], now) is not None:
             continue
-        anchors.append((j, i))
+        # 紧接时间戳的首行是正文，不应被正文里的孤立时间误判成下一条昵称。
+        if anchors and (j <= anchors[-1][1] or j == anchors[-1][1] + 1 and _TIME_TODAY.match(stripped)):
+            continue
+        anchors.append((j, i, lines[j].strip(), at))
 
     out, self_count, skipped_empty = [], 0, 0
     me = (self_name or "").strip()
-    for k, (si, ti) in enumerate(anchors):
+    for k, (_si, ti, sender, at) in enumerate(anchors):
         end = anchors[k + 1][0] if k + 1 < len(anchors) else len(lines)
-        sender = lines[si].strip()
         body = "\n".join(lines[ti + 1:end]).strip()
         if not body:
             skipped_empty += 1
@@ -654,7 +711,7 @@ def parse_clipboard(raw, conversation="微信当前会话", self_name=None, now=
         mtype, fname = _classify_body(body)
         out.append({
             "sender": sender,
-            "at": parse_msg_time(lines[ti], now),
+            "at": at,
             "text": body,
             "type": mtype,
             "fileName": fname,
@@ -713,7 +770,7 @@ def locate_wechat_file(name, months=6):
     return None
 
 
-def build_pulled_inbound(item, conversation, conv_type="p2p"):
+def build_pulled_inbound(item, conversation, conv_type="p2p", *, allow_local_files=True):
     """
     解析出的一条 → 后端约定的事件体。
 
@@ -737,7 +794,8 @@ def build_pulled_inbound(item, conversation, conv_type="p2p"):
     # 文件/图片能定位到本机落盘副本就给绝对路径：LinkHub 通过桥 /file 下载
     fname = item.get("fileName")
     if fname:
-        local = locate_wechat_file(fname)
+        # 不能仅凭粘贴的文件名在电脑上寻找同名文件。
+        local = locate_wechat_file(fname) if allow_local_files else None
         size = 0
         if local:
             try:
@@ -814,6 +872,208 @@ def _force_foreground(hwnd, timeout=2.0):
     return win32gui.GetForegroundWindow() == hwnd
 
 
+class _PullCancelled(Exception):
+    """只保留可向用户展示的原因，不在异常中夹带消息正文。"""
+
+
+class _PullClipboard:
+    """以剪贴板序号和所有者校验复制来源；不把旧内容或其他应用的内容当作消息。"""
+
+    def __init__(self, hwnd):
+        import win32clipboard as clip
+        import win32con
+        import win32process
+        self.clip = clip
+        self.text_format = win32con.CF_UNICODETEXT
+        self.pid_of = lambda window: win32process.GetWindowThreadProcessId(window)[1]
+        self.pid = self.pid_of(hwnd)
+        self.changed = False
+        self._open()
+        try:
+            if (any(clip.IsClipboardFormatAvailable(fmt) for fmt in (2, 3, 8, 14, 15, 17))
+                    or clip.CountClipboardFormats() and not clip.IsClipboardFormatAvailable(self.text_format)):
+                raise _PullCancelled("剪贴板里有图片或文件，已停止以免覆盖。请先保存它，再复制文字或手动粘贴聊天记录。")
+            # 原剪贴板只保留 Windows 分配的不透明句柄副本，不将原文解码到 Python。
+            self.saved = []
+            if clip.CountClipboardFormats():
+                import ctypes
+                duplicate = ctypes.windll.ole32.OleDuplicateData
+                duplicate.argtypes = [ctypes.c_void_p, ctypes.c_ushort, ctypes.c_uint]
+                duplicate.restype = ctypes.c_void_p
+                try:
+                    for fmt in (self.text_format, clip.RegisterClipboardFormat("HTML Format"),
+                                clip.RegisterClipboardFormat("Rich Text Format")):
+                        if not clip.IsClipboardFormatAvailable(fmt):
+                            continue
+                        h = duplicate(int(clip.GetClipboardDataHandle(fmt)), fmt, 0x0002)  # GMEM_MOVEABLE
+                        if not h:
+                            raise _PullCancelled("无法安全保留原剪贴板，请改用手动粘贴。")
+                        self.saved.append((fmt, h))
+                except Exception:
+                    self._free()
+                    raise
+            self.sequence = clip.GetClipboardSequenceNumber()
+        finally:
+            clip.CloseClipboard()
+
+    def _open(self, owner=0):
+        for _ in range(8):
+            try:
+                self.clip.OpenClipboard(owner)
+                return
+            except Exception:
+                time.sleep(0.03)
+        raise _PullCancelled("剪贴板正被占用。请稍后重试，或手动粘贴微信聊天记录。")
+
+    def check_unchanged(self):
+        if self.clip.GetClipboardSequenceNumber() != self.sequence:
+            raise _PullCancelled("导入期间剪贴板已变化，为避免导入其他内容，本次已停止。")
+
+    def _owner_is_wechat(self):
+        owner = self.clip.GetClipboardOwner()
+        try:
+            return bool(owner and self.pid_of(owner) == self.pid)
+        except Exception:
+            return False
+
+    def read_copy(self):
+        # Qt 可能异步填充剪贴板；未出现新序号就不读取，绝不拿旧剪贴板兜底。
+        clip = self.clip
+        timeout = time.monotonic() + 0.85
+        while clip.GetClipboardSequenceNumber() == self.sequence:
+            if time.monotonic() >= timeout:
+                return ""
+            time.sleep(0.04)
+        self._open()
+        try:
+            if not self._owner_is_wechat():
+                raise _PullCancelled("无法确认复制的是当前微信窗口的内容，已停止。请改用手动粘贴。")
+            self.changed = True
+            self.sequence = clip.GetClipboardSequenceNumber()
+            if not clip.IsClipboardFormatAvailable(self.text_format):
+                return ""
+            value = clip.GetClipboardData(self.text_format)
+            self.sequence = clip.GetClipboardSequenceNumber()
+            return value if isinstance(value, str) else ""
+        finally:
+            clip.CloseClipboard()
+
+    def _free(self):
+        import ctypes
+        while self.saved:
+            _, handle = self.saved.pop()
+            ctypes.windll.kernel32.GlobalFree(ctypes.c_void_p(handle))
+
+    def restore(self):
+        import ctypes
+        import win32con
+        import win32gui
+        owner = None
+        try:
+            if not self.changed:
+                return True
+            if self.clip.GetClipboardSequenceNumber() != self.sequence or not self._owner_is_wechat():
+                return False  # 用户已复制其他内容，不覆盖
+            owner = win32gui.CreateWindowEx(0, "STATIC", "", 0, 0, 0, 0, 0, win32con.HWND_MESSAGE, 0, 0, None)
+            self._open(owner)
+            try:
+                if self.clip.GetClipboardSequenceNumber() != self.sequence or not self._owner_is_wechat():
+                    return False
+                self.clip.EmptyClipboard()
+                put = ctypes.windll.user32.SetClipboardData
+                put.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+                put.restype = ctypes.c_void_p
+                while self.saved:
+                    fmt, handle = self.saved[0]
+                    if not put(fmt, handle):
+                        return False
+                    self.saved.pop(0)  # 系统接管，不再释放
+                return True
+            finally:
+                self.clip.CloseClipboard()
+        finally:
+            self._free()
+            if owner:
+                win32gui.DestroyWindow(owner)
+
+
+def _pull_window_bounds(gui, hwnd):
+    l, t, r, b = gui.GetClientRect(hwnd)
+    return (*gui.ClientToScreen(hwnd, (l, t)), *gui.ClientToScreen(hwnd, (r, b)))
+
+
+def _require_pull_window(gui, hwnd, bounds, *points):
+    if not gui.IsWindowVisible(hwnd) or gui.IsIconic(hwnd) or gui.GetForegroundWindow() != hwnd:
+        raise _PullCancelled("微信已失去焦点，已停止导入。请打开目标聊天后重试。")
+    if _pull_window_bounds(gui, hwnd) != bounds:
+        raise _PullCancelled("微信窗口位置或尺寸已变化，已停止导入。请重试。")
+    for point in points:
+        hit = gui.WindowFromPoint(point)
+        if not hit or (hit != hwnd and gui.GetAncestor(hit, 2) != hwnd):  # GA_ROOT
+            raise _PullCancelled("微信聊天区域被遮挡或超出屏幕，请将窗口完整显示后重试。")
+
+
+def _bubble_points(img, scale=1.0):
+    """从消息区的颜色连续性找气泡内侧起点，不识别、不保存聊天文字。
+
+    4.x 文本气泡从右侧贴近头像（自己发出的绿色）或从左侧贴近头像
+    （浅色主题白色、深色主题灰色）。跳过预估的头像列、时间标签和输入区。
+    依照屏幕从下到上返回；先拖到最近的消息，避免固定坐标错过短文本。
+    """
+    from PIL import Image
+    width, height = img.size
+    if width < 80 or height < 40:
+        return []
+    step = max(1, round(scale * 2))
+    thumb = img.convert("RGB").resize((width // step, height // step), Image.Resampling.NEAREST)
+    w, h = thumb.size
+    px = thumb.load()
+    # 会话背景通常是占比最大的近灰色；气泡内的黑字和表情不参与判断。
+    common = thumb.getcolors(thumb.width * thumb.height) or []
+    bg = max(((count, rgb) for count, rgb in common if max(rgb) - min(rgb) < 12), default=(0, None))[1]
+    if not bg:
+        return []
+    base = sum(bg) / 3
+    # 已避开右侧工具栏和头像，图中最右边预留约 5～15 像素。
+    max_gap = max(2, round(2 * scale / step))
+    min_h = max(4, round(12 * scale / step))
+    band = min(w // 3, round(155 * scale / step))
+    samples = max(4, round(10 * scale / step))
+    points = []
+    for outgoing in (True, False):
+        x_range = range(w - 1, w - band - 1, -1) if outgoing else range(0, band)
+        # 每列检查同色填充的连续高度。文字造成的短缺口允许略过。
+        for x in x_range:
+            start, last = None, None
+            for y in range(h):
+                r, g, b = px[x, y]
+                green = g - r >= 26 and g - b >= 24 and g > 90
+                neutral = max(r, g, b) - min(r, g, b) < 12
+                incoming = neutral and (r >= base + 5 and (r >= 237 if base > 125 else r <= 125))
+                if (green if outgoing else incoming):
+                    if start is None:
+                        start = y
+                    last = y
+                if start is None or (y < h - 1 and y - last <= max_gap):
+                    continue
+                if last - start + 1 >= min_h and start > 0:
+                    yy = (start + last) // 2
+                    # 避免细边框、滚动条和字形：上下边内侧须有足够的同色像素。
+                    direction = -1 if outgoing else 1
+                    xs = [x + direction * i for i in range(samples) if 0 <= x + direction * i < w]
+                    matched = 0
+                    for xx in xs:
+                        r, g, b = px[xx, start + 2]
+                        same_fill = (g - r >= 26 and g - b >= 24) if outgoing else (
+                            max(r, g, b) - min(r, g, b) < 12 and r >= base + 5)
+                        if same_fill:
+                            matched += 1
+                    if matched >= samples * 0.7 and not any(abs(y0 - yy) < min_h for _, y0 in points):
+                        points.append((x + direction * round(samples * 0.8), yy))
+                start, last = None, None
+    return [(x * step, y * step) for x, y in sorted(points, key=lambda item: -item[1])[:6]]
+
+
 class WechatVisualReader:
     """
     置前微信 → 消息区从右下往左上拖选 → Ctrl+C → 读剪贴板 → 还原剪贴板与前台窗口。
@@ -821,7 +1081,7 @@ class WechatVisualReader:
     能力边界（如实告知，不夸大）：
       - 只覆盖**当前打开的那一个会话**：4.x 没有可访问性树，外部无法定位并点击会话列表；
       - 只覆盖**可视区**：滚出屏幕的历史拉不到；
-      - 执行期间会抢前台，并短暂选中文本（结束按 Esc 取消选中）。
+      - 执行期间会短暂切到微信并选中文本，不向没有选区的窗口发送 Esc。
     """
 
     # 消息区相对窗口的位置（按 4.2 默认布局实测）。
@@ -832,160 +1092,164 @@ class WechatVisualReader:
     TOP_RATIO = 0.125
     BOTTOM_RATIO = 0.815
 
-    def __init__(self):
+    def __init__(self, ratios=None, background_only=False):
         self.last_meta = {}
+        # 自动收取用：只在微信已经是前台窗口时复制，绝不把微信抢到前台、不从托盘拉出来。
+        self.background_only = background_only
+        if ratios:
+            self.LEFT_RATIO, self.RIGHT_RATIO, self.TOP_RATIO, self.BOTTOM_RATIO = ratios
 
-    def _start_points(self, left, right, top, bottom):
-        """
-        拖选起点候选。
-
-        4.x 的规矩：**只有按在消息气泡上**才进入"选择消息"模式，
-        按在空白处拖动什么都不会选中（剪贴板一个字节都不变）。
-        所以不能只试一个固定点，而按"最可能有气泡"的顺序试几组，命中即停。
-        """
-        mx, my = (left + right) // 2, (top + bottom) // 2
-        yield (right - 70, bottom - 70)   # 右下：最新一条（自己发的在右侧）
-        yield (left + 140, bottom - 70)   # 左下：对方最新一条
-        yield (right - 70, my)            # 右中
-        yield (left + 140, my)            # 左中
-        yield (mx, my)                    # 正中
-        yield (right - 70, top + 80)      # 右上
-        yield (left + 140, top + 80)      # 左上
+    def _start_points(self, left, right, top, bottom, image=None, scale=1.0):
+        if image is None:
+            return []
+        return [(left + x, top + y) for x, y in _bubble_points(image, scale)]
 
     def pull_text(self, start_offset=0):
-        """
-        返回 (clipboard_text, error)。
-
-        start_offset 用来在第一次选中但解析 0 条时换一个起点重试；
-        失败时 error 说清原因，绝不返回半截内容或别的窗口的文字。
-        last_meta 记录本次实际动作（是否置前成功、试了几个起点、焦点是否还原），
-        供调用方如实上报。
-        """
+        """按需导入：只接收当前微信进程新复制的、可解析的聊天记录。"""
         self.last_meta = {
-            "focusForced": False,
-            "focusRestored": False,
-            "windowRestored": False,
-            "region": None,
-            "attempts": 0,
+            "source": "window", "focusForced": False, "focusRestored": False,
+            "windowRestored": False, "clipboardRestored": None, "region": None, "attempts": 0,
         }
         try:
+            import ctypes
             import pyautogui
-            import pyperclip
+            import win32api
             import win32con
             import win32gui
-        except Exception as e:
-            return None, f"缺少依赖（pyautogui / pyperclip / pywin32）：{e}"
-
+            from PIL import ImageGrab
+        except Exception:
+            return None, "缺少窗口操作组件，请安装 pyautogui、Pillow 和 pywin32，或手动粘贴消息记录。"
         client = detect_client(force=True)
         hwnd = client.get("hwnd")
         if not hwnd:
             return None, client.get("reason") or "没找到微信主窗口"
-
-        # 最小化到托盘时窗口只是被隐藏：临时拉出来，拉取结束后再收回去，
-        # 保持用户原来的状态（不擅自把微信留在屏幕上）。
-        was_hidden = not win32gui.IsWindowVisible(hwnd)
-        if was_hidden:
-            try:
-                win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
-                time.sleep(0.5)
-            except Exception as e:
-                return None, f"微信窗口已最小化到托盘，且无法自动恢复：{e}"
-            if not win32gui.IsWindowVisible(hwnd):
-                return None, "微信窗口已最小化到托盘，请先手动打开微信窗口再拉取"
-            self.last_meta["windowRestored"] = True
-
-        L, T, R, B = win32gui.GetWindowRect(hwnd)
-        w, h = R - L, B - T
-        if w < 500 or h < 360:
-            return None, f"微信窗口太小（{w}x{h}），请先放大到正常尺寸再拉取"
-
-        left = L + int(w * self.LEFT_RATIO)
-        right = L + int(w * self.RIGHT_RATIO)
-        top = T + int(h * self.TOP_RATIO)
-        bottom = T + int(h * self.BOTTOM_RATIO)
-        self.last_meta["region"] = [left, top, right, bottom]
-        mx = (left + right) // 2
-
         prev_fg = win32gui.GetForegroundWindow()
+        was_hidden = not win32gui.IsWindowVisible(hwnd)
+        was_minimized = bool(win32gui.IsIconic(hwnd))
+        if self.background_only and (was_hidden or was_minimized or prev_fg != hwnd):
+            return None, "background-skip"
+
+        clip = None
+        prev_pos = win32gui.GetCursorPos()
+        moved_to = None
         try:
-            backup = pyperclip.paste()
-        except Exception:
-            backup = None
-
-        probe = "__linkhub_pull_probe__"
-        try:
-            # 1) 置前，并且必须校验真的成功了（否则会去别的窗口上拖选）
-            if not _force_foreground(hwnd):
-                return None, (
-                    "无法把微信窗口切到前台（系统前台锁定）。"
-                    "请先手动点一下微信窗口，再重试拉取。"
-                )
-            self.last_meta["focusForced"] = True
-            time.sleep(0.45)
-
-            # 2) 逐点尝试拖选 + 复制，命中即停
-            last_hint = "当前会话可能没有消息"
-            points = list(self._start_points(left, right, top, bottom))
-            if start_offset:
-                points = points[start_offset % len(points):] + points[:start_offset % len(points)]
-            for sx, sy in points:
-                self.last_meta["attempts"] += 1
-                # 拖到对角：微信按"鼠标扫过的范围"来决定选中哪几条，
-                # 只拖到同侧底部会漏掉半边消息（实测起点在右下时只选了最后一条）。
-                ex, ey = (left, top) if sx > mx else (right, top)
-                try:
-                    pyperclip.copy(probe)
-                    pyautogui.moveTo(sx, sy)
-                    time.sleep(0.1)
-                    pyautogui.mouseDown()
-                    time.sleep(0.18)
-                    pyautogui.moveTo((sx + ex) // 2, (sy + ey) // 2, duration=0.3)
-                    pyautogui.moveTo(ex, ey, duration=0.3)
-                    time.sleep(0.2)
-                    pyautogui.mouseUp()
-                    time.sleep(0.25)
-                    pyautogui.hotkey("ctrl", "c")
-                    time.sleep(0.5)
-                    got = pyperclip.paste()
-                except Exception as e:
-                    last_hint = f"拖选出错：{e}"
-                    got = probe
-                if got and got != probe and got.strip():
-                    return got, None
-                try:
-                    pyautogui.press("esc")
-                except Exception:
-                    pass
-                time.sleep(0.1)
-
-            return None, (
-                "没能在当前会话里选中任何消息（已换 "
-                f"{self.last_meta['attempts']} 个起点都未命中气泡）。"
-                f"请确认微信窗口里这个会话确实有消息、且窗口没有被其它窗口遮挡。"
-            )
-        except Exception as e:
-            return None, f"拖选复制失败：{e}"
-        finally:
-            try:
-                pyautogui.press("esc")        # 取消选中，不留下高亮
-            except Exception:
-                pass
-            if backup is not None:
-                try:
-                    pyperclip.copy(backup)    # 还原用户原来的剪贴板
-                except Exception:
-                    pass
-            if prev_fg and prev_fg != hwnd:
-                self.last_meta["focusRestored"] = _force_foreground(prev_fg, timeout=1.0)
-            else:
-                self.last_meta["focusRestored"] = True
-            # 原本最小化到托盘：把窗口收回去，别把微信留在屏幕上
             if was_hidden:
+                win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+            if was_minimized:
+                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+            if self.background_only:
+                if win32gui.GetForegroundWindow() != hwnd:
+                    return None, "background-skip"
+            elif not _force_foreground(hwnd):
+                return None, "请先点一下微信窗口，确认目标聊天已打开，再重试导入。"
+            self.last_meta["focusForced"] = True
+            time.sleep(0.32)
+            # 必须在还原后取客户区坐标；最小化的窗口可能报告 -32000 或任务栏按钮尺寸。
+            bounds = _pull_window_bounds(win32gui, hwnd)
+            L, T, R, B = bounds
+            w, h = R - L, B - T
+            try:
+                scale = max(1.0, ctypes.windll.user32.GetDpiForWindow(hwnd) / 96)
+            except Exception:
+                scale = 1.0
+            if w < 540 * scale or h < 390 * scale:
+                return None, "微信窗口太小，请先放大到正常尺寸再导入，或手动粘贴消息记录。"
+            # 仅截取当前会话的消息区；不取左侧会话列表、标题、头像或底部输入框。
+            left = L + int(max(335 * scale, min(410 * scale, w * 0.36)))
+            right = R - round(59 * scale)
+            top = T + round(80 * scale)
+            bottom = B - round(118 * scale)
+            self.last_meta["region"] = [left, top, right, bottom]
+            _require_pull_window(win32gui, hwnd, bounds, (left, top), (right, top), (right, bottom), (left, bottom))
+            def title_signature():
+                # 微信 4.x 在同一 HWND 内也能切换会话，复制前后对比标题带指纹，不读取/记录聊天名。
+                band = (left, T + round(18 * scale), min(right, left + round(210 * scale)), T + round(58 * scale))
+                part = ImageGrab.grab(bbox=band, all_screens=True)
+                return hashlib.sha256(part.convert("L").resize((96, 20)).tobytes()).digest()
+
+            title_before = title_signature()
+            image = ImageGrab.grab(bbox=(left, top, right, bottom), all_screens=True)
+            points = self._start_points(left, right, top, bottom, image, scale)
+            if not points:
+                return None, "没有定位到可复制的文字气泡。请确认微信已打开目标聊天，或跨多个气泡复制后手动粘贴。"
+            if start_offset:
+                offset = start_offset % len(points)
+                points = points[offset:] + points[:offset]
+            clip = _PullClipboard(hwnd)
+            # 不用 Esc：微信没有选区时按 Esc 会把窗口隐藏，导致后续操作跑到其他应用。
+            # 不写入探针串；只接收 Ctrl+C 之后由微信写入的新序号。
+            for sx, sy in points[:5]:
+                # 下方起点向上拖选；若消息只在上方，反向拖到下方以覆盖多行。
+                ex = left + 6 if sx > (left + right) // 2 else right - 6
+                ey = top + 6 if sy - top > 90 * scale else bottom - 6
+                def guard():
+                    _require_pull_window(win32gui, hwnd, bounds, (sx, sy), (ex, ey))
+                guard()
+                clip.check_unchanged()
+                if any(win32api.GetAsyncKeyState(key) & 0x8000 for key in (
+                        win32con.VK_LBUTTON, win32con.VK_RBUTTON, win32con.VK_CONTROL,
+                        win32con.VK_SHIFT, win32con.VK_MENU, win32con.VK_LWIN, win32con.VK_RWIN)):
+                    raise _PullCancelled("鼠标或键盘正在使用，请松开后重试导入。")
+                self.last_meta["attempts"] += 1
+                pyautogui.moveTo(sx, sy, _pause=False)
+                moved_to = (sx, sy)
+                time.sleep(0.08)
+                guard()
+                if win32gui.GetCursorPos() != moved_to:
+                    raise _PullCancelled("检测到鼠标移动，已停止导入。请稍后重试。")
                 try:
-                    win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
-                    self.last_meta["windowRestored"] = False
+                    pyautogui.mouseDown(_pause=False)
+                    time.sleep(0.1)
+                    for i in range(1, 13):
+                        guard()
+                        if win32gui.GetCursorPos() != moved_to:
+                            raise _PullCancelled("检测到鼠标移动，已停止导入。请稍后重试。")
+                        moved_to = (round(sx + (ex-sx)*i/12), round(sy + (ey-sy)*i/12))
+                        pyautogui.moveTo(*moved_to, _pause=False)
+                        time.sleep(0.025)
+                finally:
+                    # 即使窗口在拖动期间失焦或操作被用户中止，也不能让鼠标一直按下。
+                    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+                time.sleep(0.13)
+                guard()
+                clip.check_unchanged()
+                pyautogui.hotkey("ctrl", "c", _pause=False)
+                raw = clip.read_copy()
+                guard()
+                if raw and raw.strip():
+                    if title_signature() != title_before:
+                        raise _PullCancelled("当前微信会话在导入过程中发生了变化，已停止。请确认聊天后重试。")
+                    guard()
+                    self.last_meta["sourceVerified"] = client.get("kind") == "weixin4"
+                    # 某些 4.x 会话只复制正文。不要盲目重试并丢掉已选中的原文。
+                    return raw, None
+            return None, "未选中可复制的微信消息。请打开目标聊天，确保能看到至少两条文字消息，或改用手动粘贴。"
+        except _PullCancelled as e:
+            return None, str(e)
+        except Exception as e:
+            return None, f"微信导入中止（{type(e).__name__}）。请手动粘贴带昵称和时间的聊天记录。"
+        finally:
+            if clip is not None:
+                try:
+                    self.last_meta["clipboardRestored"] = clip.restore()
                 except Exception:
-                    pass
+                    self.last_meta["clipboardRestored"] = False
+            try:
+                # 如用户已切换应用或主动移动鼠标，不反抢焦点或移动光标。
+                still_here = win32gui.GetForegroundWindow() == hwnd
+                if still_here and moved_to and win32gui.GetCursorPos() == moved_to:
+                    win32api.SetCursorPos(prev_pos)
+                if still_here and was_minimized:
+                    win32gui.ShowWindow(hwnd, win32con.SW_SHOWMINNOACTIVE)
+                if still_here and was_hidden:
+                    win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
+                self.last_meta["windowRestored"] = bool(still_here)
+                if still_here and prev_fg and prev_fg != hwnd and win32gui.IsWindow(prev_fg):
+                    self.last_meta["focusRestored"] = _force_foreground(prev_fg, timeout=1.0)
+                else:
+                    self.last_meta["focusRestored"] = win32gui.GetForegroundWindow() == prev_fg
+            except Exception:
+                self.last_meta["focusRestored"] = False
 
 
 def forward_to_linkhub(message):
@@ -1006,16 +1270,19 @@ def forward_to_linkhub(message):
     try:
         with urlopen(req, timeout=8) as resp:
             raw = resp.read().decode("utf-8", "replace")
-            dup = False
             try:
-                dup = bool(json.loads(raw).get("duplicate"))
-            except Exception:
-                dup = False
-            return True, raw[:200], dup
+                ack = json.loads(raw)
+            except ValueError:
+                ack = None
+            if not isinstance(ack, dict) or ack.get("ok") is not True:
+                return False, "LinkHub 未确认入库，请检查后端服务后重试。", False
+            return True, raw[:200], ack.get("duplicate") is True
     except HTTPError as e:
         return False, f"HTTP {e.code}: {e.read().decode('utf-8', 'replace')[:200]}", False
     except URLError as e:
         return False, f"后端不可达: {e.reason}", False
+    except (TimeoutError, OSError):
+        return False, "LinkHub 后端连接超时或中断，请检查本机服务。", False
 
 
 def build_inbound(sender, text, conversation=None, conv_type="p2p", msg_type="text", attachments=None):
@@ -1100,6 +1367,17 @@ class WechatUiaReader:
         self.max_mtime = 2 * 3600     # 只认 2 小时内落盘的文件，避免抓到同名旧文件
 
     # --- 控件定位 ---
+    def _main_window_any(self):
+        """按窗口句柄取控件根节点，不看版本：能不能读，交给 _lists() 实际去找列表。"""
+        st = detect_client()
+        hwnd = st.get("hwnd")
+        if not hwnd:
+            return None
+        try:
+            return self.auto.ControlFromHandle(hwnd)
+        except Exception:
+            return None
+
     def _main_window(self):
         """
         只认 3.x 的原生主窗口。
@@ -1107,9 +1385,11 @@ class WechatUiaReader:
         4.x 那个 Qt 窗口即使拿得到句柄，GetChildren() 也是空的（实测 childCount=0），
         拿它去遍历只会白跑一趟，还会把「版本不兼容」误报成「没登录」。
         """
+        # 先按老办法找原生主窗口；找不到时不按版本号直接放弃，
+        # 而是拿当前微信窗口的句柄，实际去找会话/消息列表，找得到就能读。
         st = detect_client()
         if st.get("kind") != "wechat3":
-            return None
+            return self._main_window_any()
         for kwargs in (
             {"ClassName": "WeChatMainWndForPC"},
             {"ClassName": "WeChatMainWndForPC", "searchDepth": 1},
@@ -1306,7 +1586,7 @@ class WechatUiaReader:
                     out.append(msg)
         return out, None
 
-    def _current_conversation(self, sessions):
+    def _current_conversation(self, sessions, allow_first=True):
         """--no-switch：取会话列表里"已选中"或在最顶上的那一个（顶部通常是当前会话）。"""
         items = self._items(sessions)
         for item in items:
@@ -1315,7 +1595,7 @@ class WechatUiaReader:
                     return item
             except Exception:
                 continue
-        return items[0] if items else None
+        return items[0] if allow_first and items else None
 
     def _build_message(self, conversation, text, index=None):
         """把一条气泡文案翻译成统一入站事件（含类型/发送方/附件 token）。"""
@@ -1366,6 +1646,255 @@ class WechatUiaReader:
         return msg
 
 
+
+# ---------------------------------------------------------------------------
+# 自适应收取（不看版本号）
+#
+# 思路：先看窗口「能不能读控件」，而不是看它是 3.9 还是 4.x。
+#   - 能读到会话列表/消息列表控件 → 走原来的控件读取（可自动切换有未读的会话）。
+#   - 读不到控件 → 看画面：截取微信窗口消息区，画面没变就什么都不做；
+#     画面变了（来了新消息、切换了聊天、滚动）才复制当前聊天的可见消息。
+# 复制只在「微信窗口已经在前台」时进行：用户正在微信里看消息时顺手读一次，
+# 不把微信抢到前台，也不从托盘拉出来，避免打断用户正在做的事。
+# 聊天名：读不到控件时从窗口顶部标题区识别文字；识别不出就记为「微信当前会话」。
+# ---------------------------------------------------------------------------
+# 4.x 只在用户明确点击「导入」后操作。禁止默认监听前台聊天或剪贴板。
+AUTO_VISUAL = os.environ.get("WECHAT_AUTO_VISUAL", "0").strip() == "1"
+VISUAL_COPY_COOLDOWN = 4.0     # 两次自动复制之间至少间隔（秒）
+
+_OCR_PS = r"""param($Path)
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Storage.StorageFile, Windows.Foundation, ContentType = WindowsRuntime]
+$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+function Await($op, $t) { $task = $asTask.MakeGenericMethod($t).Invoke($null, @($op)); $task.Wait(-1) | Out-Null; $task.Result }
+$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+if (-not $engine) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new('zh-Hans-CN')) }
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($Path)) ([Windows.Storage.StorageFile])
+$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bmp = Await ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$res = Await ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
+$out = @(foreach ($line in $res.Lines) { $line.Text })
+ConvertTo-Json -InputObject $out -Compress
+"""
+
+
+def _powershell_exe():
+    root = os.environ.get("SystemRoot", r"C:\Windows")
+    return os.path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+
+
+def ocr_image(img):
+    """用 Windows 自带的文字识别读一张 PIL 图片，返回按行的文字列表。失败返回 []。
+
+    只用于「认聊天标题」这类辅助判断；消息正文一律走复制，拿原文，不靠识别结果。
+    """
+    import subprocess
+    import tempfile
+    tmpdir = tempfile.mkdtemp(prefix="linkhub-ocr-")
+    try:
+        png = os.path.join(tmpdir, "img.png")
+        ps1 = os.path.join(tmpdir, "ocr.ps1")
+        img.save(png)
+        with open(ps1, "w", encoding="utf-8-sig") as f:
+            f.write(_OCR_PS)
+        proc = subprocess.run(
+            [_powershell_exe(), "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-File", ps1, png],
+            capture_output=True, timeout=25, creationflags=getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0),
+        )
+        raw = proc.stdout.decode("utf-8", "replace").strip()
+        if not raw:
+            return []
+        data = json.loads(raw)
+        if isinstance(data, str):
+            return [data]
+        lines = []
+        for row in data if isinstance(data, list) else [data]:
+            if isinstance(row, list) and row:
+                lines.append(str(row[0]))
+            elif isinstance(row, str):
+                lines.append(row)
+        return lines
+    except Exception as e:
+        log(f"文字识别不可用：{e}")
+        return []
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def normalize_ocr_text(text):
+    """Windows 识别中文时字与字之间会带空格，去掉这些空格。"""
+    t = (text or "").strip()
+    t = re.sub(r"(?<=[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef])\s+(?=[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef])", "", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    # 群聊标题后面常带人数，如「项目群 (12)」「项目群(12)」
+    t = re.sub(r"\s*[（(]\d{1,5}[)）]\s*$", "", t).strip()
+    return t
+
+
+class AdaptiveWatcher:
+    """按「窗口能不能读控件」自动选择收取方式，不按版本号写死。"""
+
+    def __init__(self):
+        self.mode = None            # controls | visual
+        self.last_sig = None
+        self.last_copy_at = 0.0
+        self.controls_fail = 0
+        self.title_cache = {}       # 标题区画面指纹 -> 聊天名
+        self.last_conv = None
+
+    # --- 画面 ---
+    @staticmethod
+    def _grab(hwnd):
+        import win32gui
+        from PIL import ImageGrab
+        l, t, r, b = win32gui.GetWindowRect(hwnd)
+        if r - l < 300 or b - t < 240:
+            return None, None
+        img = ImageGrab.grab(bbox=(l, t, r, b), all_screens=True).convert("RGB")
+        return img, (r - l, b - t)
+
+    @staticmethod
+    def _crop_ratio(img, left, right, top, bottom):
+        w, h = img.size
+        return img.crop((int(w * left), int(h * top), int(w * right), int(h * bottom)))
+
+    @staticmethod
+    def _signature(img):
+        small = img.convert("L").resize((96, 96))
+        return hashlib.sha1(small.tobytes()).digest()
+
+    @staticmethod
+    def _diff(a, b):
+        if a is None or b is None:
+            return 1.0
+        return sum(1 for x, y in zip(a, b) if abs(x - y) > 12) / max(1, len(a))
+
+    def _message_sig(self, img):
+        area = self._crop_ratio(img, WechatVisualReader.LEFT_RATIO, WechatVisualReader.RIGHT_RATIO,
+                                WechatVisualReader.TOP_RATIO, WechatVisualReader.BOTTOM_RATIO)
+        small = area.convert("L").resize((120, 120))
+        return list(small.tobytes())
+
+    # --- 控件能力探测：不看版本 ---
+    def controls_readable(self):
+        global _reader
+        try:
+            if _reader is None:
+                _reader = WechatUiaReader()
+            window = _reader._main_window_any()
+            if window is None:
+                return False
+            sessions, messages = _reader._lists(window)
+            return bool(sessions and messages)
+        except Exception:
+            return False
+
+    def conversation_title(self, img):
+        """从窗口顶部标题区识别当前聊天名。"""
+        w, h = img.size
+        band = self._crop_ratio(img, WechatVisualReader.LEFT_RATIO - 0.02, 0.80, 0.0, 0.11)
+        key = hashlib.sha1(band.convert("L").resize((160, 24)).tobytes()).hexdigest()
+        if key in self.title_cache:
+            return self.title_cache[key]
+        big = band.resize((band.size[0] * 3, band.size[1] * 3))
+        lines = [normalize_ocr_text(x) for x in ocr_image(big)]
+        lines = [x for x in lines if x and x not in ("微信", "Weixin", "WeChat")]
+        title = lines[0] if lines else ""
+        if len(title) > 60 or "\n" in title:
+            title = ""
+        title = title or "微信当前会话"
+        if len(self.title_cache) > 200:
+            self.title_cache.clear()
+        self.title_cache[key] = title
+        return title
+
+    def poll(self):
+        """返回 (messages, error_reason, mode)。"""
+        import win32gui
+        st = detect_client(force=True)
+        hwnd = st.get("hwnd")
+        if not hwnd:
+            return [], st.get("reason") or "没找到微信窗口", self.mode
+
+        if st.get("kind") == "weixin4" and not AUTO_VISUAL:
+            # 必须在控件探测和截图前返回，避免新版微信暴露控件后意外自动读取。
+            return [], "微信 4.x 仅按需导入，请在收件箱点「导入微信聊天」。", "manual"
+        if self.controls_readable():
+            self.controls_fail = 0
+            self.mode = "controls"
+            msgs, err = _reader.poll()
+            return msgs, err, "controls"
+
+        if not AUTO_VISUAL:
+            return [], "这个微信窗口读不到控件，自动收取已关闭（WECHAT_AUTO_VISUAL=0）；可在收件箱点「导入微信聊天」", "visual"
+
+        self.mode = "visual"
+        if not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd):
+            return [], None, "visual-hidden"
+        if win32gui.GetForegroundWindow() != hwnd:
+            return [], None, "visual-wait-foreground"
+        try:
+            img, _ = self._grab(hwnd)
+        except Exception as e:
+            return [], f"截取微信窗口失败：{e}", "visual"
+        if img is None:
+            return [], None, "visual"
+        sig = self._message_sig(img)
+        if self.last_sig is not None and self._diff(sig, self.last_sig) < 0.004:
+            return [], None, "visual"
+        # 只在用户已经把微信放在前台时读取，不抢前台
+        if win32gui.GetForegroundWindow() != hwnd:
+            return [], None, "visual-wait-foreground"
+        if time.time() - self.last_copy_at < VISUAL_COPY_COOLDOWN:
+            return [], None, "visual"
+        # 调用方 watch_loop 已经拿着 _desktop_lock，这里不再重复加锁
+        try:
+            self.last_copy_at = time.time()
+            reader = WechatVisualReader(background_only=True)
+            raw, err = reader.pull_text()
+            if err == "background-skip":
+                return [], None, "visual-wait-foreground"
+            if err:
+                return [], err, "visual"
+            # 聊天名：画面识别文字会漏字、认错（实测「设备保障群」被认成「设备保群」、
+            # 「张三」认不出），名字错了消息会挂到别的会话，所以自动收取统一记为「微信当前会话」。
+            conv = "微信当前会话"
+            items, _stats = parse_clipboard(raw, conv, _SELF_NAME or None)
+            if not items:
+                reader2 = WechatVisualReader(background_only=True)
+                raw2, err2 = reader2.pull_text(start_offset=1)
+                if not err2:
+                    items, _stats = parse_clipboard(raw2, conv, _SELF_NAME or None)
+            # 复制完成后重新截一次，作为新的基准画面（复制会短暂高亮选中）
+            try:
+                img2, _ = self._grab(hwnd)
+                self.last_sig = self._message_sig(img2) if img2 is not None else sig
+            except Exception:
+                self.last_sig = sig
+            out = []
+            for item in items:
+                payload = build_pulled_inbound(item, conv, "p2p")
+                key = payload["externalId"]
+                with _lock:
+                    if key in _pulled_seen:
+                        continue
+                    _pulled_seen.add(key)
+                out.append(payload)
+            self.last_conv = conv
+            return out, None, "visual"
+        finally:
+            pass
+
+
+_watcher = AdaptiveWatcher()
+
+
 def read_new_messages(desktop):
     """
     收消息钩子：返回 (messages, error_reason)。
@@ -1396,23 +1925,42 @@ def watch_loop(desktop):
             log("  → 发送不受影响；/health 的 receive.supported 会保持 false，后端不会报「已就绪」。")
     except Exception as e:
         RECEIVE["supported"] = False
-        RECEIVE["reason"] = f"UI Automation 不可用：{e}"
-        log("收消息未启动：" + str(RECEIVE["reason"]))
-        log("  → 发送功能不受影响；需要接收请 pip install uiautomation 后以 --mode rpa 重启。")
-        return
+        _reader = None
+        RECEIVE["supported"] = False
+        RECEIVE["reason"] = f"控件读取组件不可用：{e}；改为看画面变化收取"
+        log("控件读取组件不可用，改为看画面变化 + 复制当前聊天收取：" + str(e))
 
     while not _stop.is_set():
+        if not _desktop_lock.acquire(blocking=False):
+            _stop.wait(POLL_INTERVAL)
+            continue
         RECEIVE["lastPollAt"] = now_iso()
         try:
-            msgs, err = read_new_messages(desktop)
+            try:
+                msgs, err, how = _watcher.poll()
+                RECEIVE["method"] = how
+            finally:
+                _desktop_lock.release()
             if err:
-                # 读不到窗口/控件就如实降级：后端会把"接收"标成未就绪，而不是继续报 ready
+                # 读不到窗口就如实降级：后端会把"接收"标成未就绪，而不是继续报 ready
                 RECEIVE["supported"] = False
                 RECEIVE["reason"] = err
                 RECEIVE["lastError"] = err
+            elif how == "controls":
+                RECEIVE["supported"] = True
+                RECEIVE["reason"] = "自动收取中：能读到微信窗口控件，新消息会自动进入收件箱"
+                RECEIVE["lastError"] = None
+            elif how == "visual-hidden":
+                RECEIVE["supported"] = True
+                RECEIVE["reason"] = "自动收取已开启：微信窗口在托盘里，打开微信窗口并点进聊天后会自动读取"
+                RECEIVE["lastError"] = None
+            elif how == "visual-wait-foreground":
+                RECEIVE["supported"] = True
+                RECEIVE["reason"] = "自动收取已开启：微信画面有变化，等你点开微信窗口时自动读取（不会抢走你正在用的窗口）"
+                RECEIVE["lastError"] = None
             else:
                 RECEIVE["supported"] = True
-                RECEIVE["reason"] = "轮询正常：可读取微信窗口消息"
+                RECEIVE["reason"] = "自动收取中：这个微信窗口读不到控件，改为看画面变化，在你打开微信时复制当前聊天的可见消息"
                 RECEIVE["lastError"] = None
             for m in msgs:
                 key = m.get("externalId") or make_external_id(
@@ -1452,6 +2000,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path == "/health":
+            client = dict(detect_client() if MODE == "rpa" else CLIENT)
             self._json(200, {
                 "ok": True,
                 "mode": MODE,
@@ -1462,16 +2011,20 @@ class Handler(BaseHTTPRequestHandler):
                 "sendReal": MODE == "rpa",
                 # 后端凭这一段判断"能不能真收"，不再靠猜
                 "receive": dict(RECEIVE),
+                "autoReceive": {"adaptive": True, "visualEnabled": AUTO_VISUAL, "method": RECEIVE.get("method")},
                 # 本机微信是什么版本、为什么能/不能读，一眼可见
-                "client": dict(CLIENT),
+                "client": client,
                 # 按需拉取（4.x 的可用接收方式）：拖选复制，拿原文零误差
                 "pull": {
                     "implemented": True,
-                    "available": MODE == "rpa" and bool(CLIENT.get("hwnd")),
+                    "available": MODE == "rpa" and bool(client.get("hwnd")),
                     "mode": "clipboard-drag",
+                    "clipboardText": True,
+                    "importedHistory": True,
+                    "importedExcerpt": True,
                     "selfName": _SELF_NAME or None,
                     "pulled": len(_pulled_seen),
-                    "scope": "只覆盖当前打开的会话与可视区；会抢前台并短暂选中文本",
+                    "scope": "窗口导入只覆盖当前可见聊天，短暂切到微信；手动粘贴不操作窗口。",
                     **({} if _SELF_NAME else {
                         "warning": "未配置 --self-name：自己发的消息可能被当成入站",
                     }),
@@ -1529,9 +2082,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"ok": False, "error": f"bad json: {e}"})
             return
 
-        if path == "/send":
+        if path in ("/send", "/send/confirmed", "/send/confirm-recipient"):
             self._handle_send(data)
-        elif path == "/pull":
+        elif path in ("/pull", "/pull/clipboard"):
+            if not isinstance(data, dict) or path == "/pull/clipboard" and "clipboardText" not in data:
+                self._json(422, {"ok": False, "error": "缺少要导入的微信消息记录。"})
+                return
             self._handle_pull(data)
         elif path == "/ingest":
             self._handle_ingest(data)
@@ -1542,23 +2098,23 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_pull(self, data):
         """串行化拉取：两次拖选并发会互相抢焦点/剪贴板，第二次必失败。"""
-        if not _pull_lock.acquire(blocking=False):
+        if not _desktop_lock.acquire(blocking=False):
             self._json(409, {
                 "ok": False,
-                "error": "上一次拉取还在执行，请等它完成后再试（不要连点）",
+                "error": "微信正在发送或收取消息，请等它完成后再导入。",
                 "busy": True,
             })
             return
         try:
             self._handle_pull_unlocked(data)
         finally:
-            _pull_lock.release()
+            _desktop_lock.release()
 
     def _handle_pull_unlocked(self, data):
         """
         按需拉取当前会话的可视消息。
 
-        这是 4.x 上唯一"不读内存、不装旧版"的接收方式：走剪贴板复制拿原文。
+        4.x 使用可见消息拖选复制，或解析用户手动粘贴的带昵称与时间的记录。
         返回里如实带上能力边界，界面可以直接照抄给用户看。
         """
         if MODE != "rpa":
@@ -1569,41 +2125,59 @@ class Handler(BaseHTTPRequestHandler):
             })
             return
 
-        conversation = str(data.get("conversation", "") or "").strip() or "微信当前会话"
+        conversation = str(data.get("conversation", "") or "").strip()
+        if not conversation:
+            self._json(422, {"ok": False, "error": "请先填写聊天名称。"})
+            return
         conv_type = "group" if str(data.get("conversationType", "") or "").strip() == "group" else "p2p"
         self_name = str(data.get("selfName", "") or "").strip() or _SELF_NAME
 
-        reader = WechatVisualReader()
-        raw, err = reader.pull_text()
-        meta = dict(reader.last_meta or {})
-        if err:
-            with _lock:
-                RECEIVE["lastError"] = err
-            log(f"[PULL] 失败：{err}")
-            self._json(502, {"ok": False, "error": err, "conversation": conversation, "meta": meta})
-            return
+        pasted = "clipboardText" in data
+        if pasted:
+            # 只解析用户明确粘贴的文字；即使格式错误也绝不回退为自动拖选。
+            raw = data["clipboardText"]
+            if (not isinstance(raw, str) or not raw.strip() or len(raw) > MAX_CLIPBOARD_CODEPOINTS
+                    or re.search(r"[\x00\ud800-\udfff]", raw)):
+                self._json(422, {
+                    "ok": False, "error": "请粘贴带昵称、时间和正文的微信消息记录，最多 32,000 个字符。",
+                    "parsed": 0, "forwarded": 0, "duplicates": 0, "failed": [],
+                })
+                return
+            meta = {"source": "paste", "attempts": 0}
+        else:
+            reader = WechatVisualReader()
+            raw, err = reader.pull_text()
+            meta = dict(reader.last_meta or {})
+            if err:
+                with _lock:
+                    RECEIVE["lastError"] = err
+                log(f"[PULL] 失败：{err}")
+                self._json(502, {"ok": False, "error": err, "conversation": conversation, "meta": meta})
+                return
 
         items, stats = parse_clipboard(raw, conversation, self_name or None)
-        if not items:
-            # 第一次可能选中了系统提示/空白/非消息文本；换一个拖选起点再试一次。
-            # 4.x 的布局不能靠控件树校验，只能靠“解析结果”判断，重试比直接失败更稳。
-            retry = WechatVisualReader()
-            raw2, err2 = retry.pull_text(start_offset=1)
-            if not err2:
-                items2, stats2 = parse_clipboard(raw2, conversation, self_name or None)
-                if items2:
-                    raw, items, stats = raw2, items2, stats2
-                    meta = dict(retry.last_meta or {})
-                    meta["retried"] = True
-
+        excerpt = False
+        if (not items and not pasted and meta.get("source") == "window" and meta.get("sourceVerified") is True
+                and data.get("allowImportedExcerpt") is True and isinstance(raw, str) and raw.strip()):
+            if len(raw) > MAX_CLIPBOARD_CODEPOINTS or re.search(r"[\x00\ud800-\udfff]", raw):
+                self._json(422, {"ok": False, "error": "选区过长或包含不支持的字符，请缩小选择范围。",
+                                 "parsed": 0, "forwarded": 0, "duplicates": 0, "failed": []})
+                return
+            # 新版微信可能只给出若干段正文。保留成一个只读摘录，禁止猜测发言方或原时间。
+            # 仅允许明确支持摘录的本机后端启用，旧后端和手工粘贴仍严格校验格式。
+            excerpt = True
+            meta["unstructured"] = True
+            items = [{"sender": "微信原文摘录", "type": "text", "text": raw, "at": None}]
         if not items:
             # 「拖选成功但一条也没解析出来」不是成功：可能是拖选区不对、
             # 当前会话为空，或 4.x 布局变了。返回 422 让界面明确失败，不能 toast 成功。
+            capture_error = ("没有识别出完整的微信聊天记录。请在微信中跨多个气泡复制，确保粘贴内容包含昵称、时间和正文。"
+                             if pasted else "没有从当前选区解析出消息。请跨多个气泡复制带昵称和时间的记录，然后在 LinkHub 中粘贴。")
             with _lock:
-                RECEIVE["lastError"] = "没有从当前选中内容解析出任何消息"
+                RECEIVE["lastError"] = capture_error
             self._json(422, {
                 "ok": False,
-                "error": "没有从当前选中内容解析出任何消息：请确认微信里打开的是目标会话、窗口已放大，且选区覆盖到消息气泡",
+                "error": capture_error,
                 "conversation": conversation,
                 "conversationVerified": False,
                 "parsed": 0,
@@ -1616,9 +2190,23 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         forwarded, duplicates, failed = 0, 0, []
+        occurrences = {}
         for item in items:
-            payload = build_pulled_inbound(item, conversation, conv_type)
+            payload = build_pulled_inbound(item, conversation, conv_type, allow_local_files=not pasted)
+            # 这是历史导入，不是新收到的实时信息。服务端据此禁止自动回复、云端处理。
+            payload["importedHistory"] = True
+            if excerpt:
+                payload["importedExcerpt"] = True
+                payload["senderId"] = "wechat-imported-excerpt"
+                # 只有导入时间，没有原时间；不能用当前时间作为摘录的去重键。
+                payload["externalId"] = make_stable_id(conversation, payload["senderId"], item["text"])
             key = payload["externalId"]
+            # 微信时间常只有分钟精度。同一批中相同的人连续发两次「好的」是两条消息。
+            # 首条沿用旧 ID；相同批次重试的后续条目也始终得到同一个序号。
+            seen_count = occurrences.get(key, 0)
+            occurrences[key] = seen_count + 1
+            if seen_count:
+                key = payload["externalId"] = f"{key}-{seen_count + 1}"
             with _lock:
                 if key in _pulled_seen:
                     duplicates += 1
@@ -1645,16 +2233,15 @@ class Handler(BaseHTTPRequestHandler):
         with _lock:
             RECEIVE["lastPollAt"] = now_iso()
             RECEIVE["forwarded"] += forwarded
-            if not failed:
-                RECEIVE["lastError"] = None
+            RECEIVE["lastError"] = f"有 {len(failed)} 条消息未能入库，请重试。" if failed else None
         log(
-            f"[PULL] 会话「{conversation}」：解析 {len(items)} 条，转发 {forwarded}，"
+            f"[PULL] 解析 {len(items)} 条，转发 {forwarded}，"
             f"去重 {duplicates}，失败 {len(failed)}"
         )
         self._json(200 if not failed else 207, {
             "ok": not failed,
             "conversation": conversation,
-            # 4.x 从外部读不到当前会话标题，conversation 是用户手填的，无法自动核对。
+            # 会话名称由用户手填，无法自动核对。
             "conversationVerified": False,
             "parsed": len(items),
             "forwarded": forwarded,
@@ -1662,20 +2249,24 @@ class Handler(BaseHTTPRequestHandler):
             "failed": failed,
             "stats": stats,
             "selfName": self_name or None,
+            "importedExcerpt": excerpt,
+            **({"excerptExternalId": key} if excerpt else {}),
             # 能力边界：不夸大，界面照抄即可
-            "scope": [
+            "scope": ["只导入你粘贴的记录，不打开微信窗口、不读取系统剪贴板，不包含附件原件。"] if pasted else [
                 "只覆盖当前打开的这个会话（4.x 无控件树，无法从外部切换会话）",
                 "只覆盖可视区（滚出屏幕的历史拉不到）",
-                "执行期间会抢前台并短暂选中文本，结束后已还原剪贴板与前台窗口",
+                "导入时会短暂切换前台并选中文本。",
             ],
             "meta": meta,
+            **({"clipboardWarning": "剪贴板已变化或被占用，没有覆盖新的内容。"} if meta.get("clipboardRestored") is False else {}),
             **({"focusWarning": "未能把焦点切回原来的窗口，请手动点一下你正在用的窗口"} if not meta.get("focusRestored", True) else {}),
-            **({"warning": "未配置本人昵称（--self-name / WECHAT_SELF_NAME），自己发的消息可能被当成入站"} if not self_name else {}),
+            **({"warning": "微信只提供了正文，已按一条只读原文摘录处理。发送人未知，时间为导入时间。"} if excerpt else
+               ({"warning": "未配置本人昵称（--self-name / WECHAT_SELF_NAME），自己发的消息可能被当成入站"} if not self_name else {})),
         })
 
     def _handle_send(self, data):
         text = str(data.get("text", "") or "")
-        contact = str(data.get("conversation", "") or "")
+        contact = str(data.get("conversation", "") or "").strip()
         trace = str(data.get("traceId", "") or "")
         atts = data.get("attachments") or []
         message_id = "rpa-" + uuid.uuid4().hex[:16]
@@ -1689,24 +2280,24 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "messageId": message_id, "mode": "mock"})
             return
 
-        # RPA 态：真实操作微信桌面端；失败抛错由后端写入 failed，绝不假装成功
+        if not contact or not (text.strip() or atts):
+            self._json(400, {"ok": False, "error": "请填写微信好友备注名或群名，并输入正文或添加附件。"})
+            return
+        if not _desktop_lock.acquire(blocking=False):
+            self._json(409, {"ok": False, "error": "微信正在发送或收取消息，请等它完成后再发送。"})
+            return
+
         paths = []
         try:
-            desktop = _get_desktop()
-            # 先聚焦，再落盘/按键；聚焦失败必须中止，不能把 Ctrl+F/粘贴打到别的窗口。
-            if not desktop.focus_wechat():
-                raise RuntimeError("无法聚焦微信窗口，已中止发送（没有把按键打到别的窗口）")
-
-            verified = True
-            if contact:
-                # 3.x 能校验当前会话；4.x 返回 False 表示只能提交、无法核对。
-                verified = desktop.open_chat(contact)
-
             paths = save_attachments(atts)
+            if not (text.strip() or paths):
+                raise RuntimeError("没有可发送的正文或附件。")
+            desktop = _get_desktop()
+            target = desktop.open_chat(contact)
             if text:
-                desktop.send_text("", text)
+                desktop.send_text(target, contact, text)
             if paths:
-                desktop.send_files(paths)
+                desktop.send_files(target, contact, paths)
             with _lock:
                 _sent_log.append({"at": now_iso(), "to": contact, "chars": len(text), "files": len(paths), "traceId": trace})
             self._json(200, {
@@ -1714,13 +2305,14 @@ class Handler(BaseHTTPRequestHandler):
                 "messageId": message_id,
                 "mode": "rpa",
                 "files": len(paths),
-                "verified": bool(verified),
+                "verified": True,
             })
         except Exception as e:
             log(f"[RPA] 发送失败: {e}")
             self._json(500, {"ok": False, "error": str(e)})
         finally:
             # 附件只是发送中转，不留在 outbox 里堆积（也不泄露用户文件）。
+            _desktop_lock.release()
             # 延迟清理：微信粘贴文件后可能异步读取，立刻删会偶发「文件不存在」。
             for p in paths:
                 parent = os.path.dirname(p)
@@ -1811,15 +2403,13 @@ def main():
             _get_desktop()
             st = detect_client(force=True)
             log("RPA 依赖就绪。微信客户端：" + st["reason"])
-            if st.get("kind") == "weixin4":
-                # 4.x 没有控件树：自动轮询注定读到 0 条，与其空转并反复报错，
-                # 不如关掉轮询，明确告诉用户"接收请用按需拉取"。
-                RECEIVE["supported"] = False
-                RECEIVE["reason"] = "微信 4.x 不暴露控件树，自动轮询不可用；接收请用 POST /pull 按需拉取当前会话"
-                log("该版本不暴露控件树：已关闭自动轮询，发送可用；接收请用「按需拉取」（POST /pull）")
-                if not _SELF_NAME:
-                    log("提示：加 --self-name 你的微信昵称，可过滤掉自己发的消息。")
+            RECEIVE["supported"] = False
+            if st.get("kind") != "wechat3" and not AUTO_VISUAL:
+                RECEIVE["method"] = "manual"
+                RECEIVE["reason"] = "仅按需导入：在收件箱点「导入微信聊天」，不会自动读取其他会话。"
+                log(RECEIVE["reason"])
             else:
+                RECEIVE["reason"] = "自动收取正在启动"
                 _watch_thread = threading.Thread(target=watch_loop, args=(_get_desktop(),), daemon=True)
                 _watch_thread.start()
         except Exception as e:

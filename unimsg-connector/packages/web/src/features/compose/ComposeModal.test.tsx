@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App as AntApp } from 'antd';
 import dayjs from 'dayjs';
 import type { PlatformIdentityView, UserIdentityStatus } from '@unimsg/shared';
+import type { ContactDirectory } from '../../services/api';
 import { Platform } from '../../types';
 
 /**
@@ -139,9 +140,38 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('ComposeModal（统一入口主动发送）', () => {
+  it('钉钉只登录本人时，机器人没有凭据也能搜索通讯录并选个人发送', async () => {
+    const platform=Platform.DINGTALK;
+    vi.spyOn(services.api,'accounts').mockResolvedValue([{platform,label:'钉钉',mode:'mock',
+      configured:false,policy:'auto',canSend:false,canReceive:false,
+      identity:feishuIdentity({policy:'user',botAvailable:false})}]);
+    vi.spyOn(services.api,'capabilities').mockResolvedValue([{platform,mode:'mock',text:true,
+      file:true,maxFiles:5,maxFileBytes:1024}]);
+    vi.spyOn(services.api,'contacts').mockImplementation(async (p,q)=>({platform:p,available:true,
+      items:q==='周宁'?[{id:'fake-open-zhou',name:'周宁（演练）',type:'p2p',
+        dingtalkRecipient:{type:'openDingTalkId',id:'fake-open-zhou'}}]:[]}));
+    const {compose}=setup();
+    fireEvent.mouseDown(screen.getByRole('combobox',{name:'目标平台'}));
+    const opt=await waitFor(()=>{
+      const el=document.querySelector<HTMLElement>('.ant-select-item-option[title="钉钉"]');
+      if (!el) throw new Error('缺少钉钉选项');
+      return el;
+    });
+    fireEvent.click(opt);
+    fireEvent.change(await screen.findByLabelText('通讯录关键词'),{target:{value:'周宁'}});
+    fireEvent.click(screen.getByRole('button',{name:'查通讯录'}));
+    fireEvent.click(await screen.findByRole('button',{name:/周宁（演练）/}));
+    fireEvent.change(screen.getByLabelText('发送文本'),{target:{value:'请核实场地'}});
+    expect(screen.queryByText(/演示模式（模拟发送/)).toBeNull();
+    fireEvent.click(screen.getByTestId('compose-send'));
+    await waitFor(()=>expect(compose).toHaveBeenCalledTimes(1));
+    expect(compose.mock.calls[0][0]).toMatchObject({platform,identity:'user',conversationId:'fake-open-zhou',
+      dingtalkRecipient:{type:'openDingTalkId',id:'fake-open-zhou'}});
+  });
   it('可选平台/会话，提交文本并走 store.compose', async () => {
     const { compose } = setup();
     expect(screen.getByText('新建发送 · 向指定平台发送消息或文件')).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: '个人' })).toBeChecked();
 
     await pickTarget('张三');
     fireEvent.change(screen.getByLabelText('发送文本'), { target: { value: '请查收周报' } });
@@ -158,9 +188,22 @@ describe('ComposeModal（统一入口主动发送）', () => {
     });
   });
 
-  it('群会话：提交时带上 conversationType=group（以前不传会被后端当单聊）', async () => {
+  it('切换到群聊会清空个人收件人，只能选择群聊并按群聊发送', async () => {
     const { compose } = setup();
-    await fillAndSend('项目群');
+    await pickTarget('张三');
+    fireEvent.change(screen.getByLabelText('发送文本'), { target: { value: '请查收周报' } });
+    expect(screen.getByTestId('compose-send')).toBeEnabled();
+
+    fireEvent.click(screen.getByRole('radio', { name: '群聊' }));
+    expect(screen.getByText('请选择收件人')).toBeInTheDocument();
+    expect(screen.getByText('选择群聊')).toBeInTheDocument();
+    expect(screen.getByLabelText('发送文本')).toHaveValue('请查收周报');
+    expect(screen.getByTestId('compose-send')).toBeDisabled();
+    expect(screen.queryByLabelText('通讯录关键词')).toBeNull();
+
+    await pickTarget('项目群');
+    expect(document.querySelector('.ant-select-item-option[title="张三"]')).toBeNull();
+    fireEvent.click(screen.getByTestId('compose-send'));
 
     await waitFor(() => expect(compose).toHaveBeenCalledTimes(1));
     expect(compose.mock.calls[0][0]).toMatchObject({
@@ -169,21 +212,143 @@ describe('ComposeModal（统一入口主动发送）', () => {
     });
   });
 
+  it('群聊下拉可选择平台名录中的群，个人下拉不显示这些群', async () => {
+    vi.spyOn(services.api, 'contacts').mockResolvedValue({
+      platform: Platform.FEISHU,
+      available: true,
+      items: [{ id: 'oc_directory_group', name: '平台群', type: 'group' }],
+    });
+    const { compose } = setup();
+    await pickTarget('张三');
+    expect(document.querySelector('.ant-select-item-option[title="项目群"]')).toBeNull();
+    expect(document.querySelector('.ant-select-item-option[title="平台群"]')).toBeNull();
+
+    fireEvent.click(screen.getByRole('radio', { name: '群聊' }));
+    await fillAndSend('平台群');
+    await waitFor(() => expect(compose).toHaveBeenCalledWith(expect.objectContaining({
+      conversationId: 'oc_directory_group',
+      conversationTitle: '平台群',
+      conversationType: 'group',
+    })));
+  });
+
+  it('输入姓名后直接显示联系人，选中才启用发送并提交对应 ID', async () => {
+    mockFeishuIdentity(feishuIdentity());
+    vi.spyOn(services.api, 'capabilities').mockResolvedValue([]);
+    const contacts = vi.spyOn(services.api, 'contacts').mockImplementation(async (platform, query) => ({
+      platform,
+      available: true,
+      source: '飞书通讯录',
+      items: query ? [{ id: 'ou_new_colleague', name: '新同事', type: 'p2p' }] : [],
+    }));
+    const { compose } = setup();
+    fireEvent.change(screen.getByLabelText('发送文本'), { target: { value: '你好' } });
+    fireEvent.change(screen.getByLabelText('通讯录关键词'), { target: { value: '新同事' } });
+    expect(screen.getByText('正在查询通讯录…')).toBeInTheDocument();
+    expect(screen.getByTestId('compose-send')).toBeDisabled();
+
+    const result = await screen.findByRole('button', { name: /新同事/ });
+    await waitFor(() => expect(result).toBeVisible());
+    expect(result).toHaveAttribute('aria-pressed', 'false');
+    expect(contacts).toHaveBeenCalledWith(Platform.FEISHU, '新同事');
+    expect(screen.getByTestId('compose-send')).toBeDisabled();
+    fireEvent.click(result);
+    expect(result).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('收件人', { exact: true })).toHaveTextContent('收件人 新同事');
+    expect(screen.getByTestId('compose-send')).toBeEnabled();
+
+    fireEvent.click(screen.getByTestId('compose-send'));
+    await waitFor(() => expect(compose).toHaveBeenCalledWith(expect.objectContaining({
+      conversationId: 'ou_new_colleague',
+      conversationType: 'p2p',
+      conversationTitle: '新同事',
+      text: '你好',
+    })));
+  });
+
+  it('改关键词并清空时要求重新选收件人，也忽略上一次的晚到结果', async () => {
+    mockFeishuIdentity(feishuIdentity());
+    vi.spyOn(services.api, 'capabilities').mockResolvedValue([]);
+    let resolveOldSearch!: (directory: ContactDirectory) => void;
+    const oldSearch = new Promise<ContactDirectory>((resolve) => { resolveOldSearch = resolve; });
+    const contacts = vi.spyOn(services.api, 'contacts').mockImplementation(async (platform, query) => {
+      if (query === '小陈') return oldSearch;
+      return { platform, available: true, items: [] };
+    });
+    const { compose } = setup();
+    await pickTarget('张三');
+    fireEvent.change(screen.getByLabelText('发送文本'), { target: { value: '你好' } });
+    expect(screen.getByTestId('compose-send')).toBeEnabled();
+
+    const input = screen.getByLabelText('通讯录关键词');
+    fireEvent.change(input, { target: { value: '小陈' } });
+    fireEvent.click(screen.getByRole('button', { name: '查通讯录' }));
+    await waitFor(() => expect(contacts).toHaveBeenCalledWith(Platform.FEISHU, '小陈'));
+    fireEvent.change(input, { target: { value: '没有这个人' } });
+    fireEvent.click(screen.getByRole('button', { name: '查通讯录' }));
+    expect(await screen.findByText('未找到符合条件的联系人。')).toBeVisible();
+
+    await act(async () => {
+      resolveOldSearch({
+        platform: Platform.FEISHU,
+        available: true,
+        items: [{ id: 'ou_chen', name: '小陈', type: 'p2p' }],
+      });
+    });
+    expect(screen.queryByRole('button', { name: /小陈/ })).not.toBeInTheDocument();
+    expect(screen.getByText('未找到符合条件的联系人。')).toBeInTheDocument();
+    fireEvent.change(input, { target: { value: '' } });
+    expect(screen.getByText('请选择收件人')).toBeVisible();
+    expect(screen.getByTestId('compose-send')).toBeDisabled();
+    expect(compose).not.toHaveBeenCalled();
+  });
+
+  it('通讯录查询失败时显示原因，仍可以选择同名的已有会话', async () => {
+    mockFeishuIdentity(feishuIdentity());
+    vi.spyOn(services.api, 'capabilities').mockResolvedValue([]);
+    vi.spyOn(services.api, 'contacts').mockImplementation(async (platform, query) => ({
+      platform,
+      available: !query,
+      items: [],
+      reason: query ? '请重新授权飞书通讯录。' : undefined,
+    }));
+    const { compose } = setup();
+    fireEvent.change(screen.getByLabelText('通讯录关键词'), { target: { value: '张三' } });
+    fireEvent.click(screen.getByRole('button', { name: '查通讯录' }));
+    expect(await screen.findByText('请重新授权飞书通讯录。')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /张三/ }));
+    fireEvent.change(screen.getByLabelText('发送文本'), { target: { value: '你好' } });
+    fireEvent.click(screen.getByTestId('compose-send'));
+    await waitFor(() => expect(compose).toHaveBeenCalledWith(expect.objectContaining({
+      conversationId: 'oc_demo_1',
+      conversationTitle: '张三',
+    })));
+  });
+
   it('该平台没有会话：选择器禁用并提示先收到消息，发送按钮不可用', () => {
     hoisted.messages.splice(0, hoisted.messages.length);
     setup();
 
-    expect(screen.getByText(/该平台还没有可发送的会话/)).toBeInTheDocument();
+    expect(screen.getByText(/该平台还没有可发送的个人会话/)).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: '发送给' })).toBeDisabled();
     expect(screen.getByTestId('compose-send')).toBeDisabled();
   });
 
-  it('微信没有通讯录：可直接填昵称/群名作为目标发送', async () => {
+  it.each([
+    { type: 'p2p', label: '个人', recipient: '张三', placeholder: '例如：张三' },
+    { type: 'group', label: '群聊', recipient: '项目群', placeholder: '例如：项目群' },
+  ])('微信可手动选择$label并输入目标发送', async ({ type, label, recipient, placeholder }) => {
+    // 本例验证真实桌面桥的二次确认。模拟通道不会操作微信，按钮应为「发送」。
+    vi.spyOn(services.api, 'capabilities').mockResolvedValue([]);
+    vi.spyOn(services.api, 'accounts').mockResolvedValue([]);
     const { compose } = setup();
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '目标平台' }));
     fireEvent.click(await screen.findByTitle('微信'));
 
-    fireEvent.change(await screen.findByLabelText('微信目标会话'), { target: { value: '张三' } });
+    expect(screen.queryByRole('combobox', { name: '发送给' })).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: label }));
+    expect(screen.getByRole('button', { name: '搜索收件人' })).toBeDisabled();
+    fireEvent.change(screen.getByPlaceholderText(placeholder), { target: { value: recipient } });
     fireEvent.change(screen.getByLabelText('发送文本'), { target: { value: '微信手动目标测试' } });
     expect(screen.getByTestId('compose-send')).toBeEnabled();
     fireEvent.click(screen.getByTestId('compose-send'));
@@ -191,9 +356,9 @@ describe('ComposeModal（统一入口主动发送）', () => {
     await waitFor(() => expect(compose).toHaveBeenCalledTimes(1));
     expect(compose.mock.calls[0][0]).toMatchObject({
       platform: Platform.WECHAT,
-      conversationId: '张三',
-      conversationType: 'p2p',
-      conversationTitle: '张三',
+      conversationId: recipient,
+      conversationType: type,
+      conversationTitle: recipient,
       text: '微信手动目标测试',
     });
   });
@@ -226,6 +391,7 @@ describe('ComposeModal（统一入口主动发送）', () => {
 
     fireEvent.mouseDown(screen.getByRole('combobox', { name: '目标平台' }));
     fireEvent.click(await screen.findByTitle('邮箱'));
+    expect(screen.queryByRole('radio', { name: '群聊' })).toBeNull();
 
     const mailSelect = await screen.findByRole('combobox', { name: '发件邮箱' });
     // 默认选中第一个已配置账号
@@ -288,7 +454,7 @@ describe('ComposeModal 发送身份（本人 / 机器人）', () => {
     const { compose } = setup();
 
     expect(await screen.findByText('机器人发送')).toBeInTheDocument();
-    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryByRole('radio', { name: /本人|机器人/ })).toBeNull();
     expect(screen.getByText(/当前只能以机器人身份发送/)).toBeInTheDocument();
 
     await fillAndSend();
@@ -303,7 +469,7 @@ describe('ComposeModal 发送身份（本人 / 机器人）', () => {
     const { compose } = setup();
 
     expect(await screen.findByText('本人发送')).toBeInTheDocument();
-    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryByRole('radio', { name: /本人|机器人/ })).toBeNull();
     expect(screen.getByText(/当前只能以本人身份发送/)).toBeInTheDocument();
     expect(screen.getByText(/机器人凭据缺失/)).toBeInTheDocument();
 
@@ -322,7 +488,7 @@ describe('ComposeModal 发送身份（本人 / 机器人）', () => {
     const { compose } = setup();
 
     expect(await screen.findByText('模拟发送')).toBeInTheDocument();
-    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.queryByRole('radio', { name: /本人|机器人/ })).toBeNull();
     expect(screen.getByText(/当前平台是演示模式/)).toBeInTheDocument();
 
     await fillAndSend();

@@ -8,6 +8,9 @@
  *
  * 安全：authCode 只在服务端内存/本地文件中；响应、日志、错误信息都不含授权码。
  */
+import type { AuthedRequest } from '../middlewares/auth';
+import { accountIsolationEnabled } from '../services/platformAccountIsolation';
+import { isolatedMailStore, isolatedMailInput, ISOLATED_MAIL_PROVIDERS, MAX_ISOLATED_MAIL_ACCOUNTS } from '../services/isolatedMailAccounts';
 import { basename } from 'node:path';
 import { Router, type Request, type Response } from 'express';
 import { currentMailAccounts, MailAccountsError, maskMailAddress, type MailAccountsStore } from '../services/mailAccounts';
@@ -23,11 +26,15 @@ export interface MailAccountsRouterDeps {
 
 function sendError(res: Response, e: unknown): void {
   if (e instanceof MailAccountsError) {
+    if (accountIsolationEnabled() && e.code === 'io') {
+      res.status(500).json({ ok: false, error: '邮箱账号保存暂不可用，请稍后重试' });
+      return;
+    }
     const status = e.code === 'not-found' ? 404 : 400;
     res.status(status).json({ ok: false, error: e.message });
     return;
   }
-  const message = e instanceof Error ? e.message : String(e);
+  const message = accountIsolationEnabled() ? '服务暂不可用，请稍后重试' : (e instanceof Error ? e.message : String(e));
   res.status(500).json({ ok: false, error: `邮箱账号操作失败：${message}` });
 }
 
@@ -62,13 +69,20 @@ function bodyObject(req: Request): Record<string, unknown> {
 
 export function mailAccountsRouter(deps: MailAccountsRouterDeps = {}): Router {
   const r = Router();
-  const store = (): MailAccountsStore => deps.store ?? currentMailAccounts();
+  const store = (req: Request): MailAccountsStore => {
+    if (!accountIsolationEnabled()) return deps.store ?? currentMailAccounts();
+    const owner = (req as AuthedRequest).user?.id;
+    if (!owner) throw new MailAccountsError('请先登录自己的 LinkHub 账号', 'validation');
+    return isolatedMailStore(owner);
+  };
+  const inputFor = (input: MailAccountInput): MailAccountInput =>
+    accountIsolationEnabled() ? isolatedMailInput(input) : input;
   const testAccount = deps.testAccount ?? testMailAccountInput;
 
-  r.get('/mail/accounts', (_req: Request, res: Response) => {
+  r.get('/mail/accounts', (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     try {
-      const snapshot = store().snapshot();
+      const snapshot = store(req).snapshot();
       res.json({
         ok: true,
         data: {
@@ -76,7 +90,7 @@ export function mailAccountsRouter(deps: MailAccountsRouterDeps = {}): Router {
           // P3：认证接口只给 basename，不暴露本机绝对路径
           filePath: basename(snapshot.filePath),
           issues: snapshot.issues,
-          providers: ['qq', '163', '126', 'yeah', 'gmail', 'outlook', 'icloud', 'custom'],
+          providers: accountIsolationEnabled() ? ISOLATED_MAIL_PROVIDERS : ['qq', '163', '126', 'yeah', 'gmail', 'outlook', 'icloud', 'custom'],
         },
       });
     } catch (e) {
@@ -87,7 +101,7 @@ export function mailAccountsRouter(deps: MailAccountsRouterDeps = {}): Router {
   r.post('/mail/accounts/test', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     try {
-      const input = bodyObject(req) as MailAccountInput;
+      const input = inputFor(bodyObject(req) as MailAccountInput);
       // 先做纯本地校验：字段不全直接 400，绝不为了"测试连接"去连网络/碰真实邮箱
       const built = createMailAccountFromInput(input);
       if (!built.account) {
@@ -109,15 +123,24 @@ export function mailAccountsRouter(deps: MailAccountsRouterDeps = {}): Router {
     res.setHeader('Cache-Control', 'no-store');
     try {
       const body = bodyObject(req);
+      const input = inputFor(body as MailAccountInput);
       const wantVerify = body.verify === true;
+      const selectedStore = store(req);
+      const ensureCapacity = () => {
+        if (accountIsolationEnabled() && selectedStore.snapshot().accounts.length >= MAX_ISOLATED_MAIL_ACCOUNTS
+          && !selectedStore.accountOf(input.key!)) {
+          throw new MailAccountsError('每个 LinkHub 账号最多连接 4 个邮箱，请先移除不用的邮箱', 'validation');
+        }
+      };
+      ensureCapacity();
       if (wantVerify) {
         // 先做一次真实 IMAP/SMTP 登录自检：通过才保存并直接标记已验证（「测试通过才保存」语义）
-        const built = createMailAccountFromInput(body as MailAccountInput);
+        const built = createMailAccountFromInput(input);
         if (!built.account) {
           res.status(400).json({ ok: false, error: built.errors.join('；'), errors: built.errors });
           return;
         }
-        const tested = await testAccount(body as MailAccountInput);
+        const tested = await testAccount(input);
         if (tested.errors) {
           res.status(400).json({ ok: false, error: tested.errors.join('；'), errors: tested.errors });
           return;
@@ -126,18 +149,19 @@ export function mailAccountsRouter(deps: MailAccountsRouterDeps = {}): Router {
           res.status(200).json({
             ok: false,
             saved: false,
-            error: '测试连接未通过，账号未保存。请按提示修正授权码/服务器后重试（也可取消勾选「测试通过再保存」先保存待验证）。',
+            error: '测试连接未通过，账号未保存。请核对邮箱地址和授权码，确认已开启 IMAP/SMTP。修改后重新点「测试连接」，通过后再保存。',
             test: tested.result,
           });
           return;
         }
-        const saved = store().addOrUpdate(body as MailAccountInput);
-        const marked = store().markVerified(saved.account.key);
+        ensureCapacity();
+        const saved = selectedStore.addOrUpdate(input);
+        const marked = selectedStore.markVerified(saved.account.key);
         const source = marked.snapshot.sources[saved.account.key] ?? 'file';
         res.status(201).json({
           ok: true,
           data: {
-            account: store().maskedOf(marked.account, source),
+            account: selectedStore.maskedOf(marked.account, source),
             warnings: saved.warnings,
             hotReloaded: true,
             verified: true,
@@ -146,12 +170,12 @@ export function mailAccountsRouter(deps: MailAccountsRouterDeps = {}): Router {
         });
         return;
       }
-      const { account, warnings, snapshot } = store().addOrUpdate(body as MailAccountInput);
+      const { account, warnings, snapshot } = selectedStore.addOrUpdate(input);
       const source = snapshot.sources[account.key] ?? 'file';
       res.status(201).json({
         ok: true,
         data: {
-          account: store().maskedOf(account, source),
+          account: selectedStore.maskedOf(account, source),
           warnings,
           hotReloaded: true,
           message: '邮箱账号已保存到本地并热加载（无需重启后端）。重启后会从本地文件自动恢复。',
@@ -167,7 +191,7 @@ export function mailAccountsRouter(deps: MailAccountsRouterDeps = {}): Router {
     res.setHeader('Cache-Control', 'no-store');
     try {
       const key = String(req.params.key ?? '');
-      const storeRef = store();
+      const storeRef = store(req);
       const account = storeRef.accountOf(key);
       if (!account) {
         res.status(404).json({ ok: false, error: `本地没有找到邮箱账号「${key}」（可能已删除）` });
@@ -180,7 +204,7 @@ export function mailAccountsRouter(deps: MailAccountsRouterDeps = {}): Router {
         });
         return;
       }
-      const tested = await testAccount(accountToInput(account));
+      const tested = await testAccount(inputFor(accountToInput(account)));
       if (tested.errors) {
         res.status(400).json({ ok: false, error: tested.errors.join('；'), errors: tested.errors });
         return;
@@ -189,10 +213,15 @@ export function mailAccountsRouter(deps: MailAccountsRouterDeps = {}): Router {
         res.json({
           ok: false,
           verified: false,
-          error: '测试连接未通过：账号保持「未验证」，请按提示修正后重试。',
+          error: '邮箱验证未通过。请按提示核对邮箱服务和授权码，修正后在邮箱账号旁点「测试验证」。',
           imap: tested.result?.imap,
           smtp: tested.result?.smtp,
         });
+        return;
+      }
+      const current = storeRef.accountOf(key);
+      if (!current || current.authCode !== account.authCode || current.address !== account.address) {
+        res.status(409).json({ ok: false, error: '测试期间邮箱账号已更改，请重新验证' });
         return;
       }
       const marked = storeRef.markVerified(key);
@@ -211,7 +240,7 @@ export function mailAccountsRouter(deps: MailAccountsRouterDeps = {}): Router {
   r.delete('/mail/accounts/:key', (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     try {
-      const { removed, snapshot } = store().remove(String(req.params.key ?? ''));
+      const { removed, snapshot } = store(req).remove(String(req.params.key ?? ''));
       res.json({
         ok: true,
         data: {

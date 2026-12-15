@@ -16,7 +16,7 @@ function msg(overrides: Partial<UnifiedMessage> = {}): UnifiedMessage {
     traceId: `t-${Math.random().toString(36).slice(2, 8)}`,
     platform: Platform.DINGTALK,
     externalId: `e-${Math.random().toString(36).slice(2, 8)}`,
-    sender: { id: 'peer', name: '郑乐斌' },
+    sender: { id: 'peer', name: '林一帆' },
     type: 'text',
     body: '你好',
     status: MsgStatus.RECEIVED,

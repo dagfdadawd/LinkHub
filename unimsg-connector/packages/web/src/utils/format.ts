@@ -64,7 +64,7 @@ export const PLATFORM_META: Record<Platform, PlatformTone> = {
 
 /**
  * 数据驱动场景的平台展示兜底：存量数据 / 旧后端可能带有不在 Platform 枚举里的
- * 平台值（如改名前的 'wecom'），裸索引 PLATFORM_META 拿到 undefined 后读属性
+ * 平台值（如旧版本遗留的平台值），裸索引 PLATFORM_META 拿到 undefined 后读属性
  * 会把整棵组件树渲染崩（白屏）。platform 来自消息、会话、账号等运行时数据时
  * 一律走这里；只有写死枚举值的地方才允许直接索引 PLATFORM_META。
  */
@@ -128,10 +128,10 @@ export function deliveryLabel(delivery?: DeliveryInfo): DeliveryLabel {
   const identity = delivery.identity ? `${IDENTITY_ROLE_LABEL[delivery.identity]}发送` : '';
   // RPA 没有平台回执：verified=false 表示「已提交给桥，但没核对目标会话/是否送达」，
   // 不能只写「真实接口」让人以为平台已确认。
-  const unverified = delivery.verified === false;
-  const detail = [platformReply, ...(unverified ? ['已提交未核对'] : [])].filter(Boolean).join('，');
-  const channel = detail ? `真实接口（${detail}）` : '真实接口';
-  return { text: identity ? `${identity} · ${channel}` : channel, kind: 'real' };
+  const channel = delivery.verified === undefined ? '真实接口已受理'
+    : delivery.verified ? '本地桥已核对目标会话' : '本地桥已提交未核对';
+  const result = platformReply ? `${channel}（${platformReply}）` : channel;
+  return { text: identity ? `${identity} · ${result}` : result, kind: 'real' };
 }
 
 /**

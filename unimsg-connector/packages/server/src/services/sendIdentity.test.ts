@@ -51,7 +51,7 @@ test('回复成功：这条回复记录自己的身份，且不影响下一次�
   });
   const { message } = await svc.ingest(Platform.FEISHU, feishuSample);
   await svc.reply(message.traceId, '本人发的');
-  await waitFor(() => repo.get(message.traceId)!.status === MsgStatus.SYNCED);
+  await waitFor(() => repo.get(message.traceId)!.status === MsgStatus.SENT);
 
   const replies = repo.get(message.traceId)!.replies ?? [];
   assert.equal(replies.length, 1);
@@ -90,7 +90,7 @@ test('回声抑制：刚发出的消息被平台推回来时不再入库（飞�
   });
   const { message } = await svc.ingest(Platform.FEISHU, feishuSample);
   await svc.reply(message.traceId, '自测回声消息');
-  await waitFor(() => repo.get(message.traceId)!.status === MsgStatus.SYNCED);
+  await waitFor(() => repo.get(message.traceId)!.status === MsgStatus.SENT);
   const before = repo.list().length;
 
   // 平台把这条推送回来：同会话 + 同正文 + 新 message_id

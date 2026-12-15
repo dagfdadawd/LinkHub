@@ -135,7 +135,7 @@ MAIL_MODE=real
 - **展示**：REST 列表 + WebSocket 实时推送，按平台 / 状态筛选；本人 / 机器人接收来源在卡片与详情如实标注。
 - **处理**：直接回复、标记完成；**待办既可自动识别，也可手动添加**——任意消息一键「加入待办」（`POST /api/messages/:id/todo`），或在「新建发送」里勾选「同时加为待办」手填标题 / 截止时间（同一条消息即待办，正文不被覆盖，回放仍看得到原话）；意图 / 摘要 / 回复草稿走大模型真实调用（OpenAI 兼容协议，默认 MiMo `mimo-v2.6-flash`），仅真实调用失败（超时 / 404 / 网络 / 响应不合法）才回退内置关键词规则；低置信结果照常采用，只按信息量调整草稿长短并标注低精度。界面按**本次实际生效的厂商**动态标注（如「火山方舟 识别」/「MiMo 识别」，消息上存 `aiProvider` / `aiModel`）或「规则兜底」，历史消息保留当时值；改过配置后可在详情页点「**重新生成**」用当前配置重算（真调后端，不再只是弹提示），见 [ai-integration.md](ai-integration.md)。
 - **回写**：按目标平台格式转换后异步发送，结果经 WS 推送，并写入 `delivery`。真实接口：飞书 `im/v1/messages`（机器人或**本人 `user_access_token`**，由 `FEISHU_IDENTITY` 决定）、钉钉机器人 `groupMessages/send` / `oToMessages/batchSend`（或 **dws 以本人身份发送**，由 `DINGTALK_IDENTITY` 决定）、微信 RPA 本地桥 `/send`（键鼠操作桌面端）、邮箱 SMTP（带 `In-Reply-To` 串回会话）；真实发送成功后 `delivery.identity` 标注实际身份，RPA 无平台回执时写 `delivery.verified`。
-- **回流**：平台状态事件经 Webhook 回流（邮箱由轮询回收），`syncStatus` 更新本地并留痕，支持按 `traceId` 或 `externalId` 定位消息。
+- **回流**：真实接口受理后进入 `sent` 并保存返回编号。飞书机器人单聊的 `im.message.message_read_v1` 可经长连接或 Webhook 回流，按单条出站编号关联后进入 `synced`。多段发送、未订阅已读的通道保持 `sent`。Mock 回调按 `traceId` 或入站 `externalId` 模拟状态流转，仅本地开发和测试接收公共 Mock 回调。生产环境在登录后通过示例消息入口演示。
 
 ### 状态机
 
@@ -165,7 +165,7 @@ received → processing → replied → sent → synced
 
 ## 技术栈
 
-- 运行时：Node.js ≥ 20、TypeScript 5.6
+- 运行时：Node.js ≥ 22.13、TypeScript 5.6
 - 后端：Express 4、ws（WebSocket）
 - 前端：React 18 + Vite 5 + TypeScript + Ant Design 5（Mock / 真实后端双模式，由 `VITE_API_BASE` 切换）；设计令牌集中在 `packages/web/src/styles/app.css`，标签配色由 `utils/ink.ts` 按对比度推导
 - 真实接入：飞书 / 钉钉 / 微信适配器使用 Node 内置 `fetch` + 进程内 token 缓存；钉钉收消息使用官方 `dingtalk-stream`（唯一的额外依赖）；邮箱使用自研 IMAP/SMTP 客户端（`node:tls` / `node:net`，零额外依赖）
@@ -254,14 +254,14 @@ LinkHub-test/
 | 停止本地服务 | `start.bat stop` | 结束**占用后端端口（读 `.env` 的 `SERVER_PORT`，默认 3001）与 5173 的进程**。它按端口找占用者，**可能是别的程序，会被一并结束**；只想重启 LinkHub 请用 `start.bat restart`，或直接关掉那两个服务控制台窗口 |
 | 停止 Docker | `start.bat stopdocker` | `docker compose down`，数据卷保留 |
 
-脚本自动处理：Node ≥ 20 检测、无全局 pnpm 时回退 `corepack pnpm`、首次运行 `pnpm install --frozen-lockfile`、**统计 `.env` 里非空凭据组数并打印账号状态**（0 组就明确提示「全 Mock」，不会再出现「以为配了其实没配」）、每次启动重写 `packages/web/.env` 让 `VITE_API_TOKEN` 永远与后端 `API_TOKEN` 一致、`VITE_API_BASE` 指向当前 `SERVER_PORT`（避免 401 与端口漂移；指向非 `127.0.0.1` 的自定义 `VITE_API_BASE` 则不覆盖）、按 `SERVER_PORT` + 5173 做端口占用检查：**占用者是 LinkHub 自己**（重复双击、上次窗口没关）时不再误报「被别的程序占用」，而是直接复用旧实例并打开浏览器，并提示用 `start.bat restart` 安全重启；**确实被别的程序占用**时提示改 `SERVER_PORT` 或关掉该程序，而不是先强杀；只有一侧残留 LinkHub 进程时提示 `start.bat restart`。端口归属由 `scripts\port-owner.mjs` 按监听进程的命令行 / 父进程链判断（`start.bat ports` 可只读查看），`restart` 只结束属于本仓库的进程。轮询 `/api/health` 与前端首页后再打开浏览器。启动器里的 Token 默认**打码显示**（形如 `dev-******`），完整值只在 `unimsg-connector/.env` 里。
+启动需要 Node.js 22.13 或以上版本。初次运行自动安装锁定的依赖。日常模式在 5173 打开页面，并把本地后端地址和令牌传给前端进程，已有自定义后端配置可继续使用。`start.bat mock` 使用独立的 3101 和 5273 端口，并启用五个模拟连接器。`start.bat ports` 查询两种模式的端口占用，`start.bat stop` 停止本工作区的服务。
 
 > **端口限制（如实说明）**：一键启动的**前端端口固定 5173**（`start.bat` 暂不支持改前端端口），后端端口可改 `.env` 的 `SERVER_PORT`。5173 被别的软件占用时脚本只会提示先关掉占用程序，不会自动换端口；确实要换前端端口，请手动起 `pnpm --filter @unimsg/web dev --port <端口>`（Vite 参数），并确保 `packages/web/.env` 的 `VITE_API_BASE` 指向后端实际端口、`VITE_API_TOKEN` 与后端 `API_TOKEN` 一致。
 > `start.bat` 的窗口提示是英文（cmd.exe 代码页限制，避免中文被拆成命令执行）；`Press any key to close THIS launcher window (services keep running)` 的意思是「按任意键只关这个启动器窗口，后端/前端服务继续运行」。完整中文说明以本文档为准。
 
 ### 个人版首次使用：连接账号 / 授权中心
 
-启动后（桌面版双击即可）左侧导航有 **「连接账号」**（`/connect`），按推荐顺序 **邮箱 → 钉钉 → 飞书 → 微信** 列出每个平台的**真实状态**（已就绪 / 需本人授权 / 需安装 / 需管理员 / 演示模式 / 异常）、一句现状、可执行动作与管理员清单。白号（零账号）的完整操作步骤见 [quickstart.md 路径 E](quickstart.md#path-e)；**白号口径是「2 项可自助（邮箱、钉钉）+ 1 项需管理员（飞书）」**，不是四个平台都需要管理员。
+启动后（桌面版双击即可）左侧导航有 **「连接账号」**（`/connect`），按推荐顺序 **邮箱 → 钉钉 → 飞书 → 微信** 列出每个平台的**真实状态**（已就绪 / 需本人授权 / 需安装 / 需管理员 / 演示模式 / 异常）、一句现状、可执行动作与管理员清单。白号（零账号）的完整操作步骤见 [quickstart.md 路径 E](quickstart.md#path-e)；**白号口径：只有邮箱可完全自助，钉钉无需机器人应用但仍需管理员开启「CLI 访问管理」，飞书需管理员建应用**，不是四个平台都需要管理员。
 
 - **首屏引导**：首次打开收件箱有横幅「首次使用：先连接你自己的账号」，按钮 **「去连接账号」/「先体验演示」/「稍后再说」**；「先体验演示」会注入一条示例消息（走真实入站链路、不会真的发到平台），先看闭环再连账号。
 - **邮箱**：页面直接「添加邮箱账号」（服务商 → 授权码 → 测试连接 → 保存账号）；只有测试通过的账号才标「已验证」，验证过的账号会自动把邮箱从演示模式切到真实收信，**无需改 `.env`、无需重启**。
@@ -289,10 +289,10 @@ LinkHub-test/
 已知限制（微信为 RPA 通道、默认模拟，真实收发需本机微信桌面端与桥进程就绪——3.9.x 可自动轮询；4.x 自绘界面不暴露控件树，改用「按需拉取」；飞书租户策略 `21001` 仍可能在其他租户 / 环境出现）依然是真实边界：配了 `.env`、账号页显示 `real` 也不等于所有平台都能真实收发。
 
 > 两个服务各开一个控制台窗口；关掉窗口或执行 `start.bat stop` 即停止。
-> Docker 模式需要先启动 Docker Engine；入密码牌默认 `linkhub-local-demo-2026-change-me`，改 `LINKHUB_DEPLOY_TOKEN` 后需重新 `--build`，详见 [deploy.md](deploy.md)。
+> Docker 模式需要先启动 Docker Engine。默认端口绑定回环地址，浏览器通过 LinkHub 账号登录。远程访问见 [deploy.md](deploy.md)。
 > `.bat` 刻意保持纯 ASCII + CRLF（与 `scripts/e2e.ps1` 同因）：cmd.exe 按 OEM 代码页解析批处理，中文注释会被拆成命令执行，中文说明一律以本文档为准。
 
-环境要求：Node.js ≥ 20、pnpm ≥ 9（或用 Node 自带 corepack）、Python 3（仅 `e2e` 冒烟脚本需要）。
+环境要求：Node.js ≥ 22.13、pnpm 9.15.9、Python 3（仅 `e2e` 冒烟脚本需要）。
 
 ```bash
 cd unimsg-connector
@@ -518,7 +518,7 @@ LinkHub 的账号只回答一个问题：**这台机器上「我是谁」**。�
 
 **实现侧（刻意的取舍）**
 
-- **持久化**：默认文件快照（`unimsg-connector/.linkhub-data/`，含消息快照与自动回复规则；`DATA_DIR`/`DATA_FILE` 存量部署优先，`DATA_FILE=none` 退回纯内存）；PostgreSQL / Redis 只有 DDL 与仓储接口，运行时未接入。
+- **持久化**：默认在 `unimsg-connector/.linkhub-data/linkhub.db` 使用 SQLite，Docker 数据卷内为 `/app/data/linkhub.db`。显式 `DATA_FILE` 支持旧版文件快照，`DATA_FILE=none` 可退回纯内存。PostgreSQL 和 Redis 为参考 DDL 与仓储接口。
 - **OCR**：占位实现（赛题 A 不依赖 OCR，配置项已预留）。
 - **大模型**：OpenAI 兼容协议真实调用（默认 MiMo `mimo-v2.6-flash`）；超时 / 失败 / 低置信度回退规则，并在消息上标注来源，不假装是模型结果。
 - **文件发送**：飞书 `im/v1/files`、钉钉 `robot/media/upload` 按官方接口实现；受租户策略限制时在 `delivery` 里给出失败原因，可重试。

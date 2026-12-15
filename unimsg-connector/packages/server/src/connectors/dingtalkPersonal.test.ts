@@ -100,6 +100,8 @@ test('splitCommandLine / parseDwsBin：引号、带参数、相对脚本按仓�
   assert.deepEqual(parseDwsBin(undefined), { file: 'dws', prefixArgs: [] });
   assert.deepEqual(parseDwsBin('dws'), { file: 'dws', prefixArgs: [] });
   assert.deepEqual(parseDwsBin('dws.exe'), { file: 'dws.exe', prefixArgs: [] });
+  const fullPath = 'C:\\比赛 演示\\LinkHub-Lite\\tools\\dws.exe';
+  assert.deepEqual(parseDwsBin(fullPath), { file: fullPath, prefixArgs: [] });
   const rel = parseDwsBin('node scripts/fake-dws.mjs');
   assert.equal(rel.file, 'node');
   assert.equal(rel.prefixArgs.length, 1);
@@ -596,11 +598,11 @@ test('client.startLogin("device")：解析设备码/URL/有效期，后台子进
     runner: async (args) => loginRunner(args),
     spawnImpl: (_file, args) => {
       spawnedArgs = args;
-      setTimeout(() => {
+      queueMicrotask(() => {
         child.stderr.emit('data', Buffer.from(
           '设备授权地址：https://login.dingtalk.com/oauth2/device/verify?user_code=FAKE-9999\n授权码将在 900 秒后过期\n',
         ));
-      }, 5);
+      });
       return child;
     },
   });
@@ -630,7 +632,7 @@ test('client.startLogin("auto")：默认优先浏览器 loopback（不加 --no-b
     runner: async (args) => loginRunner(args),
     spawnImpl: (_file, args) => {
       spawned.push(args);
-      setTimeout(() => child.stderr.emit('data', Buffer.from(`请在浏览器完成登录：${BROWSER_URL}\n`)), 5);
+      queueMicrotask(() => child.stderr.emit('data', Buffer.from(`请在浏览器完成登录：${BROWSER_URL}\n`)));
       return child;
     },
   });
@@ -659,18 +661,18 @@ test('client.startLogin("auto")：浏览器方式启动失败 → 自动回退�
     spawnImpl: (_file, args) => {
       spawned.push(args);
       if (spawned.length === 1) {
-        setTimeout(() => {
+        queueMicrotask(() => {
           browserChild.stderr.emit('data', Buffer.from('unknown flag: --no-browser\n'));
           browserChild.exitCode = 1;
           browserChild.emit('exit', 1, null);
-        }, 5);
+        });
         return browserChild;
       }
-      setTimeout(() => {
+      queueMicrotask(() => {
         deviceChild.stderr.emit('data', Buffer.from(
           '设备授权地址：https://login.dingtalk.com/oauth2/device/verify?user_code=ABCD-9876\n授权码将在 900 秒后过期\n',
         ));
-      }, 5);
+      });
       return deviceChild;
     },
   });
@@ -694,9 +696,9 @@ test('client.startLogin：同模式重复调用复用会话（只有 1 个 child
     spawnImpl: (_file, args) => {
       spawned.push(args);
       const child = children[spawned.length - 1]!;
-      setTimeout(() => child.stderr.emit('data', Buffer.from(
+      queueMicrotask(() => child.stderr.emit('data', Buffer.from(
         '设备授权地址：https://login.dingtalk.com/oauth2/device/verify?user_code=FAKE-1111\n授权码将在 900 秒后过期\n',
-      )), 5);
+      )));
       return child;
     },
   });
@@ -721,9 +723,9 @@ test('client.startLogin：child 退出后清理会话（旧设备码不再展示
     loginHintWaitMs: 30,
     runner: async (args) => loginRunner(args),
     spawnImpl: () => {
-      setTimeout(() => child.stderr.emit('data', Buffer.from(
+      queueMicrotask(() => child.stderr.emit('data', Buffer.from(
         '设备授权地址：https://login.dingtalk.com/oauth2/device/verify?user_code=FAKE-2222\n授权码将在 900 秒后过期\n',
-      )), 5);
+      )));
       return child;
     },
   });
@@ -748,9 +750,9 @@ test('client.startLogin：有效期过后自动清理会话（懒判定，避免
     now: () => now,
     runner: async (args) => loginRunner(args),
     spawnImpl: () => {
-      setTimeout(() => child.stderr.emit('data', Buffer.from(
+      queueMicrotask(() => child.stderr.emit('data', Buffer.from(
         '设备授权地址：https://login.dingtalk.com/oauth2/device/verify?user_code=FAKE-3333\n授权码将在 1 秒后过期\n',
-      )), 5);
+      )));
       return child;
     },
   });

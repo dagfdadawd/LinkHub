@@ -11,6 +11,8 @@ import {
   type SendResult, type OutboundAttachment, type AttachmentInfo,
 } from '@unimsg/shared';
 import { config, type MailAccount } from '../../config';
+import { accountIsolationEnabled, unscopedExternalId } from '../../services/platformAccountIsolation';
+import { usableIsolatedMail } from '../../services/isolatedMailAccounts';
 import { genTraceId, mockSend, verifyMock, inferType, inferDueAt, isMock, assertRealSendable } from '../base';
 import { buildMail, type ParsedMessage } from './mime';
 import { sendMail } from './smtpClient';
@@ -44,7 +46,7 @@ export function findAccount(key: string): MailAccount {
 }
 
 function accountKeyOf(msg: UnifiedMessage): string {
-  return msg.mailMeta?.account ?? msg.externalId.split(':')[0] ?? '';
+  return msg.mailMeta?.account ?? unscopedExternalId(msg.externalId).split(':')[0] ?? '';
 }
 
 export function receive(raw: unknown): UnifiedMessage {
@@ -80,7 +82,8 @@ export function receive(raw: unknown): UnifiedMessage {
 
 export function convert(msg: UnifiedMessage): MailEnvelope {
   const key = accountKeyOf(msg);
-  const from = config.mail.accounts.find((a) => a.key === key)?.address ?? '';
+  const accounts = accountIsolationEnabled() ? usableIsolatedMail(msg.ownerId) : config.mail.accounts;
+  const from = accounts.find((a) => a.key === key)?.address ?? '';
   return {
     accountKey: key,
     from,
@@ -97,16 +100,19 @@ export function convert(msg: UnifiedMessage): MailEnvelope {
  */
 export async function send(msg: UnifiedMessage, attachments: OutboundAttachment[] = []): Promise<SendResult> {
   const envelope = convert(msg);
-  if (isMock(Platform.MAIL)) {
+  if (!accountIsolationEnabled() && isMock(Platform.MAIL)) {
     return mockSend(
       Platform.MAIL,
       attachments.length > 0 ? { ...envelope, attachments: describeAttachments(attachments) } : envelope,
     );
   }
-  assertRealSendable(Platform.MAIL);
+  if (!accountIsolationEnabled()) assertRealSendable(Platform.MAIL);
   if (!envelope.to) throw new Error('邮箱真实回写缺少收件人（conversation.id）');
 
-  const account = findAccount(envelope.accountKey);
+  const account = accountIsolationEnabled()
+    ? usableIsolatedMail(msg.ownerId).find((candidate) => candidate.key === envelope.accountKey)
+    : findAccount(envelope.accountKey);
+  if (!account) throw new Error('指定邮箱没有绑定当前 LinkHub 账号，或尚未通过连接验证');
   const raw = buildMail(account.address, envelope.to, envelope.subject, envelope.text, {
     inReplyTo: envelope.inReplyTo,
     messageId: `${randomUUID()}@linkhub.local`,

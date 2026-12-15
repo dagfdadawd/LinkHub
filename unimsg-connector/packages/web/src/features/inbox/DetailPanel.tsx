@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Alert, App as AntApp, Button, Dropdown, Image, Tag, Tooltip } from 'antd';
+import { isPracticeMessage, isSimulatedMessage } from '@unimsg/shared';
+import { useSettingsNavigation } from '../settings/useSettingsNavigation';
+import { Alert, App as AntApp, Button, Dropdown, Image, Modal, Tag, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
 import {
   ArrowLeftOutlined,
@@ -11,6 +13,7 @@ import {
   DownloadOutlined,
   FlagOutlined,
   HistoryOutlined,
+  InfoCircleOutlined,
   LoadingOutlined,
   MailOutlined,
   MenuFoldOutlined,
@@ -24,7 +27,6 @@ import {
 import { PRIORITY_LABELS, MsgStatus } from '../../types';
 import type {
   AttachmentInfo,
-  IdentityRole,
   OutboundAttachment,
   Priority,
   UnifiedMessage,
@@ -34,7 +36,10 @@ import { canDownloadAttachment, saveBlobAsFile } from '../../utils/download';
 import { isSnoozed, snoozePresets } from '../../utils/snooze';
 import { formatSendError } from '../../utils/sendError';
 import { store } from '../../store';
+import { RelatedMessages } from './RelatedMessages';
+import { DesktopReply } from '../desktop/DesktopSession';
 import { useAppState } from '../../hooks/useAppState';
+import { useHotkeys } from '../../hooks/useHotkeys';
 import { priorityTargetOf } from '../../utils/conversations';
 import {
   TYPE_LABEL,
@@ -55,6 +60,7 @@ import { ReplyComposer } from './ReplyComposer';
 import { StatusActions } from './StatusActions';
 import { StatusFlow } from './StatusFlow';
 import { usePreferences } from '../settings/preferences';
+import { TodoEditor } from '../todos/TodoEditor';
 
 /** 把焦点交给回复框：工作台的主操作是「回复」，不该让人再找一次输入框 */
 function focusComposer() {
@@ -178,32 +184,101 @@ function AttachmentList({
   );
 }
 
-export function DetailPanel({
-  message,
-  thread,
-  conversationTitle,
-  listCollapsed = false,
-  onToggleList,
-}: {
+type DetailPanelProps = {
   /** 当前锚点消息（URL 里的 traceId 指向的那条）：更多信息 / AI 分析以它为准 */
   message: UnifiedMessage;
   /** 整个会话的消息（时间升序）；不传则退化为单条消息视图 */
   thread?: UnifiedMessage[];
+  /** 从待办页打开后，回复和完成事件使用同一条消息。 */
+  replyToSelectedTodo?: boolean;
   /** 会话展示名（单聊=对方 / 群聊=群名 / 邮件=主题） */
   conversationTitle?: string;
   /** 左侧列表是否已收起（收起后详情占满） */
   listCollapsed?: boolean;
   /** 收起 / 展开左侧列表；不传则不渲染切换按钮 */
   onToggleList?: () => void;
-}) {
+};
+
+export function DetailPanel(props: DetailPanelProps) {
+  // 单独渲染，而不是仅隐藏工具栏：摘录不挂载回复框、快捷键、引用长按或 AI 组件。
+  if (props.message.importedExcerpt) return <WechatExcerpt {...props} />;
+  return <MessageWorkbench {...props} />;
+}
+
+function WechatExcerpt({ message, listCollapsed, onToggleList }: DetailPanelProps) {
   const navigate = useNavigate();
+  const chat = message.conversation?.title;
+  return (
+    <div className="detail detail--workbench" data-testid="detail-panel">
+      <div className="wb">
+        <header className="chat-head">
+          <div className="chat-head__lead">
+            {onToggleList && (
+              <Button className="chat-head__icon" type="text" size="small" onClick={onToggleList}
+                icon={listCollapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+                aria-label={listCollapsed ? '展开会话列表' : '收起会话列表'} />
+            )}
+            <Button className="chat-head__back" type="text" size="small" icon={<ArrowLeftOutlined />}
+              onClick={() => navigate('/inbox')} aria-label="返回列表" />
+            <div className="chat-head__who">
+              <h2 className="chat-head__name">
+                <span className="chat-head__name-text" title={chat}>{chat}</span>
+                <PlatformTag platform={message.platform} small />
+              </h2>
+            </div>
+          </div>
+          <span className="chip">只读</span>
+        </header>
+        <div className="wb__chat">
+          <div className="chat-scroll">
+            <article className="thread" aria-label="微信原文摘录">
+              <div>
+                <strong>微信原文摘录 · 发送人未知</strong>
+                <div>导入时间：<time dateTime={message.createdAt}>{formatDateTime(message.createdAt)}</time></div>
+              </div>
+              <div className="bubble"><div className="message-body">{message.body}</div></div>
+              <p>微信只提供了选区文字，无法区分每条消息的发送人和发送时间。聊天名称由你填写。如需回复，请回微信核对原会话。</p>
+            </article>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MessageWorkbench({
+  message,
+  thread,
+  replyToSelectedTodo = false,
+  conversationTitle,
+  listCollapsed = false,
+  onToggleList,
+}: DetailPanelProps) {
+  const navigate = useNavigate();
+  const { setSettings } = useSettingsNavigation();
   const { message: toast } = AntApp.useApp();
   const prefs = usePreferences();
   const state = useAppState();
   const [text, setText] = useState(message.replyDraft ?? '');
+  // 组件按会话重新挂载。同一会话的新消息或延迟返回的建议不能覆盖人工草稿。
+  const draftEdited = useRef(false);
+  const editVersion = useRef(0);
+  const editDraft = (value: string) => { editVersion.current++; draftEdited.current = true; setText(value); };
+  const retryButton = useRef<HTMLButtonElement>(null);
   const [sending, setSending] = useState(false);
   /** 重新生成 AI 建议：按钮 loading，避免连点重复调用模型 */
   const [regenerating, setRegenerating] = useState(false);
+  const [showAiView, setShowAiView] = useState(false);
+  const [messageInfoOpen, setMessageInfoOpen] = useState(false);
+  const [todoTarget, setTodoTarget] = useState<UnifiedMessage | null>(null);
+  const aiPanelId = useId();
+
+  const showReplyEditor = () => {
+    setShowAiView(false);
+    window.requestAnimationFrame(focusComposer);
+  };
+  useHotkeys({ r: showReplyEditor });
+
   /** 用户显式选中的「引用回复」目标；为空 = 普通发送（不带引用条） */
   const [quoteTarget, setQuoteTarget] = useState<UnifiedMessage | null>(null);
   /** 发送中的回复：先以气泡上屏，成功由服务端 reply 接管，失败保留并给出原因 */
@@ -223,22 +298,18 @@ export function DetailPanel({
   const longPressTimer = useRef<number>();
 
   const messages = thread && thread.length > 0 ? thread : [message];
+  const todoReplyTarget = replyToSelectedTodo && message.type === 'todo' && !isOut(message)
+    ? message
+    : undefined;
+  const replyTarget = todoReplyTarget ?? [...messages].reverse().find((m) => !isOut(m)) ?? message;
 
   /**
    * 发送中的气泡什么时候撤掉：
    * 一旦服务端消息里已经带上这次回复（replies 最新一条 / reply 字段），就**同一帧**不画它，
    * 否则会先冒出"正式气泡"再撤回"发送中气泡"，用户看到的就是闪一下。
    */
-  const pendingVisible = pendingReply
-    ? !messages.some((m) => {
-      const latest = m.replies && m.replies.length > 0
-        ? m.replies[m.replies.length - 1].text
-        : (m.reply ?? '');
-      return latest.trim() === pendingReply.text.trim();
-    })
-    : false;
-  /** 回复要挂在「最后一条入站消息」上：出站消息没有平台回写目标 */
-  const replyTarget = [...messages].reverse().find((m) => !isOut(m)) ?? message;
+  const latestReplyText = replyTarget.replies?.at(-1)?.text ?? replyTarget.reply ?? '';
+  const pendingVisible = pendingReply && latestReplyText.trim() !== pendingReply.text.trim();
   /**
    * 优先级作用对象与列表行徽标同一口径：未完成入站消息里最紧急的一条。
    * 顶部胶囊不能编辑「用户随手点开的历史消息」，否则改完列表毫无变化。
@@ -269,13 +340,12 @@ export function DetailPanel({
   const visibleMessages = messages.filter((m) => !echoDuplicates.has(m.traceId));
 
   useEffect(() => {
-    setQuoteTarget(null);
-    setText(replyTarget.replyDraft ?? '');
-    setSending(false);
-    setCooldown(false);
-    window.clearTimeout(cooldownTimer.current);
-    return () => window.clearTimeout(cooldownTimer.current);
+    if (!draftEdited.current) {
+      setQuoteTarget(null);
+      setText(replyTarget.replyDraft ?? '');
+    }
   }, [replyTarget.traceId, replyTarget.replyDraft]);
+  useEffect(() => () => window.clearTimeout(cooldownTimer.current), []);
 
   /**
    * 回复条数指纹：回复是挂在消息上的 `replies` 数组，**不改变 messages.length**，
@@ -308,10 +378,11 @@ export function DetailPanel({
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    stickToBottomRef.current = true;
+    const showStart = isPracticeMessage(replyTarget) && messages.length === 1 && !latestReplyText;
+    stickToBottomRef.current = !showStart;
     const prev = el.style.scrollBehavior;
     el.style.scrollBehavior = 'auto';
-    el.scrollTop = el.scrollHeight;
+    el.scrollTop = showStart ? 0 : el.scrollHeight;
     const raf = window.requestAnimationFrame(() => {
       el.style.scrollBehavior = prev;
     });
@@ -354,14 +425,18 @@ export function DetailPanel({
   const platformMock = account?.identity
     ? account.identity.effectiveSend === 'mock' && account.identity.effectiveReceive === 'mock'
     : account?.mode === 'mock';
-  const replyIdentity = platformMock ? 'mock' : account?.identity?.effectiveSend;
+  const channel = account?.identity;
+  const receivedAs = replyTarget.receivedAs;
+  const sameIdentity = receivedAs && channel?.policy === 'auto'
+    && (receivedAs === 'bot' ? channel.botAvailable : channel.user.linked);
+  const replyIdentity = platformMock || isSimulatedMessage(replyTarget) ? 'mock' : sameIdentity ? receivedAs : channel?.effectiveSend;
   const replyUserUnlinked = replyIdentity === 'user' && !account?.identity?.user.linked;
   const replyIdentityHint = replyIdentity === 'user'
     ? replyUserUnlinked
       ? '本人身份未登录：发送会失败，请先到「连接账号」完成钉钉本人登录'
       : '以你本人账号发出'
     : replyIdentity === 'bot'
-      ? '以机器人身份发出（本人账号未连接时自动兜底）'
+      ? '以机器人身份发出'
       : replyIdentity === 'mock'
         ? '演示模式：不会真的发到平台'
         : '';
@@ -369,11 +444,12 @@ export function DetailPanel({
   async function handleSend(attachments: OutboundAttachment[] = []) {
     const content = text.trim();
     if (!content && attachments.length === 0) return;
+    const version = editVersion.current;
     setSending(true);
     // 先上屏：发送中的内容立刻作为右侧气泡出现（否则失败时对话框里什么都没有）
     setPendingReply({ text: content || `[附件] ${attachments.map((a) => a.name).join(', ')}`, at: Date.now() });
     try {
-      // 回复永远跟随后端平台策略：身份只在「新建发送」里选，避免上一次的选择粘到这—条消息上
+      // 回复身份由后端根据原会话和当前平台策略决定。
       // quoteTarget 为空则普通发送；只有用户点了「回复」才引用
       await store.reply(replyTarget.traceId, content, attachments, undefined, quoteTarget?.traceId);
       setQuoteTarget(null);
@@ -383,10 +459,14 @@ export function DetailPanel({
        */
       setPendingReply(null);
       // P2-2：清空输入框 + 2 秒防重复，避免手滑再点一次重复打扰对方
-      setText('');
+      if (editVersion.current === version) {
+        draftEdited.current = false;
+        setText('');
+      }
       setCooldown(true);
       window.clearTimeout(cooldownTimer.current);
       cooldownTimer.current = window.setTimeout(() => setCooldown(false), 2000);
+      return true;
     } catch (e) {
       const reason = formatSendError(
         e instanceof Error ? e.message : '发送失败，请重试',
@@ -395,6 +475,7 @@ export function DetailPanel({
       // 失败也留在对话框里：带上原因，可一键重发（用户不会以为"消息没发出去也没痕迹"）
       setPendingReply((prev) => (prev ? { ...prev, failed: reason } : null));
       toast.error(reason);
+      return false;
     } finally {
       setSending(false);
     }
@@ -423,18 +504,11 @@ export function DetailPanel({
     }
   }
 
-  /** 失败消息重试：用同一条回复内容再走一次回写，不要求用户改文案（P1-2） */
-  const retryContent = replyTarget.reply?.trim() ?? '';
-  const retryBlockedByAttachments = Boolean(
-    replyTarget.attachments && replyTarget.attachments.length > 0,
-  );
-  const canRetry = retryContent.length > 0 && !retryBlockedByAttachments;
-
-  async function handleRetry(): Promise<void> {
-    if (!canRetry || sending) return;
+  async function handleRetry(target: UnifiedMessage, content: string): Promise<void> {
+    if (sending) return;
     setSending(true);
     try {
-      await store.reply(replyTarget.traceId, retryContent);
+      await store.reply(target.traceId, content);
       toast.success('已重新提交，正在重试…成功/失败会实时更新');
     } catch (e) {
       toast.error(
@@ -502,15 +576,6 @@ export function DetailPanel({
     }
   }
 
-  async function addTodoOf(target: UnifiedMessage): Promise<void> {
-    try {
-      await store.markTodo(target.traceId);
-      toast.success('已加入待办');
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : '加入待办失败，请重试');
-    }
-  }
-
   async function markDoneOf(target: UnifiedMessage): Promise<void> {
     try {
       await store.markDone(target.traceId);
@@ -555,9 +620,8 @@ export function DetailPanel({
     {
       key: 'todo',
       icon: <CheckSquareOutlined />,
-      label: m.type === 'todo' ? '已在待办' : '加入待办',
-      disabled: m.type === 'todo',
-      onClick: () => void addTodoOf(m),
+      label: m.type === 'todo' ? '编辑待办' : '加入待办',
+      onClick: () => setTodoTarget(m),
     },
     {
       key: 'priority',
@@ -607,7 +671,9 @@ export function DetailPanel({
       key: 'forward',
       icon: <SendOutlined />,
       label: '转发到其他平台',
+      disabled: Boolean(m.desktop),
       onClick: () => {
+        if (m.desktop) return;
         setForwardTarget(m);
         setForwardOpen(true);
       },
@@ -615,6 +681,18 @@ export function DetailPanel({
   ];
 
   const moreItems: MenuProps['items'] = [
+    {
+      key: 'unread',
+      icon: <MailOutlined />,
+      label: '标为未读',
+      onClick: () => void handleMarkUnread(),
+    },
+    {
+      key: 'todo',
+      icon: <CheckSquareOutlined />,
+      label: message.type === 'todo' ? '编辑待办' : '加入待办',
+      onClick: () => setTodoTarget(message),
+    },
     {
       key: 'copy-body',
       icon: <CopyOutlined />,
@@ -625,10 +703,18 @@ export function DetailPanel({
       key: 'forward',
       icon: <SendOutlined />,
       label: '转发到其他平台',
+      disabled: Boolean(message.desktop),
       onClick: () => {
+        if (message.desktop) return;
         setForwardTarget(null);
         setForwardOpen(true);
       },
+    },
+    {
+      key: 'info',
+      icon: <InfoCircleOutlined />,
+      label: '消息信息',
+      onClick: () => setMessageInfoOpen(true),
     },
     {
       key: 'trace',
@@ -640,7 +726,7 @@ export function DetailPanel({
       key: 'replay',
       icon: <HistoryOutlined />,
       label: '查看消息全程记录',
-      onClick: () => navigate(`/trace/${message.traceId}`),
+      onClick: () => setSettings('trace', message.traceId),
     },
     ...(message.type === 'todo'
       ? [
@@ -670,16 +756,7 @@ export function DetailPanel({
    */
   const renderReplyBubble = (
     m: UnifiedMessage,
-    entry: {
-      text: string;
-      at: string;
-      attachments?: AttachmentInfo[];
-      identity?: IdentityRole;
-      failed?: boolean;
-      failureReason?: string;
-      /** 这次回复引用了哪条消息（只有显式引用时才有） */
-      quote?: { text: string; senderName: string };
-    },
+    entry: NonNullable<UnifiedMessage['replies']>[number],
     isLatest: boolean,
   ) => {
     // 纯文件回复没有正文：附件必须算在气泡内容里，否则就是一个空气泡
@@ -692,7 +769,9 @@ export function DetailPanel({
      * delivery.identity —— 同一个会话先后用本人 / 机器人回过时，共用一个标签必然错一半。
      * 老数据没有逐条身份时退回投递身份，再退回默认（本人）。
      */
-    const bubbleIdentity = entry.identity ?? m.delivery?.identity ?? 'user';
+    const fallbackMode = m.delivery?.mode ?? (isSimulatedMessage(m) ? 'mock' : undefined);
+    const bubbleIdentity = entry.mode === 'mock' || (!entry.mode && !entry.identity && fallbackMode === 'mock')
+      ? 'mock' : entry.identity ?? m.delivery?.identity ?? 'user';
     return (
       <div
         className="bubble-row bubble-row--out"
@@ -716,7 +795,7 @@ export function DetailPanel({
           <div className="bubble__meta bubble__meta--out">
             {entry.failed ? (
               <>
-                <span className="bubble__label">发送失败</span>
+                <span className="bubble__label">{entry.partialDelivery ? '部分发送失败' : '发送失败'}</span>
                 <Tooltip
                   title={
                     entry.failureReason
@@ -724,7 +803,7 @@ export function DetailPanel({
                       : '这条没有发出去，可直接重试'
                   }
                 >
-                  <span className="chip chip--warn">未送达</span>
+                  <span className="chip chip--warn">{entry.partialDelivery ? '部分已受理' : '未送达'}</span>
                 </Tooltip>
               </>
             ) : (
@@ -777,7 +856,13 @@ export function DetailPanel({
        */
       const entries = m.replies && m.replies.length > 0
         ? m.replies
-        : (!isOut(m) && m.reply ? [{ text: m.reply, at: m.updatedAt || m.createdAt }] : []);
+        : (!isOut(m) && (m.reply || m.replyAttachments?.length) ? [{
+          text: m.reply ?? '',
+          at: (m.status !== MsgStatus.FAILED && m.delivery?.at) || m.updatedAt || m.createdAt,
+          attachments: m.replyAttachments,
+          failed: m.status === MsgStatus.FAILED,
+          failureReason: m.failureReason,
+        }] : []);
       entries.forEach((entry, index) => {
         items.push({
           key: `${m.traceId}:reply:${index}`,
@@ -843,7 +928,7 @@ export function DetailPanel({
               </div>
               <div className="bubble__meta bubble__meta--out">
                 {m.delivery?.mode === 'mock' ? (
-                  <span className="chip chip--warn">演示发送（不会真的发出）</span>
+                  <span className="chip chip--warn">演示发送（未调用平台接口）</span>
                 ) : (
                   /* 没有投递记录的出站消息 = 你在手机/桌面客户端上直接发的（钉钉回声识别）。
                      早先这里只认 delivery.identity，导致「手机发的前几条有本人、后几条没有」，
@@ -858,6 +943,15 @@ export function DetailPanel({
         </Dropdown>
       );
     }
+
+    const latestReply = m.replies?.at(-1);
+    const failedReply = latestReply?.failed ? latestReply : undefined;
+    // 旧记录可能只有消息级附件。新记录用失败的那一次回复判断。
+    const retryAttachments = failedReply ? failedReply.attachments : (m.replyAttachments ?? m.attachments);
+    const retryBlockedByAttachments = Boolean(retryAttachments?.length);
+    const retryContent = (failedReply?.text ?? m.reply ?? '').trim();
+    const partialDelivery = m.partialDelivery ?? failedReply?.partialDelivery;
+    const canRetry = Boolean(retryContent && !retryBlockedByAttachments && !partialDelivery);
 
     return (
       <div key={m.traceId} className={isAnchor ? 'bubble-anchor' : undefined}>
@@ -876,7 +970,7 @@ export function DetailPanel({
             className="chat-alert"
             type="error"
             showIcon
-            message="发送失败（没有送达平台）"
+            message={partialDelivery ? '部分内容已受理' : '发送失败（没有送达平台）'}
             description={
               <div className="detail__fail">
                 <div className="detail__fail-reason">
@@ -891,17 +985,17 @@ export function DetailPanel({
                     icon={<ReloadOutlined />}
                     loading={sending}
                     disabled={!canRetry}
-                    onClick={() => void handleRetry()}
+                    onClick={() => void handleRetry(m, retryContent)}
                     data-testid="retry-send"
                   >
                     重试发送
                   </Button>
-                  <Button size="small" onClick={() => navigate(`/trace/${m.traceId}`)}>
+                  <Button size="small" onClick={() => setSettings('trace', m.traceId)}>
                     查看详细记录
                   </Button>
                   {!canRetry && (
                     <span className="detail__fail-hint">
-                      {retryBlockedByAttachments
+                      {partialDelivery ? '请核对原会话，只在回复框补发缺失内容' : retryBlockedByAttachments
                         ? '含附件的失败消息请在下方回复框重新附加文件后发送'
                         : '这条消息没有可重试的回复内容'}
                     </span>
@@ -937,13 +1031,15 @@ export function DetailPanel({
                 )}
               </div>
               <div className="bubble__meta">
+                {m.conversation?.type === 'group' && <strong>{m.sender.name}</strong>}
                 <span>{formatDateTime(m.createdAt)}</span>
                 {m.type !== 'text' && (
                   <span className="chip chip--type">{TYPE_LABEL[m.type]}</span>
                 )}
                 <MessagePriorityChip message={m} />
                 {m.dueAt && <span className="chip chip--type">截止 {formatDateTime(m.dueAt)}</span>}
-                {m.receivedAs && <IdentityTag role={m.receivedAs} action="receive" short />}
+                {isSimulatedMessage(m) ? <IdentityTag role="mock" action="receive" short />
+                  : m.receivedAs && <IdentityTag role={m.receivedAs} action="receive" short />}
                 <button
                   type="button"
                   className="bubble__reply-btn"
@@ -965,89 +1061,113 @@ export function DetailPanel({
 
   return (
     <div className="detail detail--workbench" data-testid="detail-panel">
-      <div className="wb">
-        <div className="wb__chat">
-          <header className="chat-head">
-            <div className="chat-head__lead">
-              {onToggleList && (
-                <Tooltip title={listCollapsed ? '展开会话列表' : '收起会话列表'}>
-                  <Button
-                    className="chat-head__icon"
-                    type="text"
-                    size="small"
-                    icon={listCollapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-                    onClick={onToggleList}
-                    aria-label={listCollapsed ? '展开会话列表' : '收起会话列表'}
-                  />
-                </Tooltip>
-              )}
-              <Button
-                className="chat-head__back"
-                type="text"
-                size="small"
-                icon={<ArrowLeftOutlined />}
-                onClick={() => navigate('/inbox')}
-                aria-label="返回列表"
-              />
-              <AvatarBadge
-                name={headerName}
-                platform={message.platform}
-                size={34}
-                {...(headerOutOnly ? { icon: <SendOutlined /> } : {})}
-              />
-              <div className="chat-head__who">
-                <div className="chat-head__name">
-                  <span className="chat-head__name-text" title={headerName}>
-                    {headerName}
-                  </span>
-                  <PlatformTag platform={message.platform} small />
-                  {message.conversation?.type === 'group' && (
-                    <span className="conv-row__tag">群</span>
-                  )}
-                </div>
-                <div className="chat-head__meta" title={message.externalId}>
-                  <span>{conversationLabel(message)}</span>
-                  <span className="chat-head__dot" aria-hidden="true">·</span>
-                  <span>{threadInboundCount} 条收到的消息</span>
-                  <span className="chat-head__dot" aria-hidden="true">·</span>
-                  <span>{formatDateTime(messages[messages.length - 1].createdAt)}</span>
-                </div>
+      <div className={`wb${!message.desktop && prefs.showAiDraft && showAiView ? ' wb--ai-view' : ''}`}>
+        <header className="chat-head">
+          <div className="chat-head__lead">
+            {onToggleList && (
+              <Tooltip title={listCollapsed ? '展开会话列表' : '收起会话列表'}>
+                <Button
+                  className="chat-head__icon"
+                  type="text"
+                  size="small"
+                  icon={listCollapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+                  onClick={onToggleList}
+                  aria-label={listCollapsed ? '展开会话列表' : '收起会话列表'}
+                />
+              </Tooltip>
+            )}
+            <Button
+              className="chat-head__back"
+              type="text"
+              size="small"
+              icon={<ArrowLeftOutlined />}
+              onClick={() => navigate('/inbox')}
+              aria-label="返回列表"
+            />
+            <AvatarBadge
+              name={headerName}
+              platform={message.platform}
+              size={34}
+              {...(headerOutOnly ? { icon: <SendOutlined /> } : {})}
+            />
+            <div className="chat-head__who">
+              <h2 className="chat-head__name">
+                <span className="chat-head__name-text" title={headerName}>
+                  {headerName}
+                </span>
+                <PlatformTag platform={message.platform} small />
+                {message.conversation?.type === 'group' && (
+                  <span className="conv-row__tag">群</span>
+                )}
+              </h2>
+              <div className="chat-head__meta">
+                <span>{threadInboundCount} 条收到的消息</span>
+                <span className="chat-head__dot" aria-hidden="true">·</span>
+                <time dateTime={messages[messages.length - 1].createdAt}>
+                  {formatDateTime(messages[messages.length - 1].createdAt)}
+                </time>
               </div>
             </div>
+          </div>
 
-            <div className="chat-head__tags">
-              <StatusBadge status={message.status} small />
-              <PrioritySelect message={priorityTarget} />
-              {message.needsReview && <span className="chip chip--warn">需人工确认</span>}
-              {message.done && <span className="chip chip--done">已完成</span>}
-              {message.receivedAs && <IdentityTag role={message.receivedAs} action="receive" />}
-            </div>
+          <div className="chat-head__actions">
+            <Tooltip title="标记为未读，会回到未读筛选">
+              <Button
+                className="chat-head__shortcut"
+                size="small"
+                type="text"
+                icon={<MailOutlined />}
+                onClick={handleMarkUnread}
+                aria-label="标为未读"
+              />
+            </Tooltip>
+            <Tooltip title="回复这个会话（R）">
+              <Button
+                className="chat-head__shortcut"
+                size="small"
+                type="text"
+                icon={<MessageOutlined />}
+                onClick={showReplyEditor}
+                aria-label="回复"
+              />
+            </Tooltip>
+            <Button
+              className="chat-head__shortcut chat-head__todo"
+              size="small"
+              type="text"
+              icon={<CheckSquareOutlined aria-hidden="true" />}
+              onClick={() => setTodoTarget(message)}
+            >
+              {message.type === 'todo' ? '编辑待办' : '转待办'}
+            </Button>
+            {!message.desktop && prefs.showAiDraft && (
+              <Button
+                className="chat-head__ai-toggle"
+                size="small"
+                aria-controls={aiPanelId}
+                aria-expanded={showAiView}
+                onClick={() => setShowAiView((visible) => !visible)}
+              >
+                {showAiView ? '返回会话' : 'AI 助手'}
+              </Button>
+            )}
+            <Dropdown menu={{ items: moreItems }} trigger={['click']} placement="bottomRight">
+              <Button size="small" type="text" icon={<MoreOutlined />} aria-label="更多操作" />
+            </Dropdown>
+          </div>
 
-            <div className="chat-head__actions">
-              <Tooltip title="标记为未读，会回到未读筛选">
-                <Button
-                  size="small"
-                  type="text"
-                  icon={<MailOutlined />}
-                  onClick={handleMarkUnread}
-                  aria-label="标为未读"
-                />
-              </Tooltip>
-              <Tooltip title="回复这个会话（R）">
-                <Button
-                  size="small"
-                  type="text"
-                  icon={<MessageOutlined />}
-                  onClick={focusComposer}
-                  aria-label="回复"
-                />
-              </Tooltip>
-              <Dropdown menu={{ items: moreItems }} trigger={['click']} placement="bottomRight">
-                <Button size="small" type="text" icon={<MoreOutlined />} aria-label="更多操作" />
-              </Dropdown>
-            </div>
-          </header>
+          <div className="chat-head__tags">
+            <StatusBadge status={message.status} small />
+            <PrioritySelect message={priorityTarget} />
+            {message.needsReview && <span className="chip chip--warn">需人工确认</span>}
+            {message.done && <span className="chip chip--done">已完成</span>}
+            {message.desktop ? <span className="chip">桌面会话 · {message.desktop.confirmedAt ? '本人确认' : '选取收录'}</span>
+              : isSimulatedMessage(message) ? <IdentityTag role="mock" action={isOut(message)?'send':'receive'} />
+              : message.receivedAs && <IdentityTag role={message.receivedAs} action="receive" />}
+          </div>
+        </header>
 
+        <div className="wb__chat">
           <div className="chat-scroll" ref={scrollRef} onScroll={handleChatScroll}>
             <div className="thread">
               {hiddenThreadItems > 0 && (
@@ -1061,6 +1181,11 @@ export function DetailPanel({
                   : renderMessage(item.m)
               ))}
 
+              {!replyTarget.desktop && !isOut(replyTarget) && <RelatedMessages key={replyTarget.traceId}
+                target={replyTarget} messages={state.messages ?? []} draft={text} onUse={next => {
+                  editDraft(next);
+                  showReplyEditor();
+                }} />}
               {/* 发送中的回复：立刻上屏，成功后被服务端 reply 接管，失败保留并给出重试 */}
               {pendingVisible && pendingReply && (
                 <div className="bubble-row bubble-row--out bubble-row--pending" data-testid="pending-reply">
@@ -1076,7 +1201,7 @@ export function DetailPanel({
                             size="small"
                             type="link"
                             loading={sending}
-                            onClick={() => void handleSend()}
+                            onClick={() => retryButton.current?.click()}
                           >
                             重发
                           </Button>
@@ -1091,98 +1216,25 @@ export function DetailPanel({
                   </div>
                 </div>
               )}
-
-              {/* 状态流转 + 消息信息：降级成可展开详情，不占阅读空间 */}
-              <details className="detail__more">
-                <summary>更多信息（状态流转 / 会话 / 平台消息编号 / 消息编号 / 发送方式）</summary>
-                <dl className="meta-grid">
-                  <div>
-                    <dt>发送人</dt>
-                    <dd>
-                      {message.sender.name}（{message.sender.id}）
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>平台</dt>
-                    <dd>{platformMeta(message.platform).name}</dd>
-                  </div>
-                  <div>
-                    <dt>会话</dt>
-                    <dd title={message.conversation ? `会话 ID：${message.conversation.id}` : undefined}>
-                      {conversationLabel(message)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>类型</dt>
-                    <dd>{TYPE_LABEL[message.type]}</dd>
-                  </div>
-                  <div>
-                    <dt>平台消息编号</dt>
-                    <dd className="mono">{message.externalId}</dd>
-                  </div>
-                  <div>
-                    <dt>创建时间</dt>
-                    <dd>{formatDateTime(message.createdAt)}</dd>
-                  </div>
-                  <div>
-                    <dt>更新时间</dt>
-                    <dd>{formatDateTime(message.updatedAt)}</dd>
-                  </div>
-                  <div>
-                    <dt>接收身份</dt>
-                    <dd
-                      title={
-                        message.receivedAs
-                          ? '这条消息进入 LinkHub 时实际使用的身份'
-                          : '这条消息未记录接收身份（Mock / 演示消息或旧数据），不冒充真实接收'
-                      }
-                    >
-                      {message.receivedAs ? (
-                        <IdentityTag role={message.receivedAs} action="receive" />
-                      ) : (
-                        '—'
-                      )}
-                    </dd>
-                  </div>
-                  <div className="meta-grid__wide">
-                    <dt>发送方式</dt>
-                    <dd title={delivery.kind === 'none' ? undefined : delivery.text}>
-                      {delivery.kind === 'none' ? (
-                        '—'
-                      ) : (
-                        <Tag color={delivery.kind === 'mock' ? 'warning' : 'success'}>{delivery.text}</Tag>
-                      )}
-                    </dd>
-                  </div>
-                  <div className="meta-grid__wide">
-                    <dt>消息编号（技术用）</dt>
-                    <dd className="mono">
-                      {message.traceId}（{shortTrace(message.traceId)}）
-                    </dd>
-                  </div>
-                </dl>
-                <div className="detail__more-flow">
-                  <StatusFlow status={message.status} />
-                  <StatusActions message={message} />
-                </div>
-              </details>
             </div>
           </div>
 
           <footer className="chat-foot">
-            {replyIdentity && (
+            {!replyTarget.desktop && (replyIdentity || todoReplyTarget) && (
               <div className="composer__identity" data-testid="reply-identity">
-                <span className="composer__identity-label">本次回复</span>
+                <span className="composer__identity-label">{todoReplyTarget ? '回复此待办' : '本次回复'}</span>
                 {/* 回复不提供身份切换：一律跟随后端平台策略（用户要换身份去「新建发送」）。
                     这里只如实显示这次会以哪个身份发出。 */}
-                <Tooltip title={replyIdentityHint || undefined}>
-                  <span>
-                    <IdentityTag role={replyIdentity} action="send" />
-                  </span>
-                </Tooltip>
+                {replyIdentity && (
+                  <Tooltip title={replyIdentityHint || undefined}>
+                    <span>
+                      <IdentityTag role={replyIdentity} action="send" />
+                    </span>
+                  </Tooltip>
+                )}
               </div>
             )}
-            <ReplyComposer
+            {replyTarget.desktop ? <DesktopReply key={replyTarget.traceId} source={replyTarget} /> : <ReplyComposer
               message={replyTarget}
               value={text}
               sending={sending}
@@ -1196,27 +1248,115 @@ export function DetailPanel({
                 }
                 : {})}
               onClearQuote={() => setQuoteTarget(null)}
-              onChange={setText}
+              onChange={editDraft}
+              submitRef={retryButton}
               onSend={handleSend}
-            />
+            />}
           </footer>
         </div>
 
-        {prefs.showAiDraft && (
-          <AiSuggestion
-            message={message}
-            onUseDraft={(draft) => {
-              setText(draft);
-              focusComposer();
-            }}
-onRegenerate={() => void handleRegenerate()}
-            regenerating={regenerating}
-            onCopyBody={() => void copyBody()}
-            onMarkRead={() => void (message.readAt ? handleMarkUnread() : handleMarkRead())}
-            onMarkDone={message.done ? undefined : () => void handleDone()}
-            onTrace={() => navigate(`/trace/${message.traceId}`)}
+        {!message.desktop && prefs.showAiDraft && (
+          <div id={aiPanelId} className="wb__ai">
+            <AiSuggestion
+              message={message}
+              onUseDraft={(draft) => {
+                editDraft(draft);
+                showReplyEditor();
+              }}
+              onRegenerate={() => void handleRegenerate()}
+              regenerating={regenerating}
+              onCopyBody={() => void copyBody()}
+              onMarkRead={() => void (message.readAt ? handleMarkUnread() : handleMarkRead())}
+              onMarkDone={message.done ? undefined : () => void handleDone()}
+              onTrace={() => setSettings('trace', message.traceId)}
+              onReviewTodo={() => setTodoTarget(message)}
+            />
+          </div>
+        )}
+        {todoTarget && (
+          <TodoEditor
+            message={todoTarget}
+            onSave={(draft) => store.markTodo(todoTarget.traceId, draft)}
+            onClose={() => setTodoTarget(null)}
           />
         )}
+        <Modal
+          title="消息信息"
+          open={messageInfoOpen}
+          footer={null}
+          onCancel={() => setMessageInfoOpen(false)}
+        >
+          <dl className="meta-grid">
+            <div>
+              <dt>发送人</dt>
+              <dd>
+                {message.sender.name}（{message.sender.id}）
+              </dd>
+            </div>
+            <div>
+              <dt>平台</dt>
+              <dd>{platformMeta(message.platform).name}</dd>
+            </div>
+            <div>
+              <dt>会话</dt>
+              <dd title={message.conversation ? `会话 ID：${message.conversation.id}` : undefined}>
+                {conversationLabel(message)}
+              </dd>
+            </div>
+            <div>
+              <dt>类型</dt>
+              <dd>{TYPE_LABEL[message.type]}</dd>
+            </div>
+            <div>
+              <dt>平台消息编号</dt>
+              <dd className="mono">{message.externalId}</dd>
+            </div>
+            <div>
+              <dt>创建时间</dt>
+              <dd>{formatDateTime(message.createdAt)}</dd>
+            </div>
+            <div>
+              <dt>更新时间</dt>
+              <dd>{formatDateTime(message.updatedAt)}</dd>
+            </div>
+            <div>
+              <dt>接收身份</dt>
+              <dd
+                title={
+                  message.receivedAs
+                    ? '这条消息进入 LinkHub 时实际使用的身份'
+                    : '这条消息未记录接收身份（Mock / 演示消息或旧数据），不冒充真实接收'
+                }
+              >
+                {isSimulatedMessage(message) ? <IdentityTag role="mock" action={isOut(message)?'send':'receive'} /> : message.receivedAs ? (
+                  <IdentityTag role={message.receivedAs} action="receive" />
+                ) : (
+                  '—'
+                )}
+              </dd>
+            </div>
+            <div className="meta-grid__wide">
+              <dt>发送方式</dt>
+              <dd title={delivery.kind === 'none' ? undefined : delivery.text}>
+                {delivery.kind === 'none' ? (
+                  '—'
+                ) : (
+                  <Tag color={delivery.kind === 'mock' ? 'warning' : 'success'}>{delivery.text}</Tag>
+                )}
+              </dd>
+            </div>
+            <div className="meta-grid__wide">
+              <dt>消息编号（技术用）</dt>
+              <dd className="mono">
+                {message.traceId}（{shortTrace(message.traceId)}）
+              </dd>
+            </div>
+          </dl>
+          <div className="detail__more-flow">
+            <StatusFlow status={message.status} />
+            <StatusActions message={message} />
+          </div>
+        </Modal>
         <ForwardModal
           message={forwardTarget ?? message}
           open={forwardOpen}

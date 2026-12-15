@@ -17,7 +17,10 @@ import {
   type TodoDraft,
   type UnifiedMessage,
 } from '@unimsg/shared';
-import { modeOf } from '../config';
+import { identityChannelsReal } from './identity';
+import { accountIsolationEnabled, platformAccountOwner } from './platformAccountIsolation';
+import { usableIsolatedMail } from './isolatedMailAccounts';
+import { dingtalkAccountReady } from './dingtalkAccounts';
 
 /** 附件/主动发送请求不合法：路由层据此回 400，而不是混进 500 或静默丢文件 */
 export class InvalidOutboundRequest extends Error {
@@ -182,6 +185,18 @@ export function normalizeCompose(raw: unknown): ComposeRequest {
     ? v.conversationType
     : undefined;
 
+  let dingtalkRecipient: ComposeRequest['dingtalkRecipient'];
+  if (v.dingtalkRecipient !== undefined) {
+    const recipient = v.dingtalkRecipient as Partial<NonNullable<ComposeRequest['dingtalkRecipient']>> | null;
+    const id = typeof recipient?.id === 'string' ? recipient.id.trim() : '';
+    if (platform !== Platform.DINGTALK || conversationType !== 'p2p'
+      || !id || id.length > 512
+      || (recipient?.type !== 'userId' && recipient?.type !== 'openDingTalkId')) {
+      throw new InvalidOutboundRequest('钉钉单聊收件人需要有效的 userId 或 openDingTalkId');
+    }
+    dingtalkRecipient = { id, type: recipient.type };
+  }
+
   // 目标会话名（可选）：主动发送时后端拿不到名字，用前端选择器的显示名补齐
   const conversationTitle = typeof v.conversationTitle === 'string'
     ? v.conversationTitle.trim().slice(0, 64)
@@ -220,6 +235,7 @@ export function normalizeCompose(raw: unknown): ComposeRequest {
     platform: platform as Platform,
     ...(conversationId ? { conversationId } : {}),
     ...(conversationType ? { conversationType } : {}),
+    ...(dingtalkRecipient ? { dingtalkRecipient } : {}),
     ...(conversationTitle ? { conversationTitle } : {}),
     ...(mailAccount ? { mailAccount } : {}),
     ...(identity ? { identity } : {}),
@@ -246,9 +262,13 @@ const FILE_NOTES: Partial<Record<Platform, string>> = {
 
 /** 各平台当前发送能力（含本次实际通道，供前端展示与按钮禁用判断） */
 export function sendCapabilities(): SendCapabilities[] {
-  return Object.values(Platform).map((platform) => ({
+  const isolated = accountIsolationEnabled();
+  const platforms = isolated ? [Platform.DINGTALK, Platform.MAIL] : Object.values(Platform);
+  return platforms.map((platform) => ({
     platform,
-    mode: modeOf(platform),
+    mode: (isolated
+      ? (platform === Platform.DINGTALK ? dingtalkAccountReady() : usableIsolatedMail(platformAccountOwner()).length > 0)
+      : identityChannelsReal(platform)) ? 'real' : 'mock',
     text: true,
     file: true,
     maxFiles: FILE_LIMITS.maxFiles,

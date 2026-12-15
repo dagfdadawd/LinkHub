@@ -166,6 +166,21 @@ test('普通成员写机器级接口仍 403；读接口放行（wechat/pull、au
       assert.match(pull.json.error, /只有.*主人/, '要给出可操作提示：换主人账号');
       assert.doesNotMatch(pull.json.error, /连不上本机 RPA 桥/, '守卫应在路由逻辑之前就拒绝');
 
+      for (const path of ['/api/feishu/readiness', '/api/feishu/oauth/start', '/api/dingtalk/personal/login',
+        '/api/dingtalk/personal/logout', '/api/mail/accounts', '/api/desktop']) {
+        const privateCheck = await request(base, 'POST', path, member, {});
+        assert.equal(privateCheck.status, 403, '普通成员不能启动授权或变更接入 ' + path);
+      }
+
+      const configUpdate = await request(base, 'PUT', '/api/app-config', member, { modes: { wechat: 'real' } });
+      assert.equal(configUpdate.status, 403, '成员不能开启机器主人的真实微信通道');
+
+      for (const data of [{ identity: { dingtalk:'user' } }, { llm:{provider:'mock'} }, { modes:{feishu:'mock'} }]) {
+        const write = await request(base, 'PUT', '/api/app-config', member, data);
+        assert.equal(write.status,403,'全局设置只允许主人修改');
+      }
+      const importRow = await request(base, 'POST', '/api/ingest', member, { platform:'feishu', externalId:'sample', body:'测试' });
+      assert.equal(importRow.status,403,'成员不能替主人导入平台消息');
       const createRule = await request(base, 'POST', '/api/auto-rules', member, { replyText: '成员不该建的规则' });
       assert.equal(createRule.status, 403, '成员不能用机器主人的账号外发自动回复');
       assert.equal(createRule.json.ok, false);

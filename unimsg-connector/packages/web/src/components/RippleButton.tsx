@@ -20,9 +20,11 @@ export function RippleButton({
   variant = 'solid',
   onPointerDown,
   onKeyDown,
+  buttonRef,
   ...rest
 }: ButtonHTMLAttributes<HTMLButtonElement> & {
   loading?: boolean;
+  buttonRef?: React.Ref<HTMLButtonElement>;
   variant?: 'solid' | 'soft';
 }) {
   const [waves, setWaves] = useState<Wave[]>([]);
@@ -73,6 +75,7 @@ export function RippleButton({
 
   return (
     <button
+      ref={buttonRef}
       {...rest}
       type={rest.type ?? 'button'}
       className={`ripple-btn ripple-btn--${variant}${className ? ` ${className}` : ''}`}

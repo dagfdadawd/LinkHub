@@ -274,18 +274,29 @@ describe('AppConfigModal 保存结果判定（二轮审计 P1-2）', () => {
     );
   });
 
-  it('微信 RPA：网站内可把模式切到 real，不需要手改 .env', async () => {
+  it('连接微信：一次操作切换模式并启动辅助程序，显示 4.x 导入指引', async () => {
+    hoisted.store.saveAppConfig.mockResolvedValue({
+      saved: true,
+      restartRequired: false,
+      hotApplied: true,
+      changedKeys: ['modes.wechat'],
+    });
+    hoisted.store.startWechatBridge.mockResolvedValue({
+      started: true,
+      managed: true,
+      bridge: { reachable: true, mode: 'rpa', receiveMode: 'pull' },
+    });
     const user = userEvent.setup();
     renderModal();
-    await user.click(await screen.findByRole('tab', { name: '微信（RPA）' }));
-    const mode = await screen.findByLabelText('运行模式');
-    fireEvent.mouseDown(mode);
-    await user.click(await screen.findByText('真实操作微信（real）'));
-    fireEvent.click(screen.getByRole('button', { name: '保存配置' }));
+    await user.click(await screen.findByRole('tab', { name: '微信' }));
+    expect(screen.getByLabelText('运行模式')).not.toBeVisible();
+    await user.click(screen.getByRole('button', { name: '连接微信' }));
 
     await waitFor(() =>
       expect(hoisted.store.saveAppConfig).toHaveBeenCalledWith({ modes: { wechat: 'real' } }),
     );
+    expect(hoisted.store.startWechatBridge).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText(/收件箱顶部的「导入微信聊天」/)).toBeVisible();
   });
 });
 

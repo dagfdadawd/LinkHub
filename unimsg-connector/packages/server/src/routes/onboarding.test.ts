@@ -26,7 +26,7 @@ after(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-test('GET /api/onboarding：Bearer 鉴权 + 4 步聚合 + dws 来源 + 无任何密钥', async () => {
+test('GET /api/onboarding：Bearer 鉴权 + 5 步聚合 + dws 来源 + 无任何密钥', async () => {
   const dir = tempDir();
   process.env.DWS_BIN = `node ${FAKE_DWS}`;
   process.env.FAKE_DWS_STATE_FILE = join(dir, 'fake-dws-state.json');

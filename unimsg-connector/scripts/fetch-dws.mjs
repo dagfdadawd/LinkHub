@@ -16,9 +16,10 @@
  * 失败一律中文提示并 exit 1；不写入任何凭据、不触碰用户登录态。
  */
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -242,11 +243,21 @@ async function main() {
   try {
     const target = await resolveDownloadTarget();
     await download(target, archive);
+    const expected = process.env.DWS_DOWNLOAD_SHA256?.trim().toLowerCase() ||
+      (VERSION === DEFAULT_VERSION && IS_WIN ? '0b19acdea1ca7468f13f5d0c5bebf6b4ee4019e9b7b7d82f09b19c0819e60021' : '');
+    if (expected && createHash('sha256').update(readFileSync(archive)).digest('hex') !== expected)
+      fail('dws 下载包与指定版本校验值不符，未安装。');
     info('解压中…');
     extract(archive, extractDir);
     const found = findDws(extractDir);
     if (!found) {
       fail(`压缩包里没找到 ${EXE_NAME}。`, `已解压到 ${extractDir}，请检查下载地址是否为 dws 官方 release 资产。`);
+    }
+    // 先验证新文件。保留上游随包提供的许可与声明。
+    const version = verify(found);
+    for (const file of ['LICENSE','NOTICE']) {
+      const source = join(dirname(found), file);
+      if (existsSync(source)) copyFileSync(source,join(DEST_DIR,'dws-'+file+'.txt'));
     }
     // 覆盖安装：先删旧文件（Windows 上正在运行的 exe 可能被占用 → 给中文提示）
     if (existsSync(destExe)) {
@@ -265,7 +276,6 @@ async function main() {
         spawnSync('chmod', ['755', destExe]);
       } catch { /* 忽略：非致命 */ }
     }
-    const version = verify(destExe);
     info(`✓ dws 已安装到 ${destExe}（版本 ${version}）`);
     info('后续无需改 .env：server 会自动发现 tools/ 下的 dws（/api/onboarding 的 dws.source=tools）。');
     info('下一步：打开 LinkHub →「平台账号 / 连接账号」→ 钉钉 →「用浏览器登录（推荐）」。');

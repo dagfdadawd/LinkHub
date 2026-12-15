@@ -8,7 +8,7 @@
  * - 收：RPA 桥读到微信消息后 POST /api/webhook/wechat，走标准 webhook 链路
  *   （verify → receive → svc.ingestUnified），本文件的 verify/receive 负责验签与映射。
  * - 发：connector.send() 在 mock 模式走 mockSend（如实标注"模拟发送"）；
- *   real 模式把内容 POST 给本地 RPA 桥的 /send，**核对桥回执的 mode === 'rpa'** 才回
+ *   real 模式把内容交给本地 RPA 桥，**核对桥回执的 mode === 'rpa'** 才回
  *   mode='real'——桥若在 mock 模式（它也会回 ok:true），这里直接抛错，绝不把"没碰微信"
  *   写成真实送达。
  * - 桥不可达 / 返回失败时抛错，由中枢写入 failed，**绝不静默假装成功**。
@@ -33,7 +33,7 @@ import { postJson } from './real';
 /**
  * RPA 覆盖的事件种类（写文档用）：
  * - message：读到的新消息（入站，桥 → webhook）
- * - send   ：回写发送（出站，connector → 桥 /send）
+ * - send   ：回写发送（出站，connector → 桥 /send/confirm-recipient）
  */
 export const WECHAT_EVENT_KINDS = ['message', 'send'] as const;
 
@@ -71,6 +71,8 @@ export interface WechatRawAttachment {
 }
 
 export interface WechatRawEvent {
+  importedHistory?: boolean;
+  importedExcerpt?: boolean;
   /** 微信消息唯一 ID（桥可用 时间戳+发送方+内容 生成），作为幂等键 */
   externalId?: string;
   messageId?: string;
@@ -136,6 +138,22 @@ export function receive(raw: unknown): UnifiedMessage {
 
   const externalId = (src.externalId || src.messageId || '').trim();
   const text = typeof src.text === 'string' ? src.text : typeof src.body === 'string' ? src.body : '';
+  // 无法可靠分辨收发双方的原文不是一条待回复的聊天消息。标题仅用作归档标签，
+  // 单独生成本地只读会话，防止与同名真实会话合并、被自动选作收件人或引用对象。
+  if (src.importedExcerpt === true) {
+    const traceId = genTraceId();
+    const title = (src.conversation || src.conversationName || '').trim();
+    const now = new Date().toISOString();
+    const importedAt = normalizeAt(src.at) ?? now;
+    return {
+      traceId, platform: Platform.WECHAT, externalId,
+      importedHistory: true, importedExcerpt: true,
+      sender: { name: '发送人未知', id: 'wechat-imported-excerpt' },
+      conversation: { id: 'wechat-excerpt:' + traceId, title, type: src.conversationType === 'group' ? 'group' : 'p2p' },
+      type: 'text', body: text, status: MsgStatus.RECEIVED,
+      createdAt: importedAt, updatedAt: now, readAt: now,
+    };
+  }
   const name = (src.from || src.senderName || '微信好友').trim();
   const attachments = toAttachments(src);
   const type = src.type === 'image' || src.type === 'file' || attachments?.length ? 'file' : inferType(text);
@@ -157,6 +175,7 @@ export function receive(raw: unknown): UnifiedMessage {
   return {
     traceId: genTraceId(),
     platform: Platform.WECHAT,
+    ...(src.importedHistory === true ? { importedHistory: true as const } : {}),
     // 不臆造 ID：缺失时留空，交给 ingestUnified 按「缺 externalId」拒收（400），
     // 否则每条缺 ID 的事件都会拿到不同随机键，幂等去重形同虚设。
     externalId,
@@ -207,6 +226,9 @@ export function convert(msg: UnifiedMessage, attachments: OutboundAttachment[] =
 
 /** 统一消息 → 微信桌面端（经本地 RPA 桥） */
 export async function send(msg: UnifiedMessage, attachments: OutboundAttachment[] = []): Promise<SendResult> {
+  if (msg.importedExcerpt || msg.conversation?.id.startsWith('wechat-excerpt:')) {
+    throw noRetry(new Error('微信原文摘录为只读，不能作为收件人或发送来源。'));
+  }
   const payload = convert(msg, attachments);
 
   // Mock：本地模拟，绝不外呼，如实标注
@@ -215,11 +237,17 @@ export async function send(msg: UnifiedMessage, attachments: OutboundAttachment[
   }
 
   // real：交给本地 RPA 桥模拟键鼠。桥不可达/失败一律抛错，不伪装成功。
+  // 旧桥的 /send/confirmed 在 3.x 上会直接发送，使用新入口确保每个版本都等待确认。
+  const confirmationUrl = `${bridgeUrl()}/send/confirm-recipient`;
   let res: any;
   try {
-    res = await postJson(`${bridgeUrl()}/send`, payload);
+    // 桥会等待用户确认收件人，20 秒后自动取消。
+    res = await postJson(confirmationUrl, payload, {}, Math.max(config.platformTimeoutMs, 45_000));
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e);
+    if (detail.startsWith(`${confirmationUrl} HTTP 404:`)) {
+      throw noRetry(new Error('微信辅助程序版本过旧。请重启 LinkHub 和微信辅助程序后再发送。'));
+    }
     // RPA 不是幂等操作：重试可能把同一条文本/文件再发一遍。
     throw noRetry(new Error(`微信 RPA 发送失败（请确认 RPA 桥已启动、微信桌面端已登录）：${detail}`));
   }

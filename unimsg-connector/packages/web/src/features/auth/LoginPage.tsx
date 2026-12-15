@@ -111,7 +111,10 @@ export function LoginPage() {
     api
       .authStatus()
       .then((next) => {
-        if (alive) setStatus(next);
+        if (alive) {
+          setStatus(next);
+          if (next.reviewServer && !form.getFieldValue('username')) form.setFieldsValue({ username: 'reviewer' });
+        }
       })
       .catch(() => undefined);
     return () => {
@@ -281,13 +284,13 @@ export function LoginPage() {
 
         <header className="auth-head">
           <h1 className="auth-title">
-            {mode === 'login' ? '登录' : mode === 'register' ? '创建账号' : '重置密码'}
+            {status?.reviewServer ? 'LinkHub 评审登录' : mode === 'login' ? '登录' : mode === 'register' ? '创建账号' : '重置密码'}
           </h1>
           <p className="auth-sub">
             {mode === 'login'
               ? addMode
                 ? '再登一个账号，之后在侧栏账号菜单里一点就切'
-                : '用你的账号登录，继续处理多平台消息'
+                : status?.reviewServer ? '请输入参赛团队提供的评审密码。请仅填写测试数据。' : '用你的账号登录，继续处理多平台消息'
               : mode === 'register'
                 ? '注册后即可统一收发飞书、钉钉、邮箱的消息'
                 : '用注册时保存的恢复码重置密码，不需要旧密码'}
@@ -295,7 +298,7 @@ export function LoginPage() {
         </header>
 
         <div
-          className="auth-tabs"
+          className="auth-tabs" style={status?.reviewServer ? { display: 'none' } : undefined}
           role="tablist"
           aria-label="登录或注册"
           data-active={mode === 'reset' ? 'none' : mode}

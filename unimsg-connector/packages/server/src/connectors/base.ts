@@ -31,6 +31,8 @@ export const sentBox: Record<string, unknown[]> = {
 };
 
 export function mockSend(platform: Platform, payload: unknown): { ok: boolean; mode: 'mock' } {
+  // 访客的内容只能在各自的临时会话内，不留全局的模拟发件副本。
+  if (process.env.LINKHUB_VISITOR === '1') return { ok: true, mode: 'mock' };
   sentBox[platform].push({ at: new Date().toISOString(), payload });
   // 日志不打正文/接收人（避免演示日志被转发时泄露消息内容）；完整 payload 仍保留在 sentBox，前端/回放可见
   let size = 0;
@@ -45,6 +47,30 @@ export function mockSend(platform: Platform, payload: unknown): { ok: boolean; m
 
 export function verifyMock(sig: string): boolean {
   return sig === 'mock' || sig.startsWith('dev');
+}
+
+export class PartialSendError extends Error {
+  readonly noRetry = true;
+
+  constructor(readonly accepted: number, readonly total: number, cause: unknown) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    super(`平台已受理 ${accepted}/${total} 项，后续发送失败。请核对会话，只补发缺失内容。${reason}`, { cause });
+    this.name = 'PartialSendError';
+  }
+}
+
+/** 多段顺序投递。一旦有内容成功，整笔重试会重复发送先前的内容。 */
+export async function sendMessageParts(parts: Array<() => Promise<void>>): Promise<void> {
+  let accepted = 0;
+  try {
+    for (const send of parts) {
+      await send();
+      accepted += 1;
+    }
+  } catch (error) {
+    if (accepted === 0) throw error;
+    throw new PartialSendError(accepted, parts.length, error);
+  }
 }
 
 /** 是否走本地模拟（各连接器统一从这里取，禁止再读全局开关） */

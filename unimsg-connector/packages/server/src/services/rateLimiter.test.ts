@@ -68,7 +68,7 @@ test('指定配额的平台按配额节流，未配置配额的平台用全局�
   assert.ok(waited >= 25, `第 2 次发送应被钉钉配额卡住等补充（实际 ${waited}ms）`);
   assert.ok(waited < 300, `等待不应超过 300ms（实际 ${waited}ms）`);
 
-  // 未配置配额的企微走全局默认（又大又快）：连发 10 次都不应被钉钉的配额拖慢
+  // 未单独配置配额的微信走全局默认（又大又快）：连发 10 次都不应被钉钉的配额拖慢
   const t0 = Date.now();
   for (let i = 0; i < 10; i += 1) {
     await limiter.send(Platform.WECHAT, ok);

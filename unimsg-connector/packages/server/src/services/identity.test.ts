@@ -28,6 +28,8 @@ import {
   warmIdentityProbes,
 } from './identity';
 import { makeTempDir } from '../utils/tempDir';
+import { listDirectory, resetDirectoryCache } from './contactDirectory';
+import { sendCapabilities } from './outbound';
 
 const FAKE_DWS = fileURLToPath(new URL('../../../../scripts/fake-dws.mjs', import.meta.url));
 const dirs: string[] = [];
@@ -205,6 +207,28 @@ test('钉钉「仅本人身份」：auto 无机器人凭据 + DINGTALK_IDENTITY=
   assert.doesNotThrow(() => assertIdentityUsable(Platform.DINGTALK, 'user'));
 });
 
+test('钉钉无机器人时，已授权本人仍能查人员和群。改显式模拟后不能继续读取缓存', async () => {
+  const p = Platform.DINGTALK;
+  process.env.FAKE_DWS_STATE_FILE = join(tempDir(), 'state.json');
+  process.env.FAKE_DWS_AUTHENTICATED = 'true';
+  config.identity.dingtalk.bin = 'node "' + FAKE_DWS + '"';
+  config.identity.dingtalk.policy = 'user';
+  setRuntime(p, {mode:'mock',policy:'auto',configured:false,canSend:false,canReceive:false});
+  resetDirectoryCache();
+  try {
+    assert.equal(sendCapabilities().find(x=>x.platform===p)?.mode,'real');
+    const dir=await listDirectory(p);
+    assert.deepEqual(dir.items.map(row=>row.type),['p2p','group']);
+    const result=await listDirectory(p,'周宁');
+    assert.deepEqual(result.items[0]?.dingtalkRecipient,{id:'fake-open-zhou', type:'openDingTalkId'});
+    assert.equal(result.items.length,1);
+    setRuntime(p,{policy:'mock'});
+    assert.equal(sendCapabilities().find(x=>x.platform===p)?.mode,'mock');
+    assert.deepEqual((await listDirectory(p)).items,[]);
+    assert.deepEqual((await listDirectory(p,'周宁')).items,[]);
+  } finally { resetDirectoryCache(); }
+});
+
 test('钉钉显式 mock 时「仅本人身份」例外不触发（绝不外呼）', async () => {
   const dir = tempDir();
   process.env.FAKE_DWS_STATE_FILE = join(dir, 'state.json');
@@ -318,7 +342,7 @@ test('NEW-P2-3 机器人不可用提示：本人未连接时引导先连接，�
     () => assertIdentityUsable(Platform.DINGTALK, 'bot'),
     (e: unknown) => e instanceof IdentityUnavailableError
       && /机器人通道当前不可用/.test(e.message)
-      && /先在「平台账号」页连接本人身份/.test(e.message)
+      && /先在「连接账号」页连接本人身份/.test(e.message)
       && !/或改用 identity=user 以本人身份发送/.test(e.message),
   );
 

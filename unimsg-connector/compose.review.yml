@@ -1,0 +1,45 @@
+# 启动独立的评审实例。标准版另用 docker-compose.yml。此实例不读 .env 中的第三方账号。
+name: linkhub-evaluation
+services:
+  app:
+    image: linkhub-finals:1.2.0-r3
+    build: .
+    restart: unless-stopped
+    environment:
+      LINKHUB_REVIEW_SERVER: '1'
+      LINKHUB_DESKTOP_ASSIST: 'off'
+      LINKHUB_SKIP_ENV_FILE: 'true'
+      NODE_ENV: production
+      SERVER_HOST: 0.0.0.0
+      SERVER_PORT: '3001'
+      AUTH_REQUIRE_LOGIN: 'true'
+      AUTH_REGISTRATION: closed
+      FEISHU_MODE: mock
+      DINGTALK_MODE: mock
+      WECHAT_MODE: mock
+      MAIL_MODE: mock
+      MAIL_ENABLED: 'false'
+      OCR_PROVIDER: mock
+      LLM_PROVIDER: mock
+      STORAGE: sqlite
+      DATA_DIR: /app/data
+      WEB_DIST: /app/packages/web/dist
+      MAX_UPLOAD_MB: '24'
+      TZ: Asia/Shanghai
+    secrets:
+      - review_password
+    volumes:
+      - review-data:/app/data
+    ports:
+      - "127.0.0.1:${REVIEW_PORT:-3088}:3001"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+secrets:
+  review_password:
+    file: ./review-secrets/reviewer.txt
+volumes:
+  review-data:

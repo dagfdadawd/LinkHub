@@ -35,14 +35,20 @@ import type {
   DingtalkPersonalStatus,
 } from '../../services/api';
 import { store } from '../../store';
+import { ApiError } from '../../services/httpApi';
+import { DingTalkAuthSteps, DingTalkSelfTest } from './DingTalkAuthSteps';
+
+function isOwnerRequired(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 403 && error.message.includes('主人账号');
+}
 
 /** dws 官方 release 下载页（Windows 用户下载 dws.exe；官方也提供脚本/npm 等多通道，这里只引导最直观的下载） */
 export const DWS_DOWNLOAD_URL = 'https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/releases';
 /** 已下载 dws.exe 时的 .env 写法示例（复制到 .env 后重启后端） */
-export const DWS_BIN_EXAMPLE = 'DWS_BIN=C:\\Users\\<你的用户名>\\.local\\bin\\dws.exe';
+export const DWS_BIN_EXAMPLE = 'DWS_BIN=C:\\Tools\\dws.exe';
 
 /** 授权成功后的统一 toast（docs 与本文件保持一致） */
-export const DINGTALK_SUCCESS_TOAST = '钉钉本人身份已连接，后续消息将以本人身份收发';
+export const DINGTALK_SUCCESS_TOAST = '钉钉本人授权完成，请在「连接账号 → 钉钉」核对收发状态。';
 
 /** 设备码模式的有效期说明（避免用户继续输入过期码） */
 export const DEVICE_CODE_TTL_HINT =
@@ -150,23 +156,12 @@ function formatExpiry(value?: string): string {
   return date.toLocaleString('zh-CN', { hour12: false });
 }
 
-/** 为什么需要登录：普通用户最关心的三句话 */
+/** 本人授权与管理员审批是两件事。 */
 function WhyLogin() {
   return (
-    <ul className="personal-modal__why">
-      <li>
-        <strong>不用把机器人拉进群</strong>：登录后，消息以你自己的钉钉账号接收（私聊 / @我），
-        回复也以你本人发出。
-      </li>
-      <li>
-        <strong>登录用的是本机的钉钉官方工具</strong>：授权在钉钉官方页面完成，LinkHub 只读取
-        「已登录 / 未登录」状态，不接触你的密码。
-      </li>
-      <li>
-        <strong>随时可回退</strong>：不登录或退出后，消息会自动走机器人通道兜底；如果部署时
-        固定成「只用机器人」，则不登录也能照常收发。
-      </li>
-    </ul>
+    <div className="personal-modal__hint">
+      用本人的钉钉账号登录，不用创建应用。只在钉钉官方页确认权限，LinkHub 不接触你的密码。
+    </div>
   );
 }
 
@@ -174,6 +169,7 @@ export function PersonalIdentityModal({
   open,
   identity,
   mockMode = false,
+  deviceOnly = false,
   autoStart,
   onClose,
   onRefresh,
@@ -189,6 +185,7 @@ export function PersonalIdentityModal({
    * 白号允许直接登录本人账号（后端不禁），登录后还需启用「仅用本人身份」才会真实收发。
    */
   mockMode?: boolean;
+  deviceOnly?: boolean;
   /** 打开后自动发起登录（连接账号页「用钉钉本人账号登录（推荐）」一登即用） */
   autoStart?: 'browser' | 'device';
   onClose: () => void;
@@ -208,6 +205,7 @@ export function PersonalIdentityModal({
   const [active, setActive] = useState<ActiveLogin>();
   const [startingMode, setStartingMode] = useState<LoginMode>();
   const [error, setError] = useState('');
+  const [ownerRequired, setOwnerRequired] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [popupBlocked, setPopupBlocked] = useState(false);
@@ -226,15 +224,26 @@ export function PersonalIdentityModal({
   const user = identity?.user;
   const linked = Boolean(user?.linked);
   const canLink = Boolean(user?.canLink);
-  const unavailable = Boolean(user) && !user?.linked && !canLink;
+  /**
+   * 「不能登录」的两种完全不同的原因，必须分开处理：
+   *  - toolMissing=true：真的探测过、本机确实没装登录工具 → 才引导下载；
+   *  - 否则（演示模式下压根没探测 / 探测中）：登录工具通常随包已好，
+   *    界面绝不能说「没装工具，去 GitHub 下载」——那是把人推去装一个已经装好的东西。
+   */
+  const toolMissing = user?.toolMissing === true;
+  /**
+   * 「还没探测」不等于「不能登录」：白号（钉钉演示模式）下服务端不探测 dws，canLink 为 false，
+   * 但后端登录接口并不禁止。以前这里把人送去 4 步「启用仅用本人身份」，多绕一圈。
+   * 现在只要不是「真的探测过且没装工具」，就直接给登录入口；登录成功后后端自动启用本人身份。
+   */
+  const [probeMissing, setProbeMissing] = useState(false);
+  const canTryLogin = Boolean(user) && !user?.linked && (canLink || !toolMissing);
 
   // 给「只在打开时执行一次」的 effect 读取最新值，避免状态刷新导致重复恢复/重复轮询
   const linkedRef = useRef(linked);
   linkedRef.current = linked;
-  const canLinkRef = useRef(canLink);
-  canLinkRef.current = canLink;
-  const mockModeRef = useRef(mockMode);
-  mockModeRef.current = mockMode;
+  const canTryLoginRef = useRef(canTryLogin);
+  canTryLoginRef.current = canTryLogin;
   const autoStartRef = useRef(autoStart);
   autoStartRef.current = autoStart;
   const autoStartedRef = useRef(false);
@@ -249,15 +258,9 @@ export function PersonalIdentityModal({
   function successClose(): void {
     if (successRef.current) return;
     successRef.current = true;
-    if (mockModeRef.current) {
-      // P0-2：登录成功 ≠ 能真实收发——运行态仍是 Mock 时必须如实提醒
-      toast.warning(
-        '钉钉本人账号已登录，但钉钉当前仍是演示模式：'
-        + '请到「连接账号」启用「仅用本人身份」（立即生效，无需重启）后才会真实收发。',
-      );
-    } else {
-      toast.success(successToastRef.current ?? DINGTALK_SUCCESS_TOAST);
-    }
+    // 登录成功后后端会自动启用「仅本人身份」（没有机器人凭据时），所以这里不再让用户去手动切换。
+    // 若部署方把钉钉固定成演示模式，账号卡片会如实显示「演示」，不会被这里的提示掩盖。
+    toast.success(successToastRef.current ?? DINGTALK_SUCCESS_TOAST);
     onRefreshRef.current?.();
     onCloseRef.current();
   }
@@ -266,6 +269,7 @@ export function PersonalIdentityModal({
   useEffect(() => {
     if (!open) return;
     setPhase('idle');
+    setOwnerRequired(false);
     setActive(undefined);
     setStartingMode(undefined);
     setError('');
@@ -274,12 +278,13 @@ export function PersonalIdentityModal({
     setPopupBlocked(false);
     setReloginMode(false);
     setNow(Date.now());
+    setProbeMissing(false);
     attemptedRef.current = false;
     successRef.current = false;
     autoStartedRef.current = false;
 
     // Mock 运行态也允许登录（白号 P1-1）；已连接 / 不可登录场景不需要探测
-    if (linkedRef.current || !canLink) return;
+    if (linkedRef.current || !canTryLoginRef.current) return;
 
     let alive = true;
     setRestoring(true);
@@ -287,12 +292,17 @@ export function PersonalIdentityModal({
       try {
         const status = await store.dingtalkPersonalStatus();
         if (!alive) return;
+        if (status.available === false) {
+          // 这次真的探测了，确认本机没有登录工具：才显示安装引导
+          setProbeMissing(true);
+          return;
+        }
         if (status.authenticated) {
           successClose();
           return;
         }
         const restored = activeFromStatus(status);
-        if (restored) {
+        if (restored && (!deviceOnly || restored.mode === 'device')) {
           // 恢复上一次未完成的登录：不重新生成设备码 / 不重复打开浏览器
           setActive(restored);
           setNow(Date.now());
@@ -305,8 +315,9 @@ export function PersonalIdentityModal({
           autoStartedRef.current = true;
           await startLogin(autoStartRef.current);
         }
-      } catch {
-        // 状态接口抖动：保持可手动发起登录，不阻塞弹窗
+      } catch (e) {
+        if (alive && isOwnerRequired(e)) setOwnerRequired(true);
+        // 其他状态接口错误保持可手动重试
       } finally {
         if (alive) setRestoring(false);
       }
@@ -333,7 +344,7 @@ export function PersonalIdentityModal({
    * 未登录本人身份时才轮询；已连接（换账号视图）不轮询，避免旧 token 让弹窗误判成功。
    */
   useEffect(() => {
-    if (!open || linked || !canLink) return;
+    if (!open || linked || !canTryLogin || ownerRequired) return;
     let cancelled = false;
     let timer: number | undefined;
     const startedAt = Date.now();
@@ -353,7 +364,7 @@ export function PersonalIdentityModal({
           return;
         }
         const restored = activeFromStatus(status);
-        if (restored) {
+        if (restored && (!deviceOnly || restored.mode === 'device')) {
           const current = activeRef.current;
           const changed =
             !current ||
@@ -372,8 +383,12 @@ export function PersonalIdentityModal({
           // 登录流程结束了但没成功（浏览器关闭 / 设备码过期 / 被取消）
           setPhase('timeout');
         }
-      } catch {
-        // 网络抖动 / 后端暂不可用时继续等下一轮，不打断用户操作
+      } catch (e) {
+        if (!cancelled && isOwnerRequired(e)) {
+          setOwnerRequired(true);
+          return;
+        }
+        // 网络抖动时继续等下一轮
       }
       if (cancelled) return;
       if (Date.now() - startedAt >= pollLimitMs()) {
@@ -389,7 +404,7 @@ export function PersonalIdentityModal({
       if (timer) window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, linked, canLink, pollIntervalMs, pollTimeoutMs]);
+  }, [open, linked, canTryLogin, ownerRequired, pollIntervalMs, pollTimeoutMs]);
 
   // 父级刷新后 identity 变成「已连接」且本次确实发起过登录：自动收尾（不等下一次轮询）
   useEffect(() => {
@@ -401,7 +416,8 @@ export function PersonalIdentityModal({
 
   /** 发起登录：browser=本机 loopback（推荐）；device=设备码（远程/无浏览器） */
   async function startLogin(mode: DingtalkLoginMode, options: { force?: boolean } = {}): Promise<void> {
-    const requested: LoginMode = mode === 'auto' ? 'browser' : mode;
+    if (ownerRequired) return;
+    const requested: LoginMode = deviceOnly ? 'device' : mode === 'auto' ? 'browser' : mode;
     setPhase('starting');
     setStartingMode(requested);
     setError('');
@@ -409,9 +425,15 @@ export function PersonalIdentityModal({
     attemptedRef.current = true;
     try {
       const start = await store.dingtalkPersonalLogin({
-        mode,
+        mode: deviceOnly ? 'device' : mode,
         ...(options.force ? { force: true } : {}),
       });
+      if (deviceOnly && (!start.started || start.mode !== 'device')) {
+        setActive(undefined);
+        setError('服务器未能生成钉钉授权码。请重试；若仍失败，请部署维护人检查服务器是否支持设备码登录。');
+        setPhase('error');
+        return;
+      }
       setActive(activeFromStart(start));
       setNow(Date.now());
       if (start.started === false) {
@@ -422,6 +444,7 @@ export function PersonalIdentityModal({
         setPhase('waiting');
       }
     } catch (e) {
+      if (isOwnerRequired(e)) setOwnerRequired(true);
       setError(e instanceof Error ? e.message : '拉起钉钉登录失败，请稍后重试');
       setPhase('error');
     } finally {
@@ -455,7 +478,7 @@ export function PersonalIdentityModal({
         return;
       }
       const restored = activeFromStatus(status);
-      if (restored) {
+      if (restored && (!deviceOnly || restored.mode === 'device')) {
         setActive(restored);
         setNow(Date.now());
         attemptedRef.current = true;
@@ -466,7 +489,8 @@ export function PersonalIdentityModal({
       setPhase('timeout');
       toast.info('还没检测到登录：请先在浏览器 / 设备完成钉钉授权，再点「我已登录，刷新状态」');
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : '刷新状态失败，请检查 LinkHub 是否在运行');
+      if (isOwnerRequired(e)) setOwnerRequired(true);
+      else toast.error(e instanceof Error ? e.message : '刷新状态失败，请检查 LinkHub 是否在运行');
     } finally {
       setRefreshing(false);
     }
@@ -475,6 +499,20 @@ export function PersonalIdentityModal({
   async function refreshDetection(): Promise<void> {
     setRefreshing(true);
     try {
+      if (deviceOnly) {
+        try {
+          const status = await store.dingtalkPersonalStatus();
+          if (status.authenticated) { successClose(); return; }
+          setProbeMissing(status.available === false);
+          onRefreshRef.current?.();
+          if (status.available === false) toast.warning('服务器的钉钉登录工具仍未就绪，请联系部署维护人。');
+          else toast.info('已重新查询服务器状态，请查看钉钉卡片。');
+        } catch (e) {
+          if (isOwnerRequired(e)) setOwnerRequired(true);
+          else toast.error('未能查询服务器状态，请稍后重试。');
+        }
+        return;
+      }
       onRefreshRef.current?.();
       toast.success('已重新检测，请查看账号卡片上的身份状态');
     } finally {
@@ -485,7 +523,7 @@ export function PersonalIdentityModal({
   async function logout(): Promise<void> {
     try {
       await store.dingtalkPersonalLogout();
-      toast.success('已退出钉钉本人身份，收发会回到机器人（或演示模式）');
+      toast.success('已退出你的钉钉账号，需要以本人身份收发时请重新授权。');
       onRefreshRef.current?.();
       onCloseRef.current();
     } catch (e) {
@@ -494,13 +532,22 @@ export function PersonalIdentityModal({
   }
 
   function renderInstall(): ReactNode {
+    if (deviceOnly) return (
+      <Space direction="vertical" size="middle">
+        <Alert type="warning" showIcon message="服务器的钉钉登录工具还没就绪"
+          description="请部署维护人检查服务器上的 dws 是否支持设备码登录。你不需要在自己的电脑安装工具，处理后回这里重新检测。" />
+        <Button icon={<ReloadOutlined />} loading={refreshing} onClick={() => void refreshDetection()}>
+          重新检测服务器
+        </Button>
+      </Space>
+    );
     return (
       <Space direction="vertical" size="middle" style={{ width: '100%' }}>
         <Alert
           type="warning"
           showIcon
           message="这台电脑还没装钉钉官方登录工具"
-          description="钉钉没有「网页登录一下就自动生效」的方式：本人身份收发需要在这台电脑上运行钉钉官方工具。装好并登录后，LinkHub 就能以你本人身份收发。"
+          description="请在运行 LinkHub 的电脑上安装钉钉官方工具。检测通过后还需你本人授权，再检查收发状态。"
         />
         <ol className="personal-modal__steps">
           <li>
@@ -512,7 +559,7 @@ export function PersonalIdentityModal({
             </div>
           </li>
           <li>
-            把这个工具放到系统能找到的目录（例如 <code>C:\Users\你的用户名\.local\bin</code>），
+            把这个工具放到系统能找到的目录（例如 <code>%USERPROFILE%\.local\bin</code>），
             或让管理员在部署配置里写明它的位置（.env 写法）：
             <div className="personal-modal__line">
               <Command text={DWS_BIN_EXAMPLE} />
@@ -549,13 +596,15 @@ export function PersonalIdentityModal({
             {user?.expiresAt ? `有效期至 ${formatExpiry(user.expiresAt)}` : ''}
           </div>
         )}
-        {user?.hint && <div className="personal-modal__hint">{user.hint}</div>}
         <Alert
-          type="success"
+          type="info"
           showIcon
-          message="现在谁在收、谁在发"
-          description="钉钉消息会以你本人身份接收（消息范围由管理员设定），发送也以你本人发出。机器人通道保留为兜底，换账号只需重新登录。"
+          message="本人授权与真实收发要分别确认"
+          description={deviceOnly
+            ? '只关联你当前的 LinkHub 账号。回到「连接账号 → 钉钉」查看收发状态。'
+            : '回到「连接账号 → 钉钉」核对本人发送和接收是否已开启。仅完成登录，不代表消息已经送达。'}
         />
+        <DingTalkSelfTest />
         <div className="personal-modal__actions">
           <Button
             type="primary"
@@ -566,7 +615,7 @@ export function PersonalIdentityModal({
           </Button>
           <Popconfirm
             title="注销钉钉本人身份？"
-            description="退出后收发会回到机器人（或演示模式），可随时重新登录。"
+            description="退出后将停止使用你的钉钉账号收发，可随时重新授权。"
             okText="注销"
             cancelText="取消"
             onConfirm={() => void logout()}
@@ -583,7 +632,15 @@ export function PersonalIdentityModal({
     const busy = phase === 'starting';
     return (
       <div className="personal-modal__methods">
-        <div className="personal-modal__method">
+        <Alert
+          type="info"
+          showIcon
+          message={deviceOnly ? '只连接你的钉钉账号' : '选一种方式开始授权'}
+          description={deviceOnly
+            ? '先点「生成钉钉授权码」，再点「打开授权页」。用你自己的钉钉账号确认，不用创建应用。'
+            : 'LinkHub 跑在你正在用的电脑上，选浏览器登录；部署在 WorkBuddy 或其他远程服务器上，选设备码。两种方式都不需要打开钉钉开发者后台。'}
+        />
+        {!deviceOnly && <div className="personal-modal__method">
           <Button
             type="primary"
             size="large"
@@ -597,13 +654,14 @@ export function PersonalIdentityModal({
             用浏览器登录（推荐）
           </Button>
           <div className="personal-modal__method-hint">
-            本机有浏览器时推荐：浏览器打开钉钉官方授权页，扫码 / 账号登录并确认后自动完成，
-            <strong>不用手输设备码</strong>。
+            打开钉钉官方授权页后，扫码登录并点「同意」，然后回到 LinkHub 等待连接完成。
+            <strong> 不用输入设备码。</strong>
           </div>
-        </div>
+        </div>}
 
         <div className="personal-modal__method">
           <Button
+            type={deviceOnly ? 'primary' : 'default'}
             size="large"
             block
             icon={<MobileOutlined />}
@@ -612,20 +670,19 @@ export function PersonalIdentityModal({
             onClick={() => void startLogin('device')}
             data-testid="login-device"
           >
-            使用设备码登录（远程/无浏览器）
+            {deviceOnly ? '生成钉钉授权码' : '使用设备码登录（远程/无浏览器）'}
           </Button>
           <div className="personal-modal__method-hint">
-            LinkHub 跑在服务器 / SSH / 容器里、本机没有浏览器时用：把授权链接发到另一台设备打开，
-            在有效期内输入授权码；过期需「重新获取授权码」。
+            只在钉钉官方页使用本次授权码，不要把授权码或链接发给别人。审批通过或授权码过期后，请重新获取。
           </div>
         </div>
 
-        <details className="personal-modal__details">
+        {!deviceOnly && <details className="personal-modal__details">
           <summary>终端手动登录（高级 / 开发者，可选）</summary>
           <div className="personal-modal__line">
             在运行 LinkHub 的机器终端执行：<Command text={user?.loginCommand ?? 'dws auth login'} />
           </div>
-        </details>
+        </details>}
       </div>
     );
   }
@@ -637,7 +694,9 @@ export function PersonalIdentityModal({
     const expired = isLoginExpired(info.expiresAt, now);
     const missingCode = isDevice && !info.code;
     const missingUrl = !info.url;
-    const waiting = phase === 'waiting' || phase === 'starting';
+    const waiting = !linked && (phase === 'waiting' || phase === 'starting');
+    // 浏览器可能已经由 dws 自动打开，这时即使没解析到链接也要保留组织审批步骤。
+    const canAuthorize = !expired && !missingCode && (!isDevice || !missingUrl) && phase !== 'error';
     // 后端 instructions 与界面自身的提示可能重复：
     //  - device：instructions 里常含授权码/链接原文（下方已有大号展示）；
     //  - browser：「已尝试打开浏览器…」与上方短提示重复；
@@ -662,17 +721,13 @@ export function PersonalIdentityModal({
       >
         <div className="personal-modal__start-title">
           {isDevice ? <MobileOutlined /> : <GlobalOutlined />}
-          {isDevice ? '使用设备码登录（远程/无浏览器）' : '用浏览器登录（推荐）'}
+          {deviceOnly ? '确认钉钉本人授权' : isDevice ? '使用设备码登录（远程/无浏览器）' : '用浏览器登录（推荐）'}
         </div>
-        <div className="personal-modal__start-text">
-          {isDevice
-            ? '请复制下面的授权链接，到另一台有浏览器的设备打开，并输入授权码完成钉钉登录。'
-            : '已尝试在本机打开浏览器。如果没有弹出授权页，点下面的「打开授权页」；授权完成后本弹窗会自动刷新为已连接。'}
-        </div>
-        {info.instructions && !instructionsRedundant && (
+        {canAuthorize && <DingTalkAuthSteps device={isDevice} switching={linked} hasLink={!missingUrl} />}
+        {!deviceOnly && info.instructions && !instructionsRedundant && (
           <div className="personal-modal__hint">{info.instructions}</div>
         )}
-        {isDevice && !ttlHintRedundant && (
+        {isDevice && canAuthorize && remaining === undefined && !ttlHintRedundant && (
           <div className="personal-modal__hint">{DEVICE_CODE_TTL_HINT}</div>
         )}
 
@@ -688,20 +743,21 @@ export function PersonalIdentityModal({
             }
           />
         )}
-        {missingCode && !expired && (
+        {missingCode && !expired && phase !== 'error' && (
           <Alert
             type="info"
             showIcon
             message="没有拿到设备码"
-            description="上一次登录流程可能已被重置或已过期。点「刷新状态」同步，或点「重新获取授权码」。"
+            description="点「我已登录，刷新状态」重新检查；仍没有码时点「重新获取授权码」，不要使用旧码。"
           />
         )}
-        {missingUrl && (
+        {isDevice && missingUrl && !missingCode && !expired && phase !== 'error' && (
           <Alert
             type="info"
             showIcon
             message="没有拿到授权链接"
-            description="点「我已登录，刷新状态」同步登录流程，或重新发起登录。"          />
+            description="点「我已登录，刷新状态」重新检查；仍没有链接时点「重新获取授权码」，不要使用旧链接。"
+          />
         )}
 
         {isDevice && (
@@ -711,7 +767,7 @@ export function PersonalIdentityModal({
               <Typography.Text
                 className={`personal-modal__code${expired ? ' personal-modal__code--expired' : ''}`}
                 code
-                copyable={expired ? false : { text: info.code, tooltips: COPY_CODE_TOOLTIPS }}
+                copyable={canAuthorize ? { text: info.code, tooltips: COPY_CODE_TOOLTIPS } : false}
               >
                 {info.code}
               </Typography.Text>
@@ -731,44 +787,75 @@ export function PersonalIdentityModal({
           </div>
         )}
 
-        {info.url && (
+        {canAuthorize && info.url && (
           <div className="personal-modal__url-block">
-            <div className="personal-modal__line">授权链接：</div>
-            <div className="personal-modal__line personal-modal__line--url">
-              <Button
-                size="small"
-                type="primary"
-                icon={<LinkOutlined />}
-                onClick={() => openAuthUrl(info.url)}
-                data-testid="open-auth-url"
-              >
-                打开授权页
-              </Button>
-              <Typography.Text
-                className="personal-modal__link"
-                copyable={{ text: info.url, tooltips: COPY_URL_TOOLTIPS }}
-              >
-                {info.url}
-              </Typography.Text>
-            </div>
-            <a
-              className="personal-modal__raw-link"
-              href={info.url}
-              target="_blank"
-              rel="noreferrer"
-            >
-              没反应？直接点这里打开授权链接
-            </a>
+            {isDevice ? (
+              <>
+                <div className="personal-modal__line">
+                  <Button
+                    size="small"
+                    type="primary"
+                    icon={<LinkOutlined />}
+                    {...(deviceOnly ? { href: info.url, target: '_blank', rel: 'noopener noreferrer' }
+                      : { onClick: () => openAuthUrl(info.url) })}
+                    data-testid="open-auth-url"
+                  >
+                    打开授权页
+                  </Button>
+                  {!deviceOnly && (
+                    <a className="personal-modal__raw-link" href={info.url} target="_blank" rel="noopener noreferrer">
+                      没反应？直接点这里打开授权链接
+                    </a>
+                  )}
+                </div>
+                <details className="personal-modal__details">
+                  <summary>换自己的另一台设备？复制授权链接</summary>
+                  <div className="personal-modal__line personal-modal__line--url">
+                    <Typography.Text
+                      className="personal-modal__link"
+                      copyable={{ text: info.url, tooltips: COPY_URL_TOOLTIPS }}
+                    >
+                      {info.url}
+                    </Typography.Text>
+                  </div>
+                </details>
+              </>
+            ) : (
+              <>
+                <Button size="small" type="primary" icon={<LinkOutlined />} href={info.url}
+                  target="_blank" rel="noreferrer" data-testid="open-auth-url">
+                  打开授权页
+                </Button>
+                <details className="personal-modal__details">
+                  <summary>复制链接或查看终端命令</summary>
+                  <div className="personal-modal__line personal-modal__line--url">
+                    <Typography.Text
+                      className="personal-modal__link"
+                      copyable={{ text: info.url, tooltips: COPY_URL_TOOLTIPS }}
+                    >
+                      {info.url}
+                    </Typography.Text>
+                  </div>
+                  {info.command && (
+                    <div className="personal-modal__line">
+                      或在终端执行（给管理员）：<Command text={info.command} />
+                    </div>
+                  )}
+                </details>
+              </>
+            )}
           </div>
         )}
 
-        <div className="personal-modal__hint">
-          {isDevice
-            ? '授权链接可以在另一台有浏览器的设备打开；设备码请在有效期内输入。'
-            : '授权地址只能在运行 LinkHub 的这台电脑上打开；如果 LinkHub 跑在服务器 / 容器里，请改用设备码登录。'}
-        </div>
+        {canAuthorize && (
+          <div className="personal-modal__hint">
+            {isDevice
+              ? '可以在自己的另一台设备上打开。不要把授权码或链接转发给他人。'
+              : '授权地址只能在运行 LinkHub 的这台电脑上打开；如果 LinkHub 跑在服务器 / 容器里，请改用设备码登录。'}
+          </div>
+        )}
 
-        {popupBlocked && (
+        {popupBlocked && canAuthorize && (
           <Alert
             type="warning"
             showIcon
@@ -777,13 +864,14 @@ export function PersonalIdentityModal({
           />
         )}
 
-        {info.command && (
-          <div className="personal-modal__line">
-            对应的终端命令（高级）：<Command text={info.command} />
-          </div>
+        {!deviceOnly && info.command && isDevice && !expired && (
+          <details className="personal-modal__details">
+            <summary>终端手动登录（高级）</summary>
+            <Command text={info.command} />
+          </details>
         )}
 
-        {waiting && (
+        {waiting && !expired && (
           <div className="personal-modal__waiting" role="status">
             <span className="personal-modal__pulse" aria-hidden="true" />
             正在自动检测登录状态（每 2 秒一次）…
@@ -807,14 +895,14 @@ export function PersonalIdentityModal({
           </Button>
           {isDevice ? (
             <>
-              <Button
+              {!deviceOnly && <Button
                 icon={<GlobalOutlined />}
                 loading={startingMode === 'browser'}
                 disabled={startingMode === 'device'}
                 onClick={() => void startLogin('browser', { force: true })}
               >
                 改用浏览器登录
-              </Button>
+              </Button>}
               <Button
                 icon={<ReloadOutlined />}
                 loading={startingMode === 'device'}
@@ -845,6 +933,7 @@ export function PersonalIdentityModal({
             </>
           )}
         </div>
+        {canAuthorize && <DingTalkSelfTest />}
       </div>
     );
   }
@@ -852,15 +941,14 @@ export function PersonalIdentityModal({
   function renderLogin(): ReactNode {
     return (
       <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-        <WhyLogin />
-        {user?.hint && <div className="personal-modal__hint">{user.hint}</div>}
+        {!deviceOnly && !active && <WhyLogin />}
 
         {phase === 'error' && (
           <Alert
             type="error"
             showIcon
             message="拉起登录失败"
-            description={error || '请检查 LinkHub 是否在运行、本机工具是否可用，然后重试。'}
+            description={error || (deviceOnly ? '请重新生成授权码，仍失败请联系部署维护人。' : '请检查 LinkHub 是否在运行、本机工具是否可用，然后重试。')}
           />
         )}
         {phase === 'timeout' && !active && (
@@ -888,7 +976,7 @@ export function PersonalIdentityModal({
               我已登录，刷新状态
             </Button>
             <Button type="link" loading={refreshing} onClick={() => void refreshDetection()}>
-              重新检测本机工具
+              {deviceOnly ? '重新检测服务器' : '重新检测本机工具'}
             </Button>
           </div>
         )}
@@ -897,7 +985,18 @@ export function PersonalIdentityModal({
   }
 
   let body: ReactNode;
-  if (mockMode && user) {
+  if (ownerRequired) {
+    body = (
+      <Alert
+        type="warning"
+        showIcon
+        message={deviceOnly ? '服务器还没有开放个人连接' : '需要 LinkHub 主人账号'}
+        description={deviceOnly
+          ? '这是 LinkHub 服务权限问题，不是钉钉登录失败。请让部署维护人核对账号隔离设置，处理后用自己的 LinkHub 账号重试。'
+          : '这是 LinkHub 的账号权限，不是钉钉登录失败。请切换到这套 LinkHub 的主人账号，再打开「连接账号 → 钉钉」完成授权。不知道哪个是主人账号，就请部署 LinkHub 的人操作。换设备码或去钉钉开发者后台都不能解决这个提示。'}
+      />
+    );
+  } else if (mockMode && user && !deviceOnly) {
     const mockAlert = (
       <Alert
         className="personal-modal__mock-alert"
@@ -911,13 +1010,13 @@ export function PersonalIdentityModal({
         description={
           linked
             ? '登录本身已成功，但收发仍是模拟。请到「连接账号」页启用「仅用本人身份」（立即生效，无需重启），之后消息才会以本人身份真实收发。'
-            : '没有企业机器人应用也能用本人身份：登录后到「连接账号」页点「用钉钉本人账号登录（推荐）」，会先切换身份模式（立即生效、无需重启），再用浏览器完成授权。演示模式下不会真实收发，也不会假成功。'
+            : '先完成本人授权，再回「连接账号 → 钉钉」检查真实收发是否已启用。'
         }
       />
     );
     if (linked && !reloginMode) {
       body = <Space direction="vertical" size="middle" style={{ width: '100%' }}>{mockAlert}{renderLinked()}</Space>;
-    } else if (unavailable) {
+    } else if (toolMissing || probeMissing) {
       body = renderInstall();
     } else {
       body = <Space direction="vertical" size="middle" style={{ width: '100%' }}>{mockAlert}{renderLogin()}</Space>;
@@ -938,7 +1037,7 @@ export function PersonalIdentityModal({
     );
   } else if (linked && !reloginMode) {
     body = renderLinked();
-  } else if (unavailable) {
+  } else if (toolMissing || probeMissing) {
     body = renderInstall();
   } else {
     body = renderLogin();

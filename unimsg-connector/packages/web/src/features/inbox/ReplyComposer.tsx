@@ -8,6 +8,8 @@ import { RippleButton } from '../../components/RippleButton';
 import { usePreferences } from '../settings/preferences';
 import { applyTemplateVariables, useTemplates, type ReplyTemplate } from '../settings/templates';
 import { filesToAttachments, formatBytes, validateFiles } from '../../utils/attachments';
+import { exampleFile } from '../visitor/exampleFile';
+import { linked } from '../../services/visitor';
 
 const { TextArea } = Input;
 
@@ -23,6 +25,7 @@ export function ReplyComposer({
   onClearQuote,
   onChange,
   onSend,
+  submitRef,
 }: {
   message: UnifiedMessage;
   value: string;
@@ -35,7 +38,8 @@ export function ReplyComposer({
   onClearQuote?: () => void;
   onChange: (text: string) => void;
   /** 带上本次选中的附件一起回写；没有附件时传空数组 */
-  onSend: (attachments: OutboundAttachment[]) => void;
+  onSend: (attachments: OutboundAttachment[]) => void | Promise<boolean | undefined>;
+  submitRef?: React.RefObject<HTMLButtonElement>;
 }) {
   const prefs = usePreferences();
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -61,6 +65,12 @@ export function ReplyComposer({
 
   async function pickFiles(picked: File[]): Promise<void> {
     setFileError('');
+    if (!picked.length) return;
+    if (linked && (picked.length + attachments.length > 1 || picked.some(f =>
+      !/\.txt$/i.test(f.name) || f.type !== 'text/plain' || f.size > 64*1024))) {
+      setFileError('联机体验限一个 64 KB 以内的 UTF-8 文本，或直接点「示例文件」。');
+      return;
+    }
     const problem = validateFiles(picked);
     if (problem) {
       setFileError(problem);
@@ -84,10 +94,11 @@ export function ReplyComposer({
     }
   }
 
-  function send(): void {
+  async function send(): Promise<void> {
     if (!canSend) return;
-    onSend(attachments);
-    setAttachments([]);
+    const accepted = onSend(attachments);
+    if (accepted && (await accepted) === false) return;
+    setAttachments(current=>current===attachments?[]:current);
     setFileError('');
   }
 
@@ -115,7 +126,7 @@ export function ReplyComposer({
         placeholder={
           enterToSend ? '输入回复内容…（Enter 发送 · Shift + Enter 换行）' : '输入回复内容…'
         }
-        autoSize={{ minRows: 3, maxRows: 6 }}
+        autoSize={{ minRows: import.meta.env.VITE_REVIEW === 'true' ? 2 : 3, maxRows: 6 }}
         maxLength={MAX_LENGTH}
         onKeyDown={(e) => {
           if (e.key !== 'Enter' || !canSend) return;
@@ -142,7 +153,8 @@ export function ReplyComposer({
       <input
         ref={fileRef}
         type="file"
-        multiple
+        accept={linked ? '.txt' : undefined}
+        multiple={!linked}
         hidden
         data-testid="reply-file-input"
         onChange={(e) => {
@@ -167,7 +179,11 @@ export function ReplyComposer({
       {fileError && <div className="composer__file-error" role="alert">{fileError}</div>}
 
       <div className="composer__bar">
-        {templates.length > 0 && (
+        {import.meta.env.VITE_REVIEW === 'true' && <button type="button" className="composer__attach"
+          disabled={attachments.some(f=>f.name==='答辩安排表.txt') || (linked && attachments.length>0)}
+          title="随回复附上答辩教室、签到和设备的示例文本"
+          onClick={()=>void pickFiles([exampleFile()])}><PaperClipOutlined/>示例文件</button>}
+        {templates.length > 0 && import.meta.env.VITE_REVIEW !== 'true' && (
           <Dropdown
             trigger={['click']}
             menu={{
@@ -200,9 +216,9 @@ export function ReplyComposer({
           className="composer__attach"
           onClick={() => fileRef.current?.click()}
           aria-label="添加附件"
-          title={`添加文件（最多 ${FILE_LIMITS.maxFiles} 个，单个 ≤ ${formatBytes(FILE_LIMITS.maxFileBytes)}）`}
+          title={linked ? '只使用不超过 64 KB 的虚构 .txt 文件，内容将传到演练服务' : `添加文件（最多 ${FILE_LIMITS.maxFiles} 个，单个 ≤ ${formatBytes(FILE_LIMITS.maxFileBytes)}）`}
         >
-          <UploadOutlined /> 添加文件
+          <UploadOutlined /> {linked?'添加 TXT':'添加文件'}
         </button>
         <span
           className="composer__count"
@@ -212,6 +228,7 @@ export function ReplyComposer({
           {value.length} / {MAX_LENGTH}
         </span>
         <RippleButton
+          buttonRef={submitRef}
           loading={sending}
           disabled={!canSend}
           onClick={send}

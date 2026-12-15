@@ -380,6 +380,7 @@ if (argv[0] === 'event' && (argv[1] === '+listen-im' || argv[1] === 'consume')) 
       sender: '张三（模拟）',
       sender_open_dingtalk_id: 'fake-open-dingtalk-id-002',
       subscribe_id: `fake-subscribe-${kind}`,
+      simulated: true,
     };
     const line = {
       type: 'event',
@@ -439,6 +440,27 @@ if (argv[0] === 'event' && (argv[1] === '+listen-im' || argv[1] === 'consume')) 
 }
 
 // ---------------------------------------------------------------------------
+// 模拟本人通讯录与已加入的会话：搜索人名和发送分别用人员 ID、会话 ID。
+if (argv[0] === 'contact' && argv[1] === 'user' && argv[2] === 'search') {
+  failByEnv('contact user search');
+  if (!authenticated()) failNotLoggedIn();
+  const query = flagValue('query', '');
+  const people = [
+    { orgEmployeeModel:{ orgUserName:'周宁（演练）',openDingTalkId:'fake-open-zhou' } },
+    { orgEmployeeModel:{ orgUserName:'林悦（演练）',openDingTalkId:'fake-open-lin' } },
+  ];
+  printJson({ data:{result:people.filter(row=>row.orgEmployeeModel.orgUserName.includes(query))} });
+  process.exit(0);
+}
+if (argv[0] === 'chat' && argv[1] === '+chat-list') {
+  failByEnv('chat +chat-list');
+  if (!authenticated()) failNotLoggedIn();
+  printJson({ chats:[
+    { name:'陈老师（演练）',conversationType:'direct',openConversationId:'cid-fake-person' },
+    { name:'赛务协调群（演练）',conversationType:'group',openConversationId:'cid-fake-schedule' },
+  ] });
+  process.exit(0);
+}
 // chat message send / reply
 // ---------------------------------------------------------------------------
 if (argv[0] === 'chat' && argv[1] === 'message' && (argv[2] === 'send' || argv[2] === 'reply')) {

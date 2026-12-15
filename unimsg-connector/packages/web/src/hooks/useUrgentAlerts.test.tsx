@@ -34,7 +34,7 @@ function msg(over: Partial<UnifiedMessage> = {}): UnifiedMessage {
     traceId: `urgent-${seq}`,
     platform: Platform.FEISHU,
     externalId: `e-${seq}`,
-    sender: { id: 'u1', name: '郑友佳' },
+    sender: { id: 'u1', name: '贺子晴' },
     type: 'text',
     body: '这份合同今天必须确认',
     direction: 'in',
@@ -132,7 +132,7 @@ describe('useUrgentAlerts', () => {
     ];
     expect(title).toContain('紧急消息');
     expect(title).toContain('飞书');
-    expect(body).toContain('郑友佳');
+    expect(body).toContain('贺子晴');
     expect(body).toContain('合同');
 
     expect(typeof onClick).toBe('function');

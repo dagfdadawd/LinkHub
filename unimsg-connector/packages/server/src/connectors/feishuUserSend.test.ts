@@ -12,6 +12,7 @@ import { feishuConnector, resetFeishuEchoRegistry } from './feishu';
 import { resetFeishuUserAuthCache } from './feishuUserAuth';
 import { resetTokenCache } from './real';
 import { makeTempDir } from '../utils/tempDir';
+import { listDirectory } from '../services/contactDirectory';
 
 const origFetch = globalThis.fetch;
 const dirs: string[] = [];
@@ -88,6 +89,23 @@ function message(overrides: Record<string, unknown> = {}) {
 function jsonBody(call: Call): any {
   return JSON.parse(String(call.init.body));
 }
+
+test('飞书通讯录：根据姓名查询，已有单聊优先使用 chat_id，新联系人按 open_id 发送', async () => {
+  writeToken(config.feishuAuth.tokenFile, validRecord());
+  const calls = stubFetch([{ code: 0, data: { items: [
+    { id: 'ou_known', meta_data: { chat_id: 'oc_known', i18n_names: { zh_cn: '小李' } } },
+    { id: 'ou_new', meta_data: { i18n_names: { zh_cn: '新同事' } } },
+  ] } }]);
+  const result = await listDirectory(Platform.FEISHU, '同事');
+  assert.equal(result.available, true);
+  assert.deepEqual(result.items, [
+    { id: 'oc_known', name: '小李', type: 'p2p' },
+    { id: 'ou_new', name: '新同事', type: 'p2p' },
+  ]);
+  assert.match(calls[0].url, /\/contact\/v3\/users\/search\?page_size=20$/);
+  assert.deepEqual(jsonBody(calls[0]), { query: '同事' });
+  assert.equal(new Headers(calls[0].init.headers).get('authorization'), 'Bearer u-user');
+});
 
 before(() => {
   forceAllModes('real');

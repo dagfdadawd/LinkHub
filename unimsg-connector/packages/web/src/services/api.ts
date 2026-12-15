@@ -10,7 +10,7 @@ import type {
   OutboundAttachment, PlatformIdentityView, Priority, PriorityChangeResult, SendCapabilities,
   StatsOverview, StatusChangeRequest, StatusChangeResult, UserIdentityStatus,
 } from '@unimsg/shared';
-import type { MsgType, TraceEntry, UnifiedMessage } from '../types';
+import type { MsgType, TodoDraft, TraceEntry, UnifiedMessage } from '../types';
 import type { Platform, MsgStatus } from '../types';
 import type { InjectPlatform } from './demoSamples';
 export type { InjectPlatform };
@@ -20,13 +20,18 @@ export interface WechatPullRequest {
   /** 会话名，要和微信里显示的一致（4.x 没有控件树，外部读不到真实标题，只能由人确认） */
   conversation: string;
   conversationType?: 'p2p' | 'group';
-  /** 你自己的微信昵称：用来过滤掉自己发的消息，避免被当成入站 */
+  /** 显式粘贴的聊天原文。没有这个字段才允许操作微信窗口。 */
+  clipboardText?: string;
+  /** 你自己的微信昵称：用来标记自己发的消息，避免被当成入站 */
   selfName?: string;
 }
 
 /** 拉取结果：字段与桥的 /pull 响应同构，错误原因原样透出 */
 export interface WechatPullResult {
   ok: boolean;
+  /** 仅经来源核实的当前窗口可能返回一份只读原文。 */
+  importedExcerpt?: boolean;
+  excerptExternalId?: string;
   conversation: string;
   parsed: number;
   forwarded: number;
@@ -36,6 +41,7 @@ export interface WechatPullResult {
   conversationVerified?: boolean;
   /** 能力边界说明（只覆盖当前会话/可视区、会抢前台），界面直接展示 */
   scope?: string[];
+  focusWarning?: string;
   warning?: string;
   error?: string;
 }
@@ -108,6 +114,7 @@ export interface PublicUser {
  * - `machineOwner`：平台连接是机器级的，收进来的消息默认归属这位账号（可能为 null = 还没人认领）。
  */
 export interface AuthStatus {
+  reviewServer?: boolean;
   requireLogin: boolean;
   hasUsers: boolean;
   /**
@@ -124,13 +131,13 @@ export interface AuthStatus {
 }
 
 /**
- * 发送目标名录（GET /api/contacts）：飞书走本人会话列表，单聊也带名字；
- * 其它平台 unavailable + reason，前端如实说明而不是假装有通讯录。
+ * 发送目标名录。已有会话和人员搜索共享同一个结果格式。
  */
 export interface ContactDirectoryEntry {
   id: string;
   name: string;
   type: 'p2p' | 'group';
+  dingtalkRecipient?: ComposeRequest['dingtalkRecipient'];
 }
 
 export interface ContactDirectory {
@@ -299,6 +306,8 @@ export interface AccountInfo {
 }
 
 export interface HealthInfo {
+  accountIsolation?: boolean;
+  reviewServer?: boolean;
   received: number;
   deduped: number;
   sent: number;
@@ -365,6 +374,7 @@ export interface AppConfigView {
   platforms: Record<AppConfigPlatformId, AppConfigPlatformView>;
   llm: AppConfigFieldMap;
   modes?: Record<string, string>;
+  modeSources?: Record<string, 'env' | 'local' | 'none'>;
   /** true = 配置文件比进程启动新，保存后需要重启 LinkHub 才生效 */
   restartRequired: boolean;
   envFile?: { path: string; mtime: string | null } | null;
@@ -399,8 +409,8 @@ export interface AppConfigSaveResult {
 
 /** 各平台应用凭据字段（PUT 只提交有值的字段；GET 归一化时保证这些键总是存在） */
 export const APP_CONFIG_PLATFORM_FIELD_KEYS: Record<AppConfigPlatformId, string[]> = {
-  feishu: ['appId', 'appSecret', 'verifyToken', 'encryptKey', 'stream'],
-  dingtalk: ['clientId', 'clientSecret', 'robotCode', 'aesToken', 'aesKey', 'stream'],
+  feishu: ['appId', 'appSecret', 'contactSearch', 'watchGroups', 'verifyToken', 'encryptKey', 'stream'],
+  dingtalk: ['clientId', 'clientSecret', 'robotCode', 'watchGroups', 'aesToken', 'aesKey', 'stream'],
   wechat: ['bridgeUrl'],
 };
 
@@ -551,6 +561,7 @@ export interface MessageApi {
    * 普通成员点了才能在「自己的收件箱」里看到。旧后端没有该接口（404）时回退公开 webhook。
    * Mock 不实现：演示模式仍走 `simulateIncoming`。
    */
+  practice?(input?: { platform: Platform; text: string; requestId: string; contact?: string; member?: string }): Promise<{ traceId: string; ids: string[] }>;
   injectDemo?(platform: InjectPlatform): Promise<{ traceId?: string; duplicate: boolean }>;
   /** 文本与附件可同时发送（赛题 A 功能需求 3） */
   reply(
@@ -572,7 +583,7 @@ export interface MessageApi {
    * 发送目标名录（会话名 + 会话 ID）。只读；旧后端没有该接口时返回空名录，
    * 前端据此退回「只列已有会话」，不影响发送。
    */
-  contacts(platform: Platform): Promise<ContactDirectory>;
+  contacts(platform: Platform, query?: string): Promise<ContactDirectory>;
 
   // ---- 人工处理动作 / 自动回复 / 看板 ----
   // 全部做成可选方法：旧后端没有这些接口时，入口照常渲染、点按会得到
@@ -619,6 +630,8 @@ export interface MessageApi {
   /** 忘记密码：用注册时发的恢复码重置，无需旧密码；成功后返回新恢复码 */
   resetPassword(input: { username: string; recoveryCode: string; newPassword: string }): Promise<{ revoked: number; recoveryCode?: string }>;
   /** 发起飞书用户身份授权，返回需要打开的飞书授权页 URL */
+  desktopAction?(input: import('@unimsg/shared').DesktopRequest): Promise<import('@unimsg/shared').DesktopResult>;
+  feishuReadiness?(): Promise<import('@unimsg/shared').FeishuReadiness>;
   feishuOAuthStart(): Promise<FeishuOAuthStart>;
   /**
    * 拉起钉钉本人身份登录（本机 dws CLI）。接口立即返回操作指引，
@@ -659,8 +672,8 @@ export interface MessageApi {
   /** 保存平台应用凭据 / 身份模式（部分更新；返回是否需要重启） */
   updateAppConfig(patch: AppConfigUpdate): Promise<AppConfigSaveResult>;
   markDone(id: string): Promise<UnifiedMessage>;
-/** 把任意消息手动加入待办（不改闭环状态、不触发平台回写） */
-  markTodo(id: string): Promise<UnifiedMessage>;
+  /** 把消息加入待办，或保存确认后的待办字段。 */
+  markTodo(id: string, draft?: TodoDraft): Promise<UnifiedMessage>;
   /** 稍后处理（评审 P1-6）：until=ISO 到期时刻；null = 取消稍后 */
   snooze(id: string, until: string | null): Promise<UnifiedMessage>;
   /** 标记已读 / 未读（阅读状态独立于业务状态） */

@@ -1,13 +1,15 @@
+import { isPracticeMessage } from '@unimsg/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { App as AntApp, Button, Input, Modal, Popover, Select, Skeleton } from 'antd';
-import { CloseOutlined, FilterOutlined, PlayCircleOutlined, SearchOutlined, SyncOutlined } from '@ant-design/icons';
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Alert, App as AntApp, Button, Input, Modal, Popover, Radio, Select, Skeleton } from 'antd';
+import { CloseOutlined, DownloadOutlined, FilterOutlined, PlayCircleOutlined, SearchOutlined } from '@ant-design/icons';
+import { useConnectionAccess } from '../../hooks/useConnectionAccess';
 import { useAppState } from '../../hooks/useAppState';
 import { useHotkeys } from '../../hooks/useHotkeys';
 import { store, services } from '../../store';
 import { filterMessages } from '../../store/appStore';
-import { useSession } from '../../services/session';
-import type { MessageApi } from '../../services/api';
+import { getSession, useSession } from '../../services/session';
+import type { MessageApi, WechatBridgeInfo } from '../../services/api';
 import { MsgStatus, Platform } from '../../types';
 import { PLATFORM_META, STATUS_META, TYPE_LABEL } from '../../utils/format';
 import { isSnoozed } from '../../utils/snooze';
@@ -30,6 +32,8 @@ import { OnboardingBanner } from '../../components/OnboardingBanner';
 import { QuickStart } from '../../components/QuickStart';
 import {
   isOnboarded,
+  onboardingStorageFor,
+  ONBOARDING_RESET_EVENT,
   markOnboarded,
   shouldShowOnboardingBanner,
 } from '../../utils/onboarding';
@@ -47,18 +51,6 @@ const TYPE_OPTIONS = (['text', 'image', 'file', 'todo'] as const).map((t) => ({
   value: t,
   label: TYPE_LABEL[t],
 }));
-
-/** 把焦点交给回复框；详情还没打开时先等一帧 */
-function focusReplyComposer() {
-  const focus = (): boolean => {
-    const el = document.querySelector<HTMLTextAreaElement>('.composer textarea');
-    if (!el) return false;
-    el.focus();
-    el.setSelectionRange(el.value.length, el.value.length);
-    return true;
-  };
-  if (!focus()) window.setTimeout(focus, 80);
-}
 
 /**
  * 旧版本服务没有「带登录态的示例消息」接口（404）：只有这种情况才回退公开 webhook。
@@ -107,14 +99,30 @@ function withContactNames(
 }
 
 export function InboxPage() {
+  const session = useSession();
+  const [reset, setReset] = useState(0);
+  useEffect(() => {
+    const reopen = () => setReset((n) => n + 1);
+    window.addEventListener(ONBOARDING_RESET_EVENT, reopen);
+    return () => window.removeEventListener(ONBOARDING_RESET_EVENT, reopen);
+  }, []);
+  // 账号切换 / “重新显示引导” 同步重置引导、导入表单、联系人缓存及未完成的本地交互。
+  return <InboxContent key={JSON.stringify([session?.user.id, reset])} />;
+}
+
+function InboxContent() {
   const state = useAppState();
   /** 当前登录账号：空态文案据此区分「没消息」和「消息还没归属给你」 */
   const session = useSession();
+  const { role, canConfigure } = useConnectionAccess();
+  const isolated = role === 'isolated';
+  const storage = useMemo(() => onboardingStorageFor(session?.user.id), [session?.user.id]);
   const navigate = useNavigate();
   const { traceId } = useParams();
+  const { state: routeState, search: currentSearch } = useLocation();
   /** 群消息视图预览：/inbox?preview=groups 时用假数据展示「频道标签 + @我置顶」 */
   const [searchParams] = useSearchParams();
-  const previewMode = searchParams.get('preview') === 'groups';
+  const previewMode = import.meta.env.VITE_REVIEW !== 'true' && searchParams.get('preview') === 'groups';
   /** 频道条的视觉样式：soft(胶囊) / underline(下划线) / quiet(纯文本) */
   const previewTabStyle = (searchParams.get('tabstyle') ?? 'quiet') as 'soft' | 'underline' | 'quiet';
   /** 预览里的频道：全部 / 单聊 / @我 / 群消息 */
@@ -123,9 +131,9 @@ export function InboxPage() {
   const toast = AntApp.useApp().message;
   const injectSeq = useRef(0);
   /** 首启横幅：本地标记 + 后端 firstRun 任一触发；点过「去连接 / 稍后」后不再打扰 */
-  const [onboarded, setOnboarded] = useState(() => isOnboarded());
+  const [onboarded, setOnboarded] = useState(() => isOnboarded(storage));
   /** 首启 3 步引导是否已「知道了」（据此决定空态是否显示注入示例，避免双重引导） */
-  const [firstRunDismissed, setFirstRunDismissed] = useState(() => readFirstRunDismissed());
+  const [firstRunDismissed, setFirstRunDismissed] = useState(() => readFirstRunDismissed(storage ?? undefined));
 
   /**
    * 微信「按需拉取」对话框（微信 4.x 没有可访问性控件树，只能拖选复制）。
@@ -133,51 +141,63 @@ export function InboxPage() {
    */
   const [pullOpen, setPullOpen] = useState(false);
   const [pulling, setPulling] = useState(false);
+  const [pullError, setPullError] = useState('');
   /** 防连点：state 更新是异步的，双击时第二次可能仍看到 pulling=false */
   const pullInFlight = useRef(false);
-  const [pullConv, setPullConv] = useState(() => localStorage.getItem('linkhub.wechat.pullConv') ?? '');
-  const [pullSelf, setPullSelf] = useState(() => localStorage.getItem('linkhub.wechat.selfName') ?? '');
-  const [pullType, setPullType] = useState<'p2p' | 'group'>(
-    () => (localStorage.getItem('linkhub.wechat.pullType') === 'group' ? 'group' : 'p2p'),
-  );
+  const [pullConv, setPullConv] = useState('');
+  const [pullSelf, setPullSelf] = useState('');
+  const [pullType, setPullType] = useState<'p2p' | 'group'>('p2p');
+  const [pullMethod, setPullMethod] = useState<'window' | 'paste'>('window');
+  const [pullText, setPullText] = useState('');
+  const pasting = pullMethod === 'paste';
+  const tooLong = pullText.length > 64_000 || (pullText.length > 32_000 && [...pullText].length > 32_000);
+  const pasteInvalid = pasting && (!pullText.trim() || tooLong);
 
   useEffect(() => {
     // 纯前端演示模式不需要拉授权中心（Mock 会如实返回演示状态，但横幅不显示）
-    if (!state.demoMode) void store.refreshOnboarding();
-  }, [state.demoMode]);
+    if (!state.demoMode && !state.loading && canConfigure) void store.refreshOnboarding();
+  }, [state.demoMode, state.loading, canConfigure]);
 
   const onboarding = state.onboarding;
-  const showOnboarding = shouldShowOnboardingBanner({
+  const wechatStep = onboarding?.steps?.find((step) => step.id === 'wechat');
+  const wechatBridge = wechatStep?.detail?.bridge as WechatBridgeInfo['bridge'] | null | undefined;
+  const wechatNeedsConnection = wechatStep?.state === 'mock'
+    || (wechatStep?.state === 'needs_install' && wechatBridge?.mode !== 'rpa');
+  const showWechatImportForm = !state.demoMode && (!wechatNeedsConnection || pulling);
+  const enabledSteps = onboarding?.steps?.filter((step) => !isolated || step.id === 'mail' || step.id === 'dingtalk');
+  const showOnboarding = canConfigure && state.messages.length > 0 && !state.messages.some(m => m.desktop || isPracticeMessage(m)) && shouldShowOnboardingBanner({
     demoMode: state.demoMode,
     onboarded,
     firstRun: onboarding?.firstRun,
-    ready: onboarding?.overall.ready,
-    total: onboarding?.overall.total,
+    ready: isolated && enabledSteps ? enabledSteps.filter((s) => s.state === 'ready').length : onboarding?.overall?.ready,
+    total: isolated && enabledSteps ? enabledSteps.length : onboarding?.overall?.total,
   });
   /** 从 onboarding steps 统一计算口径：管理员项 / 可自助项分开，不再硬编码平台数 */
-  const needsAdminCount = onboarding?.steps?.filter(
-    (step) => step.state === 'needs_admin' || step.state === 'needs_install',
+  const needsAdminCount = enabledSteps?.filter(
+    (step) => step.state === 'needs_admin',
   ).length ?? 0;
-  const needsAuthCount = onboarding?.steps?.filter(
+  const needsAuthCount = enabledSteps?.filter(
     (step) => step.state === 'needs_user_auth',
   ).length ?? 0;
 
   const dismissOnboarding = (): void => {
-    markOnboarded();
+    if (session !== getSession()) return;
+    markOnboarded(storage);
     setOnboarded(true);
   };
 
   const openConnect = (): void => {
-    markOnboarded();
+    if (session !== getSession()) return;
+    markOnboarded(storage);
     setOnboarded(true);
     navigate('/connect');
   };
 
   /** 横幅「先体验演示」：注入一条示例消息后收起横幅，不再重复打扰 */
   const demoFromOnboarding = (): void => {
-    markOnboarded();
-    setOnboarded(true);
-    void handleInject();
+    void handleInject().then((loaded) => {
+      if (loaded) dismissOnboarding();
+    });
   };
 
   const previewMessages = previewMode ? DEMO_GROUP_MESSAGES : state.messages;
@@ -210,10 +230,10 @@ export function InboxPage() {
   useEffect(() => {
     // 单测会 mock 掉 store 模块（没有 services/api），这里做能力探测而不是硬依赖
     const api = (services as { api?: MessageApi } | undefined)?.api;
-    if (typeof api?.contacts !== 'function') return;
+    if (typeof api?.contacts !== 'function' || role === 'pending' || role === 'member' || role === 'unverified') return;
     let alive = true;
     void Promise.all(
-      [Platform.FEISHU, Platform.DINGTALK].map((p) => api.contacts(p).catch(() => undefined)),
+      (isolated ? [Platform.DINGTALK] : [Platform.FEISHU, Platform.DINGTALK]).map((p) => api.contacts(p).catch(() => undefined)),
     ).then((list) => {
       if (!alive) return;
       const map = new Map<string, DirectoryInfo>();
@@ -238,7 +258,7 @@ export function InboxPage() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [isolated, role]);
 
   /**
    * 预览模式：把会话按频道分组，并算出 @我 的数量。
@@ -324,6 +344,17 @@ export function InboxPage() {
     () => findConversation(namedAllConversations, traceId),
     [namedAllConversations, traceId],
   );
+  // 仅跟随正在阅读的最后一条来信。显式选中的待办、历史消息和回放保留锚点。
+  const previousLast = useRef<{ key:string; id:string }>();
+  useEffect(() => {
+    const last = selectedConv?.lastMessage;
+    const before = previousLast.current;
+    previousLast.current = selectedConv && last ? { key:selectedConv.key, id:last.traceId } : undefined;
+    if (!last || !before || before.key !== selectedConv?.key || before.id !== traceId ||
+        last.traceId === traceId || last.direction === 'out' || routeState?.replyToSelectedTodo ||
+        new URLSearchParams(currentSearch).has('settings')) return;
+    navigate('/inbox/' + encodeURIComponent(last.traceId) + currentSearch, { replace:true });
+  }, [selectedConv,traceId,routeState,navigate,currentSearch]);
   const imConversations = useMemo(
     () => (previewMode ? previewList.filter((c) => c.kind === 'im') : filteredConversations.filter((c) => c.kind === 'im')),
     [previewMode, previewList, filteredConversations],
@@ -342,11 +373,16 @@ export function InboxPage() {
     const base = filterMessages(state.messages, { ...state.filters, platform: undefined });
     const counts = new Map<Platform, number>();
     for (const m of base) counts.set(m.platform, (counts.get(m.platform) ?? 0) + 1);
-    return CHANNEL_DEFS.map((def) => ({
+    return CHANNEL_DEFS.filter(({ value }) => {
+      if (!value) return true;
+      if (import.meta.env.VITE_REVIEW === 'true') return value === Platform.FEISHU || value === Platform.DINGTALK;
+      return !isolated || value === Platform.MAIL || value === Platform.DINGTALK ||
+        state.messages.some((m) => m.platform === value);
+    }).map((def) => ({
       ...def,
       count: def.value ? (counts.get(def.value) ?? 0) : base.length,
     }));
-  }, [state.messages, state.filters]);
+  }, [state.messages, state.filters, isolated]);
 
   /**
    * 旧 traceId 失效时回退到列表（内存存储重启 / 消息被清空后很常见）。
@@ -366,7 +402,7 @@ export function InboxPage() {
    * 空态一键注入（问题②）：
    *  - Mock 模式：本地模拟一条（没有真实平台可注入）；
    *  - 真实服务：优先调带登录态的示例接口，消息归属**当前账号**，普通成员也能在自己的
-   *    收件箱里看到；只有旧版本服务没有该接口（404）时才回退公开 webhook（兜底）。
+   *    收件箱里看到；只有无登录的旧部署没有该接口（404）时才回退公开 webhook。
    *  - 提示一律说人话，不出现 webhook / API / 后端 等字样。
    */
   const handleInject = async (platform?: InjectPlatform) => {
@@ -375,62 +411,120 @@ export function InboxPage() {
     try {
       if (state.demoMode) {
         await store.simulateIncoming();
-        return;
+        return true;
       }
       try {
         const result = await store.injectDemo(target);
+        if (session !== getSession()) return false;
         toast.success(
           result.duplicate
             ? `已有一条${label}示例消息在收件箱里，可以直接打开查看`
             : `已注入一条${label}示例消息，就在当前账号的收件箱里`,
         );
-        return;
+        return true;
       } catch (e) {
+        if (session !== getSession()) return false;
         if (!isNotFoundError(e)) throw e;
+        if (session || isolated) throw new Error('当前版本不支持在本账号添加示例，请联系维护人更新服务。');
         // 旧版本服务：退回公开 webhook，消息会归到这台电脑的主人账号
         const base = import.meta.env.VITE_API_BASE ?? '';
         await injectSample(target, injectSeq.current++, base);
+        if (session !== getSession()) return false;
         await store.refresh();
+        if (session !== getSession()) return false;
         toast.success(`已注入一条${label}示例消息`);
+        return true;
       }
     } catch (e) {
+      if (session !== getSession()) return false;
       toast.error(`没能注入示例消息：${e instanceof Error ? e.message : '请稍后重试'}`);
+      return false;
     }
   };
 
-  /** 微信 4.x 按需拉取：把当前会话可视区的消息拉进来（拖选复制，拿原文，零 OCR 误差） */
+  const runPractice = async () => {
+    if (!services.api.practice) { await handleInject(); return; }
+    try {
+      const result = await services.api.practice();
+      if (session !== getSession()) return;
+      dismissOnboarding();
+      store.resetFilters();
+      await store.refresh();
+      if (session !== getSession()) return;
+      navigate('/inbox/' + encodeURIComponent(result.traceId));
+      toast.success('已打开钉钉和飞书演练。示例回复只保留在当前服务中，不会外发。');
+    } catch (error) { if (session === getSession()) toast.error(error instanceof Error ? error.message : '无法打开演练'); }
+  };
+
+  const openWechatImport = () => {
+    const currentThread = selectedConv?.platform === Platform.WECHAT ? selectedConv : undefined;
+    setPullConv(currentThread?.lastMessage.conversation?.title || '');
+    setPullType(currentThread?.conversationType ?? 'p2p');
+    setPullMethod('window');
+    setPullText('');
+    setPullError('');
+    setPullOpen(true);
+  };
+
   const handleWechatPull = async () => {
     if (pullInFlight.current) return;
     const conversation = pullConv.trim();
-    if (!conversation) {
-      toast.error('请先填会话名：要和微信里显示的完全一致（4.x 从外部读不到当前会话标题）');
-      return;
-    }
+    if (!conversation || pasteInvalid) return;
+    const requestSession = getSession()?.token;
     const selfName = pullSelf.trim();
     pullInFlight.current = true;
     setPulling(true);
+    setPullError('');
     try {
       const r = await services.api.wechatPull({
         conversation,
         conversationType: pullType,
         ...(selfName ? { selfName } : {}),
+        ...(pasting ? { clipboardText: pullText } : {}),
       });
-      localStorage.setItem('linkhub.wechat.pullConv', conversation);
-      localStorage.setItem('linkhub.wechat.pullType', pullType);
-      if (selfName) localStorage.setItem('linkhub.wechat.selfName', selfName);
-      await store.refresh();
-      const parts = [`解析 ${r.parsed} 条`, `新增 ${r.forwarded} 条`];
-      if (r.duplicates) parts.push(`已存在 ${r.duplicates} 条`);
-      if (r.failed?.length) parts.push(`失败 ${r.failed.length} 条`);
-      toast.success(`已从「${conversation}」拉取：${parts.join(' · ')}`);
-      if (r.conversationVerified === false) {
-        toast.warning('4.x 读不到当前会话标题，请确认微信里打开的就是目标会话；挂错会话请删除后重拉');
+      if (getSession()?.token !== requestSession) return;
+      if (r.forwarded > 0 || r.duplicates > 0) await store.refresh();
+      if (getSession()?.token !== requestSession) return;
+      if (r.focusWarning) toast.warning(r.focusWarning);
+      const failed = r.failed?.length ?? 0;
+      if (r.forwarded > 0 || r.duplicates > 0) {
+        store.resetFilters();
+        store.setFilters({ platform: Platform.WECHAT });
+        setListCollapsed(false);
       }
-      if (r.warning) toast.warning(r.warning);
-      if (r.failed?.length) toast.error(`有 ${r.failed.length} 条未入库：${r.failed[0]?.error ?? ''}`);
+      if (!r.ok || failed) {
+        const summary = failed
+          ? `已导入 ${r.forwarded} 条，${failed} 条未能入库。`
+          : '导入未完成。';
+        setPullError(summary + '请检查本机 LinkHub 服务和微信连接后重试，重复消息会跳过。');
+        return;
+      }
+      if (!r.parsed || (!r.forwarded && !r.duplicates)) {
+        setPullError(pasting ? '没有解析出消息。请检查昵称、时间和正文是否完整。' : '没有读到消息，请放大微信窗口或改用「手动粘贴」。');
+        return;
+      }
+      const hit = store.getSnapshot().messages.find((m) => m.platform === Platform.WECHAT
+        && m.conversation?.title === conversation && m.conversation.type === pullType
+        && (r.importedExcerpt ? m.importedExcerpt && m.externalId === r.excerptExternalId : !m.importedExcerpt));
+      if (!hit) {
+        toast.warning('辅助程序已处理记录，但当前列表中没找到这个聊天。请刷新收件箱或加载更早的消息。');
+      } else {
+        if (r.importedExcerpt) {
+          toast.info(r.forwarded > 0
+            ? '微信未提供发送人和原消息时间，已保存为一份只读摘录。'
+            : '这份微信原文摘录已在收件箱，没有新增。');
+        } else if (r.forwarded > 0) toast.success(`已从「${conversation}」导入 ${r.forwarded} 条消息`);
+        else toast.info(`这 ${r.duplicates} 条消息已在收件箱，没有新增。`);
+        navigate('/inbox/' + encodeURIComponent(hit.traceId));
+      }
+      setPullText('');
       setPullOpen(false);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : '拉取失败');
+      if (getSession()?.token !== requestSession) return;
+      const detail = e instanceof Error ? e.message : '';
+      setPullError(detail.includes('连不上本机 RPA 桥')
+        ? '微信连接已中断。请到「连接账号」重新连接微信，然后重试。'
+        : detail || '导入失败。请打开微信聊天窗口后重试。');
     } finally {
       pullInFlight.current = false;
       setPulling(false);
@@ -477,7 +571,7 @@ export function InboxPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedConvKey]);
 
-  // 键盘流：j/k 在会话间移动、Enter 打开、r 回复、e 完成、Esc 收起详情
+  // 键盘流：j/k 在会话间移动、Enter 打开、e 完成、Esc 收起详情
   const selectedIndex = selectedConv ? filteredConversations.findIndex((c) => c.key === selectedConv.key) : -1;
   const openAt = (index: number) => {
     const target = filteredConversations[Math.max(0, Math.min(filteredConversations.length - 1, index))];
@@ -491,9 +585,8 @@ export function InboxPage() {
       if (!traceId && filteredConversations[0]) openConversation(filteredConversations[0].lastMessage.traceId);
     },
     e: () => {
-      if (selected && !selected.done) void store.markDone(selected.traceId);
+      if (selected && !selected.done && !selected.importedExcerpt) void store.markDone(selected.traceId);
     },
-    r: () => focusReplyComposer(),
     Escape: () => {
       if (traceId) navigate('/inbox');
     },
@@ -573,10 +666,18 @@ export function InboxPage() {
         description="按上方提示确认 LinkHub 服务在运行、网络正常后刷新页面重试。"
       />
     ) : isEmptyInbox && !hasFilter ? (
-      session ? (
+      isolated ? (
         <EmptyState
           title="这个账号还没有消息"
-          description="点下面按钮注入一条示例消息试试。若这台电脑连着平台账号，新收到的消息会先归到主人账号。"
+          description="在「连接账号」里添加自己的邮箱，或用设备码授权钉钉。连接后，回到这里查看本账号收到的消息。"
+          action={<Button type="primary" onClick={openConnect}>连接邮箱或钉钉</Button>}
+        />
+      ) : session ? (
+        <EmptyState
+          title="这个账号还没有消息"
+          description={role === 'member'
+            ? '本机的平台消息由主人账号接收。你可以在自己的收件箱试用示例消息。'
+            : '点下面按钮注入一条示例消息试试。'}
           action={
             <Button
               type="primary"
@@ -590,7 +691,7 @@ export function InboxPage() {
       ) : firstRunVisible ? (
         <EmptyState
           title="还没有收到消息"
-          description="从上方「连接账号」开始连接，或点「先体验演示」注入一条示例消息。"
+          description="点上方「去连接账号」，或先点「体验钉钉和飞书演练」试用模拟消息。"
         />
       ) : (
         <QuickStart demoMode={state.demoMode} onInject={handleInject} />
@@ -708,8 +809,9 @@ export function InboxPage() {
       {/* 个人版首启：先去「连接账号」把邮箱/钉钉/飞书/微信连上（点过即不再打扰） */}
       {showOnboarding && (
         <OnboardingBanner
+          isolated={isolated}
           onOpen={openConnect}
-          onDemo={demoFromOnboarding}
+          onDemo={isolated ? runPractice : demoFromOnboarding}
           onDismiss={dismissOnboarding}
           adminCount={needsAdminCount}
           selfServiceCount={needsAuthCount}
@@ -717,6 +819,9 @@ export function InboxPage() {
       )}
       {/* 首启 3 步引导：真实服务 + 当前账号无消息时显示（组件内部含「知道了」记忆与严格显示条件） */}
       <FirstRunGuide
+        role={role}
+        steps={enabledSteps}
+        storage={storage}
         demoMode={state.demoMode}
         messageCount={state.messages.length}
         accounts={state.accounts}
@@ -726,8 +831,10 @@ export function InboxPage() {
         error={state.error}
         needsAdminCount={needsAdminCount}
         needsAuthCount={needsAuthCount}
-        onOpenConnect={() => navigate('/connect')}
-        onDemo={() => void handleInject()}
+        onOpenConnect={role === 'review' ? undefined : () => navigate('/connect')}
+        onDemo={runPractice}
+        onDesktop={canConfigure && !isolated && services.api.desktopAction && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname)
+          ? () => window.dispatchEvent(new Event('linkhub:desktop')) : undefined}
         onDismiss={() => setFirstRunDismissed(true)}
       />
       <div
@@ -742,6 +849,11 @@ export function InboxPage() {
               <span className="list-header__count">
                 共 {filteredConversations.length} 个会话 · {filteredMessageCount} 条消息
               </span>
+              {!previewMode && canConfigure && !isolated && import.meta.env.VITE_REVIEW !== 'true' && (
+                <Button type="primary" icon={<DownloadOutlined aria-hidden="true" />} onClick={openWechatImport}>
+                  导入微信聊天
+                </Button>
+              )}
             </div>
 
             {/* 关键词搜索：直接走既有 filters.keyword（与 ⌘K 命令面板同一套筛选） */}
@@ -783,19 +895,6 @@ export function InboxPage() {
                     <span className="pv-tab__count">{count}</span>
                   </button>
                 ))}
-              </div>
-            )}
-
-            {/* 微信 4.x：没有可访问性控件树，只能「按需拉取」（拖选复制）。
-                只在选中微信渠道时出现，不打扰其它平台的常规使用。 */}
-            {state.filters.platform === Platform.WECHAT && (
-              <div className="wechat-pull">
-                <Button size="small" icon={<SyncOutlined />} onClick={() => setPullOpen(true)}>
-                  从微信拉取当前会话
-                </Button>
-                <span className="wechat-pull__hint">
-                  4.x 无可访问控件树，靠选中复制读原文；只覆盖当前打开的会话
-                </span>
               </div>
             )}
 
@@ -964,6 +1063,7 @@ export function InboxPage() {
               key={selectedConv.key}
               message={selected ?? selectedConv.lastMessage}
               thread={selectedConv.messages}
+              replyToSelectedTodo={Boolean(selected && routeState?.replyToSelectedTodo === true)}
               conversationTitle={selectedConv.title}
               listCollapsed={listCollapsed}
               onToggleList={() => setListCollapsed((v) => !v)}
@@ -976,56 +1076,108 @@ export function InboxPage() {
 
       <Modal
         open={pullOpen}
-        title="从微信拉取当前会话"
-        okText="开始拉取"
+        title="导入微信聊天"
+        okText={showWechatImportForm ? '导入消息' : '连接微信'}
         cancelText="取消"
+        footer={state.demoMode ? null : undefined}
         confirmLoading={pulling}
-        onOk={() => void handleWechatPull()}
-        onCancel={() => setPullOpen(false)}
+        okButtonProps={{ disabled: showWechatImportForm && (!pullConv.trim() || pasteInvalid) }}
+        styles={{ body: { maxHeight: '65vh', overflowY: 'auto', paddingRight: 4 } }}
+        cancelButtonProps={{ disabled: pulling }}
+        onOk={() => {
+          if (state.demoMode) return;
+          if (showWechatImportForm) void handleWechatPull();
+          else navigate('/connect?platform=wechat');
+        }}
+        onCancel={() => { if (!pulling) { setPullText(''); setPullOpen(false); } }}
         destroyOnHidden
       >
-        <div className="wechat-pull-modal">
+        {showWechatImportForm ? (
+          <div className="wechat-pull-modal">
+            <Radio.Group
+              aria-label="导入方式"
+              value={pullMethod}
+              disabled={pulling}
+              optionType="button"
+              buttonStyle="solid"
+              onChange={(e) => {
+                setPullMethod(e.target.value);
+                setPullError('');
+                setPullText('');
+              }}
+              options={[
+                { value: 'window', label: '读取当前窗口' },
+                { value: 'paste', label: '手动粘贴' },
+              ]}
+            />
+            <p className="wechat-pull-modal__note">
+              {pasting
+                ? '在微信里选中要导入的对话，按 Ctrl+C，再粘贴到下方。只处理你粘贴的记录，不操作微信窗口。'
+                : '在微信打开目标聊天并放大窗口。导入时会短暂切到微信，请勿操作鼠标或键盘。只读取当前可见内容。微信若只提供正文，将保存为一份只读摘录。'}
+            </p>
+            {pullError && <Alert className="app-config-alert" type="warning" showIcon message={pullError} />}
+            <label className="wechat-pull-modal__label" htmlFor="wechat-pull-conv">聊天名称</label>
+            <Input
+              id="wechat-pull-conv"
+              value={pullConv}
+              disabled={pulling}
+              aria-describedby="wechat-pull-title-hint"
+              onChange={(e) => setPullConv(e.target.value)}
+              placeholder="例如：项目群 / 张三"
+              maxLength={60}
+            />
+            <p id="wechat-pull-title-hint" className="wechat-pull-modal__note">按微信顶部的聊天名称填写。这里仅指定归档位置，不会帮你切换聊天。</p>
+            <div id="wechat-pull-type-label" className="wechat-pull-modal__label">聊天类型</div>
+            <Radio.Group
+              aria-labelledby="wechat-pull-type-label"
+              value={pullType}
+              disabled={pulling}
+              onChange={(e) => setPullType(e.target.value)}
+              options={[
+                { value: 'p2p', label: '单聊' },
+                { value: 'group', label: '群聊' },
+              ]}
+            />
+            {pasting && (
+              <>
+                <label className="wechat-pull-modal__label" htmlFor="wechat-pull-text">微信聊天记录</label>
+                <Input.TextArea
+                  id="wechat-pull-text"
+                  autoSize={{ minRows: 4, maxRows: 7 }}
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={pullText}
+                  status={tooLong ? 'error' : undefined}
+                  disabled={pulling}
+                  aria-describedby="wechat-pull-text-hint"
+                  onChange={(e) => { setPullText(e.target.value); setPullError(''); }}
+                  placeholder={'例如：\n小林\n14:30\n明天见'}
+                />
+                <p id="wechat-pull-text-hint" className="wechat-pull-modal__note">
+                  {tooLong ? '超过 32,000 字，请分段粘贴。' : '每条需要昵称、时间和正文，不能只粘贴一句话。图片、文件仅保留文字标记。'}
+                </p>
+              </>
+            )}
+            <details className="wechat-pull-modal__options">
+              <summary>我的微信昵称（选填）</summary>
+              <label className="wechat-pull-modal__label" htmlFor="wechat-pull-self">你的微信昵称</label>
+              <Input
+                id="wechat-pull-self"
+                value={pullSelf}
+                disabled={pulling}
+                onChange={(e) => setPullSelf(e.target.value)}
+                placeholder="填写后可识别你自己发的消息"
+                maxLength={60}
+              />
+            </details>
+          </div>
+        ) : (
           <p className="wechat-pull-modal__lead">
-            微信 4.x 不暴露控件树，读不到消息列表。桥会：把微信窗口置前 → 在消息区拖选 →
-            Ctrl+C → 解析原文。拉取期间会短暂抢焦点，结束后自动还原剪贴板与焦点。
+            {state.demoMode
+              ? '当前是演示模式。请在运行 LinkHub 的 Windows 电脑上连接个人微信后再导入。'
+              : '请在运行 LinkHub 的 Windows 电脑上登录微信，再点「连接微信」完成设置。'}
           </p>
-          <label className="wechat-pull-modal__label" htmlFor="wechat-pull-conv">
-            会话名（必填，要和微信里显示的一致）
-          </label>
-          <Input
-            id="wechat-pull-conv"
-            value={pullConv}
-            onChange={(e) => setPullConv(e.target.value)}
-            placeholder="例如：项目群 / 张三"
-            maxLength={60}
-          />
-          <label className="wechat-pull-modal__label" htmlFor="wechat-pull-type">
-            会话类型（群聊不选会被存成单聊）
-          </label>
-          <Select
-            id="wechat-pull-type"
-            value={pullType}
-            onChange={(v) => setPullType(v)}
-            style={{ width: '100%' }}
-            options={[
-              { value: 'p2p', label: '单聊（联系人）' },
-              { value: 'group', label: '群聊' },
-            ]}
-          />
-          <label className="wechat-pull-modal__label" htmlFor="wechat-pull-self">
-            你的微信昵称（可选，用来过滤自己发的消息）
-          </label>
-          <Input
-            id="wechat-pull-self"
-            value={pullSelf}
-            onChange={(e) => setPullSelf(e.target.value)}
-            placeholder="例如：阿彬（不填则自己发的也可能被当成入站）"
-            maxLength={60}
-          />
-          <p className="wechat-pull-modal__note">
-            只拉「当前在微信里打开的那个会话」的可视区消息；滚出屏幕的历史拉不到。
-          </p>
-        </div>
+        )}
       </Modal>
     </div>
   );

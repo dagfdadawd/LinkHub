@@ -2,43 +2,35 @@
 
 # LinkHub
 
-飞书、钉钉、微信、邮箱的消息，收进一个收件箱。赛题 A 参赛作品。
+飞书、钉钉、个人微信和邮箱的消息，收进一个收件箱。赛题 A 参赛作品。
 
 不填任何凭据也能跑完整个流程（全平台 Mock，界面照实标「模拟」）；想接真账号，改 `unimsg-connector/.env` 里对应那一段就行。
 
 </div>
 
-<p align="center">
-  <a href="docs/images/inbox.png"><img src="docs/images/inbox.png" width="250" alt="统一收件箱"></a>
-  <a href="docs/images/accounts.png"><img src="docs/images/accounts.png" width="250" alt="平台账号与身份"></a>
-  <a href="docs/images/trace.png"><img src="docs/images/trace.png" width="250" alt="全链路回放"></a>
-</p>
-
-<p align="center"><sub>收件箱（四平台混排，标清本人 / 机器人 / 模拟）　·　平台账号（真实还是模拟，一眼可知）　·　全链路回放（按 traceId 看一条消息的完整经过）</sub></p>
-
 ## 这是什么
 
-飞书、钉钉、微信三个平台的消息，加上邮箱，各自散着，回一条要切四次窗口。LinkHub 把它们收拢到一个入口：在同一个界面里读、回、转待办、指定平台发送（带附件），每一步都记进日志，事后能按 traceId 翻出来。
+LinkHub 把飞书、钉钉、个人微信和邮箱的消息收进同一个工作台。可以在同一个界面里阅读、回复、转为待办，也可以选择平台主动发送文本和附件。每条消息的处理记录都可在链路回放中查看。
 
 有几件事是特意做的：
 
-不填凭据也能走完全流程，每一步都标着「模拟发送」，不会假装成功。换账号只改一段 `.env`，四个平台互不影响，代码不用动。同一台机器可以开多个账号，侧栏一点就切，各看各的消息。飞书走 OAuth、钉钉走官方 CLI `dws`，以员工本人身份收发，不用把机器人一个个拉进群。
+演示可以从接收走到回复和回放，投递会标为「模拟发送」。各平台可独立配置。同一台机器可以登录多个 LinkHub 账号并从侧栏切换，各自查看自己的消息。飞书和钉钉也支持在获得授权后以员工本人身份收发。
 
 ## 跑起来
 
-Windows 下双击仓库根目录的 `start.bat`。它会装依赖、起前后端、打开浏览器，大概一分钟，不需要预装 pnpm。
+Windows 安装 Node.js 22.13 或以上版本后，在仓库根目录打开 PowerShell，运行 `.\start.bat mock`。首次需要联网安装依赖，脚本随后打开 [演示收件箱](http://127.0.0.1:5273)。点击「先体验演示」，打开收到的示例，就能试用回复、待办与全链路回放。演示使用独立的本地端口、账号库和模拟连接器。
 
-命令行（Node.js ≥ 20，pnpm 可以用 corepack 提供）：
+Windows 日常使用可双击 `start.bat`，浏览器打开 [本地收件箱](http://127.0.0.1:5173) 并连接本地服务。首次打开且尚未建立本机账号时，可以直接进入收件箱。
+
+macOS / Linux 只看演示时，使用 Node.js 22.13+ 和 pnpm 9.15.9：
 
 ```bash
 cd unimsg-connector
-corepack enable && pnpm install       # 已装 pnpm 可跳过 corepack
-
-pnpm --filter @unimsg/server start    # 后端 :3001
-pnpm --filter @unimsg/web dev         # 另开终端，前端 :5173
+pnpm install --frozen-lockfile
+VITE_API_BASE= pnpm --filter @unimsg/web dev --strictPort
 ```
 
-不配凭据就是全平台 Mock，功能都能点。想一键验证链路跑通：`pnpm e2e`（需要 Python 3）。
+打开 [前端演示](http://127.0.0.1:5173) 即可查看内置示例。接入本地服务的跨平台命令见[快速上手](docs/quickstart.md)。
 
 第一次启动不需要登录：本机还没有账号时直接进收件箱。想要自己的账号（多开、消息隔离），从侧栏「登录」注册一个，只存用户名和密码，不收手机号、邮箱，也没有验证码。
 
@@ -51,7 +43,7 @@ pnpm --filter @unimsg/web dev         # 另开终端，前端 :5173
 | **下载** | 收到的图片 / 文件可直接下载：钉钉本人文件走 `fileId`（`dws drive download`）、飞书走 `file_key`（本人或机器人 token）；微信 RPA 附件经桥的 `GET /file` 回吐（只允许微信文件目录 / 桥 outbox）、邮件附件按 IMAP UID 重取原信解出同名附件（原信还在邮箱里即可下载） |
 | **处理** | 直接回复、标记完成、手动加待办、引用回复；AI 做意图识别 / 摘要 / 回复草稿（真实调用大模型，失败才回退规则并标注） |
 | **回写** | 按平台格式异步发送文本与附件，`delivery` 记录真实通道与身份；失败可见原因并可重试 |
-| **回流** | 平台状态事件回写本地状态机（`received → processing → replied → sent → synced`），异常进死信队列 |
+| **回流** | 真实接口受理后显示 `sent`。已订阅飞书机器人单聊已读事件时，按出站消息编号同步为 `synced`。模拟链路保留模拟回流，发送失败进入死信队列 |
 
 ## 页面一览
 
@@ -59,9 +51,8 @@ pnpm --filter @unimsg/web dev         # 另开终端，前端 :5173
 |---|---|---|
 | 收件箱 | `/inbox` | 三栏工作台：渠道筛选 / 会话列表 / 详情与回复，右侧可切「全链路」看 trace |
 | 待办 | `/todos` | 从消息里长出来的待办，按截止时间排序，完成后落库 |
-| 回放 | `/trace` | 按 traceId 查一条消息的全生命周期事件 |
-| 平台账号 | `/accounts` | 每个平台的运行模式（真实 / 模拟）、身份（本人 / 机器人）、凭据状态 |
-| 连接账号 | `/connect` | 分步向导：选平台 → 填凭据 → 自检 → 生效提示 |
+| 回放 | `/inbox?settings=trace` | 从收件箱查看消息的接收、处理和发送记录 |
+| 连接账号 | `/connect` | 查看各平台的连接状态，绑定账号、更新授权和自检 |
 | 登录 / 注册 | `/login` | 本机账号；`/login?add=1` 是「再登一个」，不覆盖当前账号 |
 
 ## 多账号
@@ -129,7 +120,7 @@ Windows 根目录脚本：
 |---|---|
 | `start.bat` / `start-docker.bat` | 一键启动（本地 / Docker） |
 | `start.bat mock` / `start.bat doctor` / `start.bat accounts` | 纯离线演示 / 账号自检 / 编辑账号配置 |
-| `start.bat restart` / `start.bat ports` / `start.bat stop` | 安全重启（只停 LinkHub 自己的进程）/ 查看端口占用 / 停止服务 |
+| `start.bat restart` / `start.bat ports` / `start.bat stop` | 重启日常服务 / 查看端口占用 / 停止此工作区启动的日常服务与演示 |
 
 ## 目录结构
 
@@ -152,7 +143,7 @@ unimsg-connector/
 
 ## 技术栈
 
-Node.js ≥ 20 · TypeScript · Express 4 + ws · React 18 + Vite 5 + Ant Design 5 · 内存仓储 + 可选文件快照 · OpenAI 兼容大模型 · 官方 `dws` CLI。
+Node.js ≥ 22.13 · TypeScript · Express 4 + ws · React 18 + Vite 5 + Ant Design 5 · SQLite · OpenAI 兼容大模型 · 官方 `dws` CLI。
 
 ## 已知限制
 
@@ -183,7 +174,7 @@ Node.js ≥ 20 · TypeScript · Express 4 + ws · React 18 + Vite 5 + Ant Design
 | 桌面版（Electron / 轻量版） | [docs/desktop-app.md](docs/desktop-app.md) |
 | AI 服务集成说明 | [docs/ai-integration.md](docs/ai-integration.md) |
 | 完整技术参考：环境变量全表 / API 一览 / 目录结构 | [docs/reference.md](docs/reference.md) |
-| 赛题设计文档（初赛精简版；决赛完整版后续补充） | [documents/](documents/) |
+| 赛题 A 闭环、架构、接口与评审验证 | [docs/competition-design.md](docs/competition-design.md) |
 
 ## License
 

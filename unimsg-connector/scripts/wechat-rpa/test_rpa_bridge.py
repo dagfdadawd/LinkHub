@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("rpa_bridge", HERE / "rpa_bridge.py")
@@ -167,86 +168,104 @@ class TestClipboard(unittest.TestCase):
                 pass
 
         desktop = bridge.WechatDesktop.__new__(bridge.WechatDesktop)
-        desktop.focus_wechat = lambda: True
+        desktop.require_foreground = Mock()
         desktop.pyautogui = Gui()
         desktop.pyperclip = Clip()
-        desktop.send_text("", "要发出去的消息")
+        desktop.send_text((1, "weixin4"), "张三", "要发出去的消息")
         self.assertEqual(desktop.pyperclip.value, "原来的剪贴板")
         self.assertEqual(desktop.pyperclip.copies[-1], "原来的剪贴板")
 
 
 class TestSendFocus(unittest.TestCase):
-    def test_send_text_aborts_when_focus_fails(self):
+    def test_send_text_aborts_when_focus_changes_after_paste(self):
         desktop = bridge.WechatDesktop.__new__(bridge.WechatDesktop)
-        desktop.focus_wechat = lambda: False
-        desktop.pyautogui = None
-        desktop.pyperclip = None
-        with self.assertRaises(RuntimeError) as ctx:
-            desktop.send_text("张三", "hello")
-        self.assertIn("聚焦", str(ctx.exception))
+        desktop.require_foreground = Mock(side_effect=[None, None, None, RuntimeError("微信窗口已切换")])
+        desktop._human_pause = Mock()
+        desktop.pyautogui = Mock()
+        desktop.pyperclip = Mock()
+        with self.assertRaisesRegex(RuntimeError, "窗口已切换"):
+            desktop.send_text((1, "weixin4"), "张三", "hello")
+        desktop.pyautogui.hotkey.assert_called_once_with("ctrl", "v")
+        desktop.pyautogui.press.assert_not_called()
 
     def test_send_files_aborts_when_focus_fails(self):
         desktop = bridge.WechatDesktop.__new__(bridge.WechatDesktop)
-        desktop.focus_wechat = lambda: False
-        desktop.pyautogui = None
-        with self.assertRaises(RuntimeError) as ctx:
-            desktop.send_files([__file__])
-        self.assertIn("聚焦", str(ctx.exception))
+        desktop.require_foreground = Mock(side_effect=RuntimeError("微信窗口已切换"))
+        desktop.pyautogui = Mock()
+        with self.assertRaisesRegex(RuntimeError, "窗口已切换"):
+            desktop.send_files((1, "weixin4"), "张三", [__file__])
+        desktop.pyautogui.hotkey.assert_not_called()
 
     def test_handle_send_file_only_focuses_before_paste(self):
-        old_mode, old_desktop, old_save = bridge.MODE, bridge._get_desktop, bridge.save_attachments
-        calls = []
-
-        class Desktop:
-            def focus_wechat(self):
-                calls.append("focus")
-                return True
-
-            def send_files(self, paths):
-                calls.append("files")
-
-            def send_text(self, contact, text):
-                calls.append("text")
-
-        bridge.MODE = "rpa"
-        bridge._get_desktop = lambda: Desktop()
-        bridge.save_attachments = lambda atts: ["C:\\tmp\\a.pdf"]
+        desktop = Mock()
+        target = desktop.open_chat.return_value = (1, "weixin4")
+        paths = ["a.pdf"]
         h = FakeHandler()
-        try:
+        with (
+            patch.object(bridge, "MODE", "rpa"),
+            patch.object(bridge, "_get_desktop", return_value=desktop),
+            patch.object(bridge, "save_attachments", return_value=paths),
+        ):
             bridge.Handler._handle_send(
-                h, {"text": "", "conversation": "", "attachments": [{"name": "a.pdf", "contentBase64": "YQ=="}]}
+                h, {"conversation": "张三", "attachments": [{"name": "a.pdf", "contentBase64": "YQ=="}]}
             )
-        finally:
-            bridge.MODE, bridge._get_desktop, bridge.save_attachments = old_mode, old_desktop, old_save
-        self.assertEqual(calls[:1], ["focus"], calls)
+        self.assertEqual([action[0] for action in desktop.mock_calls], ["open_chat", "send_files"])
+        desktop.send_files.assert_called_once_with(target, "张三", paths)
         self.assertEqual(h.status, 200, h.body)
         self.assertTrue(h.body["verified"])
 
-    def test_handle_send_marks_4x_contact_as_unverified(self):
-        old_mode, old_desktop = bridge.MODE, bridge._get_desktop
+    def test_cancellation_after_search_leaves_message_out_of_clipboard(self):
+        for kind in ("wechat3", "weixin4"):
+            with self.subTest(kind=kind):
+                desktop = bridge.WechatDesktop.__new__(bridge.WechatDesktop)
+                desktop.focus_wechat = Mock(return_value=(1, kind))
+                desktop.current_chat_name = Mock(return_value="张三")
+                desktop.require_foreground = Mock()
+                desktop._human_pause = Mock()
+                desktop.pyautogui = Mock()
+                desktop.pyperclip = Mock()
+                desktop.pyperclip.paste.return_value = "原剪贴板"
 
-        class Desktop:
-            def focus_wechat(self):
-                return True
+                def cancel_after_search(contact):
+                    self.assertEqual(contact, "张三")
+                    desktop.pyautogui.press.assert_called_once_with("enter")
+                    self.assertEqual([call.args[0] for call in desktop.pyperclip.copy.call_args_list], ["张三", "原剪贴板"])
+                    raise RuntimeError("未确认微信收件人")
 
-            def open_chat(self, contact):
-                return False  # 4.x 无控件树，只能确认聚焦
+                h = FakeHandler()
+                with (
+                    patch.object(bridge, "MODE", "rpa"),
+                    patch.object(bridge, "_get_desktop", return_value=desktop),
+                    patch.object(bridge, "confirm_wechat_recipient", side_effect=cancel_after_search) as confirm,
+                ):
+                    bridge.Handler._handle_send(h, {"text": "hi", "conversation": "张三"})
+                confirm.assert_called_once_with("张三")
+                self.assertEqual(h.status, 500, h.body)
+                self.assertEqual(h.body["error"], "未确认微信收件人")
+                desktop.pyautogui.press.assert_called_once_with("enter")
 
-            def send_text(self, contact, text):
-                pass
+    def test_wechat3_rechecks_recipient_after_confirmation(self):
+        desktop = bridge.WechatDesktop.__new__(bridge.WechatDesktop)
+        desktop.focus_wechat = Mock(return_value=(1, "wechat3"))
+        desktop.current_chat_name = Mock(side_effect=["张三", "李四"])
+        desktop.require_foreground = Mock()
+        desktop._human_pause = Mock()
+        desktop.pyautogui = Mock()
+        desktop.pyperclip = Mock()
+        with (
+            patch.object(bridge, "confirm_wechat_recipient") as confirm,
+            patch.object(bridge, "_force_foreground", return_value=True),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "无法核对当前聊天"):
+                desktop.open_chat("张三")
+        confirm.assert_called_once_with("张三")
 
-            def send_files(self, paths):
-                pass
-
-        bridge.MODE = "rpa"
-        bridge._get_desktop = lambda: Desktop()
-        h = FakeHandler()
-        try:
-            bridge.Handler._handle_send(h, {"text": "hi", "conversation": "张三"})
-        finally:
-            bridge.MODE, bridge._get_desktop = old_mode, old_desktop
-        self.assertEqual(h.status, 200, h.body)
-        self.assertFalse(h.body["verified"])
+    def test_wechat3_rejects_similar_chat_names(self):
+        desktop = bridge.WechatDesktop.__new__(bridge.WechatDesktop)
+        desktop.require_foreground = Mock()
+        desktop.current_chat_name = Mock(return_value="张三 项目群")
+        with self.assertRaisesRegex(RuntimeError, "无法核对当前聊天"):
+            desktop.require_chat((1, "wechat3"), "张三")
 
 
 if __name__ == "__main__":

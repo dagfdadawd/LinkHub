@@ -1,19 +1,27 @@
-<#
+﻿<#
   LinkHub 桌面版（轻量启动器 · Windows Smart App Control 兼容）
 
   背景：部分 Windows 11 开启了「智能应用控制」，会拦截未签名 exe（Electron 官方二进制无签名）。
   本启动器改用系统已签名的 node.exe 跑本地服务 + 用已签名的 Edge/Chrome 以 --app 模式打开窗口，
   效果接近桌面 App（无地址栏/标签页、独立任务栏窗口），且在开着智能应用控制的机器上也能用。
 
-  由构建脚本生成时会把 __LINKHUB_DESKTOP_TOKEN__ 替换成本次构建的随机令牌。
+  每次运行生成临时令牌。只在本机回环地址的当前页面使用。
 #>
+param([switch]$Check)
 $ErrorActionPreference = 'Stop'
 
-$Token = '__LINKHUB_DESKTOP_TOKEN__'
+$keyBytes = New-Object byte[] 32
+$generator = [Security.Cryptography.RandomNumberGenerator]::Create()
+try { $generator.GetBytes($keyBytes) } finally { $generator.Dispose() }
+$Token = [BitConverter]::ToString($keyBytes).Replace('-', '').ToLowerInvariant()
 $root = Split-Path -Parent $PSScriptRoot
 $nodeExe = Join-Path $root 'runtime\node.exe'
 $serverEntry = Join-Path $root 'server\server.cjs'
-$appData = Join-Path $env:APPDATA 'LinkHub'
+$appData = Join-Path $env:APPDATA 'LinkHub-Finals'
+if ($Check) {
+  # 独立自检使用空的临时目录。不会触碰已配置的平台和已有收件箱。
+  $appData = Join-Path ([IO.Path]::GetTempPath()) ('LinkHub-Check-' + [Guid]::NewGuid().ToString('N'))
+}
 $dataDir = Join-Path $appData 'data'
 $logsDir = Join-Path $appData 'logs'
 $envFile = Join-Path $appData '.env'
@@ -31,6 +39,7 @@ function Write-Log([string]$msg) {
   } catch { }
 }
 function Show-Error([string]$title, [string]$message) {
+  if ($Check) { throw $title }
   [System.Windows.Forms.MessageBox]::Show($message, $title, 'OK', 'Error') | Out-Null
 }
 function Show-Info([string]$title, [string]$message) {
@@ -39,7 +48,8 @@ function Show-Info([string]$title, [string]$message) {
 
 # 单实例：已有实例在跑时提示并退出
 $createdNew = $false
-$mutex = New-Object System.Threading.Mutex($true, 'Global\LinkHubDesktopApp', [ref]$createdNew)
+$mutexName = if ($Check) { 'Local\LinkHubCheck-' + [Guid]::NewGuid().ToString('N') } else { 'Local\LinkHubFinalsApp' }
+$mutex = New-Object System.Threading.Mutex($true, $mutexName, [ref]$createdNew)
 if (-not $createdNew) {
   Show-Info 'LinkHub' 'LinkHub 已经在运行了。'
   exit 0
@@ -56,10 +66,10 @@ if (-not (Test-Path -LiteralPath $envFile)) {
     '# ============================================================',
     '# LinkHub 桌面版用户配置（只在本机生效，不会进仓库/交付包）',
     '#',
-    '# · 本文件位置：%APPDATA%\LinkHub\.env',
+    '# · 本文件位置：%APPDATA%\LinkHub-Finals\.env',
     '# · 改完保存后，关闭 App 重新打开即可生效',
     '# · 平台账号填写方法见包内 README.txt 或仓库 docs/personal-identity.md',
-    '# · 不填任何凭据也能用：四平台自动 Mock，可完整走通演示闭环',
+    '# · 不填平台凭据时可以直接体验四个平台的模拟通道',
     '# ============================================================',
     ''
   ) -join "`r`n"
@@ -121,13 +131,36 @@ if ($port -eq 0) {
   exit 1
 }
 
-# 准备服务环境变量（web 构建时已烤入同一个 API_TOKEN）
+# 清除启动进程继承的开发变量，桌面端只使用自己的配置和数据。
+foreach ($variable in (Get-ChildItem Env:)) {
+  if ($variable.Name -match '^(FEISHU_|DINGTALK_|DWS_|WECHAT_|MAIL_|LLM_|OCR_|AUTH_|USERS_FILE$|DATA_|LINKHUB_(VISITOR|REVIEW_SERVER|SKIP_ENV_FILE)|STORAGE$|MOCK$)') {
+    [Environment]::SetEnvironmentVariable($variable.Name, $null, 'Process')
+  }
+}
+$env:LINKHUB_DESKTOP_EPHEMERAL = '1'
+$env:DWS_NO_SKILLS = '1'
+$env:DWS_NO_UPDATE_CHECK = '1'
+if ($Check) {
+  $env:FEISHU_MODE='mock'
+  $env:DINGTALK_MODE='mock'
+  $env:WECHAT_MODE='mock'
+  $env:MAIL_MODE='mock'
+  $env:LLM_PROVIDER='mock'
+  $env:OCR_PROVIDER='mock'
+}
 $env:SERVER_HOST = '127.0.0.1'
 $env:SERVER_PORT = "$port"
 $env:API_TOKEN = $Token
 $env:WEB_DIST = Join-Path $root 'web'
 $env:DATA_DIR = $dataDir
+$env:LINKHUB_WECHAT_SCRIPT = Join-Path $root 'scripts\wechat-rpa\rpa_bridge.py'
 $env:LINKHUB_DESKTOP = '1'
+$env:DWS_CONFIG_DIR = Join-Path $dataDir 'dws'
+if (-not (Test-Path -LiteralPath $env:DWS_CONFIG_DIR)) {
+  [void][IO.Directory]::CreateDirectory($env:DWS_CONFIG_DIR)
+}
+$env:DOTENV_CONFIG_PATH = $envFile
+$env:CORS_ORIGINS = "http://127.0.0.1:$port,http://localhost:$port"
 $env:LINKHUB_CONFIG_FILE = $envFile
 $bundledDws = Join-Path $root 'tools\dws.exe'
 $userDws = Join-Path $env:USERPROFILE '.local\bin\dws.exe'
@@ -175,19 +208,31 @@ try {
     exit 1
   }
 
+  if ($Check) {
+    $headers = @{ Authorization = 'Bearer ' + $Token }
+    $page = Invoke-WebRequest -Uri "$base/inbox" -UseBasicParsing -TimeoutSec 6
+    if (!$page.Content.Contains($Token) -or !$page.Content.Contains('linkhub-local-session')) { throw '本机会话未初始化' }
+    $seed = Invoke-RestMethod -Uri "$base/api/messages/practice" -Headers $headers -Method Post -Body '{}' -ContentType 'application/json' -TimeoutSec 8
+    $messages = Invoke-RestMethod -Uri "$base/api/messages" -Headers $headers -TimeoutSec 6
+    if (!$seed.ok -or $messages.data.Count -ne 3 -or ($messages.data | Where-Object { $_.receivedMode -ne 'mock' })) {
+      throw '演练记录未就绪'
+    }
+    Write-Output 'PASS 本机启动器、独立会话与三平台演练。'
+    return
+  }
   Write-Log '本地服务已就绪，打开应用窗口'
 
   # 找 App 模式宿主浏览器（Edge 是 Windows 11 自带且已签名，智能应用控制不会拦截）
-  $browserCandidates = @(
+  $browserExe = @(
     (Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'),
     (Join-Path $env:ProgramFiles 'Microsoft\Edge\Application\msedge.exe'),
     (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
     (Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe')
-  ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+  ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
 
   $browserArgs = @(
     "--app=$base/",
-    "--user-data-dir=$profileDir",
+    "--user-data-dir=`"$profileDir`"",
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-sync',
@@ -200,8 +245,7 @@ try {
     $browserArgs += "--remote-debugging-port=$($env:LINKHUB_DEBUG_PORT)"
   }
 
-  if ($browserCandidates.Count -gt 0) {
-    $browserExe = $browserCandidates[0]
+  if ($browserExe) {
     Write-Log "使用浏览器 App 模式：$browserExe"
     $browser = Start-Process -FilePath $browserExe -ArgumentList $browserArgs -PassThru
     # 等待 App 窗口关闭（Edge/Chrome 的 --app 会随窗口关闭而退出）

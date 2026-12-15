@@ -214,6 +214,7 @@ test('POST /api/mail/accounts/:key/verify：成功写 verifiedAt；失败保持�
     assert.equal(failed.status, 200);
     assert.equal(failed.json.ok, false);
     assert.equal(failed.json.verified, false);
+    assert.match(failed.json.error, /邮箱账号旁点「测试验证」/);
     assert.match(failed.json.imap.detail, /授权码错误/);
     assert.equal(store.snapshot().masked.find((m) => m.key === 'verifyme')!.verified, false);
 
@@ -254,6 +255,8 @@ test('POST /api/mail/accounts body.verify=true：测试通过才保存并标记 
     const failed = await call(base, 'POST', '/api/mail/accounts', { address: 'x@qq.com', authCode: 'c', verify: true });
     assert.equal(failed.status, 200);
     assert.equal(failed.json.saved, false);
+    assert.match(failed.json.error, /账号未保存.*「测试连接」.*通过后再保存/);
+    assert.doesNotMatch(failed.json.error, /取消勾选|先保存|测试通过再保存/);
     assert.equal(store.snapshot().masked.length, 0, '测试失败不得保存账号');
 
     pass = true;

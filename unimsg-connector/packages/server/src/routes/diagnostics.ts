@@ -22,7 +22,7 @@ export function diagnosticsRouter(): Router {
         generatedAt: new Date().toISOString(),
         node: process.version,
         tokenIsDefault: config.apiToken === 'dev-token',
-        dataDir: (process.env.DATA_DIR ?? '').trim() || null,
+        dataDir: (process.env.DATA_DIR ?? '').trim() ? '已配置独立目录' : null,
         // 每个平台当前真实 / Mock 通道与缺什么：与界面上的「模拟」标注同源
         platforms: sendCapabilities(),
         accounts: listAccounts(),

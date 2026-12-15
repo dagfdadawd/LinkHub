@@ -8,6 +8,10 @@ import { config } from '../config';
 import { connectors } from '../connectors/registry';
 import { InvalidPlatformEvent, isEmptyPlatformEvent, MessageService } from '../services/message';
 
+export interface WebhookRequest extends Request {
+  rawWebhookBody?: Buffer;
+}
+
 /**
  * 钉钉（HTTP 回调模式）用 XML 推消息，app 级的 express.json 不认这个 content-type，
  * 这里再挂一层 express.text 把原始报文收进 req.body（JSON 请求会被原样跳过）。
@@ -52,12 +56,19 @@ export function webhookRouter(svc: MessageService) {
   // 需要原样返回 challenge/明文，否则平台判定 URL 验证失败。
   r.get('/webhook/:platform', (req, res) => {
     const platform = req.params.platform as Platform;
-    const connector = connectors[platform];
+    const connector = Object.hasOwn(connectors, platform) ? connectors[platform] : undefined;
     if (!connector) {
       res.status(404).json({ ok: false, error: 'unknown platform' });
       return;
     }
-    const handshake = connector.challenge?.(req.query);
+    let handshake: unknown;
+    try {
+      handshake = connector.challenge?.(req.query);
+    } catch (e) {
+      // 验签失败/解密失败是调用方问题 → 400，不该 500
+      res.status(400).json({ ok: false, error: e instanceof Error ? e.message : 'handshake failed' });
+      return;
+    }
     if (typeof handshake !== 'string' || !handshake) {
       res.status(400).json({ ok: false, error: 'handshake failed' });
       return;
@@ -67,9 +78,14 @@ export function webhookRouter(svc: MessageService) {
 
   r.post('/webhook/:platform', xmlAsText, async (req, res) => {
     const platform = req.params.platform as Platform;
-    const connector = connectors[platform];
+    const connector = Object.hasOwn(connectors, platform) ? connectors[platform] : undefined;
     if (!connector) {
       res.status(404).json({ ok: false, error: 'unknown platform' });
+      return;
+    }
+    const mode = config.runtime[platform].mode;
+    if (process.env.NODE_ENV === 'production' && mode === 'mock') {
+      res.status(404).json({ ok: false, error: 'mock webhook disabled in production' });
       return;
     }
 
@@ -82,7 +98,18 @@ export function webhookRouter(svc: MessageService) {
       return;
     }
 
-    let body: unknown = req.body;
+    // 验签必须发生在解密之前（P0 审查修复）：
+    // 钉钉的 msg_signature 恰好覆盖 Encrypt 密文，若先解密后验签，
+    // 解密失败的中文错误可区分（长度/明文/receiveid 三种），等于给中间人一个
+    // 无鉴权 CBC 解密 oracle。各平台 verify 都只依赖「原始 body + 签名头」，
+    // 对未加密回调（飞书明文事件）也是同一语义，因此对全部平台统一提前。
+    const rawBody: unknown = req.body;
+    if (!connector.verify(rawBody, querySignature(req), signHeaders(req), (req as WebhookRequest).rawWebhookBody)) {
+      res.status(401).json({ ok: false, error: 'verify failed' });
+      return;
+    }
+
+    let body: unknown = rawBody;
     try {
       if (connector.decrypt) body = connector.decrypt(body);
     } catch (e) {
@@ -94,11 +121,6 @@ export function webhookRouter(svc: MessageService) {
     const handshake = connector.challenge?.(body);
     if (handshake !== undefined) {
       res.json(handshake);
-      return;
-    }
-
-    if (!connector.verify(body, querySignature(req), signHeaders(req))) {
-      res.status(401).json({ ok: false, error: 'verify failed' });
       return;
     }
 
@@ -114,7 +136,7 @@ export function webhookRouter(svc: MessageService) {
     }
 
     try {
-      const result = await svc.onPlatformEvent(platform, body);
+      const result = await svc.onPlatformEvent(platform, body, { receivedMode: mode });
       res.status(200).json({ ok: true, duplicate: result.duplicate ?? false });
     } catch (e) {
       // 畸形事件（缺 externalId 等）是「调用方的问题」→ 400；其余异常仍 500

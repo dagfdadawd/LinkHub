@@ -22,8 +22,11 @@ import {
   type UnifiedMessage,
 } from '@unimsg/shared';
 import { config, modeOf } from '../config';
-import { DingtalkPersonalError, dingtalkPersonalClient } from '../connectors/dingtalkPersonal';
+import { DingtalkPersonalError, dingtalkPersonalClient, scopedDingtalkReady } from '../connectors/dingtalkPersonal';
+import { currentDingtalkOwner } from './dingtalkAccountContext';
 import { feishuUserAuth } from '../connectors/feishuUserAuth';
+import { accountIsolationEnabled, unscopedExternalId } from './platformAccountIsolation';
+import { usableIsolatedMail } from './isolatedMailAccounts';
 import { fetchRawMail } from '../connectors/mail/imapClient';
 import { extractAttachment } from '../connectors/mail/mime';
 import { bridgeUrl } from '../connectors/wechat';
@@ -86,7 +89,7 @@ export interface AttachmentDownloadDeps {
    * 返回 null = 原信已不在邮箱里；连接 / 命令失败直接抛错由调用方包装。
    */
   mail?: {
-    fetchRaw(account: string, folder: string, uid: number): Promise<Buffer | null>;
+    fetchRaw(account: string, folder: string, uid: number, ownerId?: string): Promise<Buffer | null>;
   };
 }
 
@@ -107,8 +110,9 @@ const realDeps: AttachmentDownloadDeps = {
     getBinary: (url, headers, opts) => getBinary(url, headers, { label: '微信附件', timeoutMs: 30_000, ...opts }),
   },
   mail: {
-    fetchRaw: (account, folder, uid) => {
-      const found = config.mail.accounts.find((a) => a.key === account);
+    fetchRaw: (account, folder, uid, ownerId) => {
+      const accounts = accountIsolationEnabled() ? usableIsolatedMail(ownerId) : config.mail.accounts;
+      const found = accounts.find((a) => a.key === account);
       if (!found) throw new Error(`邮箱账号未配置：${account}（检查 MAIL_${account.toUpperCase()}_ADDRESS / AUTH_CODE）`);
       return fetchRawMail(found, uid, folder);
     },
@@ -241,7 +245,7 @@ function decodePreviewDataUrl(url: string): { buffer: Buffer; mimeType: string }
 /** 钉钉 externalId 带 `dingtalk:` 前缀；飞书是裸 message_id */
 function messageIdFor(message: UnifiedMessage): string {
   const raw = String(message.externalId ?? '').trim();
-  if (message.platform === Platform.DINGTALK) return raw.replace(/^dingtalk:/, '');
+  if (message.platform === Platform.DINGTALK) return unscopedExternalId(raw).replace(/^dingtalk:/, '');
   if (message.platform === Platform.FEISHU) return raw.replace(/^feishu:/, '');
   return raw;
 }
@@ -309,6 +313,9 @@ async function downloadDingtalk(
   filename: string,
   deps: AttachmentDownloadDeps,
 ): Promise<DownloadedAttachment> {
+  if (accountIsolationEnabled() && (!message.ownerId || currentDingtalkOwner() !== message.ownerId || !scopedDingtalkReady())) {
+    throw new AttachmentDownloadError('此附件仅可由当前账号已授权的钉钉本人身份下载。', 403);
+  }
   const { mediaId, fileId } = attachment;
   const messageId = messageIdFor(message);
   const conversationId = message.conversation?.id;
@@ -430,7 +437,7 @@ async function downloadMail(
   deps: AttachmentDownloadDeps,
 ): Promise<DownloadedAttachment> {
   const client = deps.mail ?? realDeps.mail!;
-  const [account, folder, uidRaw] = String(message.externalId ?? '').split(':');
+  const [account, folder, uidRaw] = unscopedExternalId(String(message.externalId ?? '')).split(':');
   const uid = Number(uidRaw);
   if (!account || !Number.isInteger(uid) || uid <= 0) {
     throw new AttachmentDownloadError(
@@ -440,7 +447,7 @@ async function downloadMail(
   }
   let raw: Buffer | null;
   try {
-    raw = await client.fetchRaw(account, folder || 'INBOX', uid);
+    raw = await client.fetchRaw(account, folder || 'INBOX', uid, ...(accountIsolationEnabled() ? [message.ownerId] as const : []));
   } catch (e) {
     const reason = e instanceof Error ? e.message : String(e);
     // 账号未配置 / 登录失败是可修复的账号问题，不是服务端 5xx

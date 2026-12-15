@@ -12,7 +12,7 @@ import { sentBox } from '../connectors/base';
 import { LlmService } from './llm';
 import { OcrService } from './ocr';
 import { RateLimiter } from './rateLimiter';
-import { MessageService } from './message';
+import { MessageService, ReplyInProgressError } from './message';
 import { feishuSample } from '../connectors/samples';
 import { config, forceMode, type MailAccount } from '../config';
 
@@ -75,6 +75,24 @@ test('compose：指定平台/会话主动发送，走完状态机且可回放', 
   }
 });
 
+test('本人通道独立于机器人，拒绝把样例转给真实成员或在未指定收件人时选最近会话', async () => {
+  const {svc}=makeSvc();
+  const p=Platform.DINGTALK;
+  const old={...config.runtime[p]}, policy=config.identity.dingtalk.policy;
+  try {
+    const entry=await svc.compose({platform:Platform.FEISHU,conversationId:'practice:schedule',text:'虚构通知'});
+    await wait();
+    const target=await svc.compose({platform:p,conversationId:'mock:demo',text:'模拟'});
+    await wait();
+    Object.assign(config.runtime[p],{mode:'mock',policy:'auto',configured:false});
+    config.identity.dingtalk.policy='user';
+    await assert.rejects(svc.forward(entry.taskId,{platform:p,conversationId:'test-person'}),/演示消息不能转发/);
+    await assert.rejects(svc.compose({platform:p,text:'空目标'}),/缺少目标/);
+    await assert.rejects(svc.compose({platform:p,conversationId:'mock:demo',text:'模拟目标'}),/演示会话不可用/);
+    assert.equal(svc.get(target.taskId)?.receivedMode,'mock');
+  } finally {Object.assign(config.runtime[p],old);config.identity.dingtalk.policy=policy;}
+});
+
 test('compose：同时加为待办（标题 + 截止）落在同一条消息上，并写手动待办闭环日志', async () => {
   const { svc, repo } = makeSvc();
   const ack = await svc.compose({
@@ -98,6 +116,38 @@ test('compose：同时加为待办（标题 + 截止）落在同一条消息上�
   assert.ok(todoTrace, '缺少 todo_added 闭环事件');
   assert.match(todoTrace.detail ?? '', /新建发送时手动加入待办/);
   assert.match(todoTrace.detail ?? '', /跟进周报/);
+});
+
+test('新建发送完成之前不能回复同一条消息，完成后可正常回复', async () => {
+  const repo = new InMemoryRepository();
+  let release!: () => void;
+  let finished!: () => void;
+  const waiting = new Promise<void>((resolve) => { release = resolve; });
+  const done = new Promise<void>((resolve) => { finished = resolve; });
+  const calls: string[] = [];
+  const svc = new MessageService(repo, { ...connectors, [Platform.FEISHU]: {
+    ...connectors[Platform.FEISHU], send: async (message) => {
+      calls.push(message.body);
+      await waiting;
+      return { ok: true, mode: 'mock' };
+    },
+  } }, new LlmService(), new OcrService(), new RateLimiter(0, 1), (event) => {
+    const message = event.data as { status?: MsgStatus } | undefined;
+    if (message?.status === MsgStatus.SYNCED) finished();
+  });
+  const { taskId } = await svc.compose({ platform: Platform.FEISHU, conversationId: 'oc_fixture', text: '第一条' });
+  try {
+    await assert.rejects(() => svc.reply(taskId, '并发回复'), ReplyInProgressError);
+  } finally {
+    release();
+  }
+  await done;
+  assert.deepEqual(calls, ['第一条']);
+  assert.equal(repo.get(taskId)?.replies, undefined);
+  await svc.reply(taskId, '第二条');
+  await wait();
+  assert.deepEqual(calls, ['第一条', '第二条']);
+  assert.equal(repo.get(taskId)?.replies?.[0]?.text, '第二条');
 });
 
 test('compose：不勾选时消息仍是普通文本（加待办是可选行为）', async () => {

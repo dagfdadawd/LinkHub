@@ -897,7 +897,7 @@ export async function probeFeishuIdentity(
   timeoutMs = USER_IDENTITY_TIMEOUT_MS,
 ): Promise<CheckResult[]> {
   const base = feishuIdentityBase();
-  const connectHint = '在 LinkHub「平台账号」页点飞书卡片的「连接本人账号」完成 OAuth 授权（需在飞书开放平台配置重定向 URL 并开启「刷新 user_access_token」）。';
+  const connectHint = '在 LinkHub「连接账号」页点飞书卡片的「连接本人账号」完成 OAuth 授权（需在飞书开放平台配置重定向 URL 并开启「刷新 user_access_token」）。';
   const statusFn = deps.feishu?.status ?? (() => feishuUserAuth().status());
   const canAuthorize = deps.feishu?.canAuthorize ?? (() => feishuUserAuth().canAuthorize());
 
@@ -936,7 +936,7 @@ export async function probeFeishuIdentity(
       detail: status.state === 'expired'
         ? '飞书本人身份授权已过期：发送会显式失败，本人接收不会启动。'
         : '飞书本人身份令牌状态异常（文件损坏或属于其他应用）：需要重新授权。',
-      hint: `到 LinkHub「平台账号」页点「重新连接」或「重新授权」。${connectHint}`,
+      hint: `到 LinkHub「连接账号」页点「重新连接」或「重新授权」。${connectHint}`,
     }];
   }
 
@@ -1069,7 +1069,7 @@ export async function probeDingtalkIdentity(
       status: input.policy === 'user' ? 'FAIL' : 'SKIP',
       detail: `dws ${version.version} 已安装，但本人身份未登录${status.message ? `（${status.message}）` : ''}：`
         + (input.policy === 'user' ? '发送会显式失败，本人接收不会启动。' : '当前用机器人收发，登录后自动切换为本人。'),
-      hint: `在终端执行 \`${loginCommand()}\` 完成设备码/浏览器授权，或到 LinkHub「平台账号」页点「连接本人账号」（未安装 dws 时点「查看连接步骤」）。`,
+      hint: `在终端执行 \`${loginCommand()}\` 完成设备码/浏览器授权，或到 LinkHub「连接账号」页点「连接本人账号」（未安装 dws 时先展开钉钉卡片查看安装步骤）。`,
     });
   } else {
     checks.push({
@@ -1214,7 +1214,7 @@ export async function runProbes(input: ProbeInput, options: RunProbesOptions = {
           hint: bridge.canReceive
             ? '入站由桥轮询窗口消息并转发 /api/webhook/wechat；会切换会话，属于 RPA 的固有限制。'
             : isWeixin4
-              ? '收件箱 → 渠道选微信 →「从微信拉取当前会话」；或 POST /api/wechat/pull。只想自动收就换装微信 3.9.x。'
+              ? '先打开目标聊天，再在收件箱点「导入微信聊天」（POST /api/wechat/pull）。窗口读取失败时可改用「手动粘贴」。'
               : '接收依赖 Windows UI Automation：安装 uiautomation、登录并打开微信桌面端；只看当前会话可加 --no-switch。',
         });
       }

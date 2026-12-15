@@ -1,28 +1,20 @@
-/**
- * 通讯录 / 会话名录：给「发送给」选择器和会话标题提供**可读名字**。
- *
- * 现状（已实测）：
- *  - 飞书：本人 user_access_token 的 `im/v1/chats` 能拿到会话名，**单聊也有名字**
- *    （例如「郑友佳（测试用」），不需要额外权限；联系人搜索接口则需要
- *    contact:user.base:readonly，当前应用没开。
- *  - 钉钉：dws `contact user search` 可搜人（走本人登录态，不需要应用凭据）；
- *    会话名在个人事件里自带。
- *  - 微信：按好友昵称/群名定位，不提供名录。
- *
- * 所以这里只做「会话名录」：飞书真实可用；其它平台返回 available=false + 原因，
- * 前端据此说明「为什么只能选已有会话」，而不是假装有通讯录。
- */
-import { Platform } from '@unimsg/shared';
+/** 飞书、钉钉本人账号的会话与人员查询。 */
+import { Platform, type DingtalkRecipient } from '@unimsg/shared';
 import { config } from '../config';
-import { classifyDwsFailure, createSpawnRunner } from '../connectors/dingtalkPersonal';
+import { identityChannelsReal } from './identity';
+import {
+  classifyDwsFailure, createSpawnRunner, dingtalkPersonalClient, scopedDingtalkReady,
+} from '../connectors/dingtalkPersonal';
+import { dingtalkAccountsEnabled } from './dingtalkAccountContext';
 import { feishuUserAuth } from '../connectors/feishuUserAuth';
 import { fetchUserChats } from '../connectors/feishuUserReceive';
 
 export interface DirectoryEntry {
-  /** 会话 ID（发送目标） */
+  /** 已有会话 ID，或用于发起单聊的人员 ID */
   id: string;
   name: string;
   type: 'p2p' | 'group';
+  dingtalkRecipient?: DingtalkRecipient;
 }
 
 export interface DirectoryResult {
@@ -46,7 +38,7 @@ function unavailable(platform: Platform, reason: string): DirectoryResult {
 async function listFeishu(): Promise<DirectoryResult> {
   try {
     const token = await feishuUserAuth().accessToken();
-    const res = await fetchUserChats(token, { pageSize: 100, maxChats: 200 });
+    const res = await fetchUserChats(token, { pageSize: 100, maxChats: 2000, baseUrl: config.platforms.feishu.baseUrl });
     const items: DirectoryEntry[] = res.chats
       .filter((c) => Boolean(c.chatId))
       .map((c) => ({
@@ -58,60 +50,118 @@ async function listFeishu(): Promise<DirectoryResult> {
       platform: Platform.FEISHU,
       available: true,
       items,
-      source: '飞书本人账号可见的会话（含单聊与群聊）',
+      source: (res.p2pIncluded === false ? '飞书当前仅能列群聊，请通过通讯录查找同事' : '飞书本人账号可见的会话')
+        + (res.truncated ? '（前 2000 个）' : ''),
     };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     // 未授权这类错误自带「去哪点哪」的指引，别再追加一遍，否则同一句授权说明会出现两次
-    const hint = msg.includes('授权') ? '' : '需要先在「平台账号」页完成飞书本人账号授权。';
+    const hint = msg.includes('授权') ? '' : '需要先在「连接账号」页完成飞书本人账号授权。';
     return unavailable(Platform.FEISHU, `飞书会话名录不可用：${msg}${hint}`);
   }
 }
 
+interface FeishuContactResponse {
+  code?: number;
+  data?: {
+    items?: Array<{
+      id?: string;
+      meta_data?: { chat_id?: string; i18n_names?: Record<string, string> };
+    }>;
+    has_more?: boolean;
+  };
+}
+
+async function searchFeishu(query: string): Promise<DirectoryResult> {
+  const platform = Platform.FEISHU;
+  try {
+    const token = await feishuUserAuth().accessToken();
+    const res = await fetch(`${config.platforms.feishu.baseUrl}/open-apis/contact/v3/users/search?page_size=20`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query }),
+      signal: AbortSignal.timeout(8_000),
+    });
+    const result = await res.json() as FeishuContactResponse;
+    if (!res.ok || result.code !== 0) {
+      const scopeHint = config.feishuAuth.scopes.includes('contact:user:search')
+        ? ''
+        : '在「平台设置 → 飞书」启用按姓名查通讯录，重启后再';
+      return unavailable(platform, `飞书通讯录查询失败。请确认飞书应用已开通「搜索用户」权限，${scopeHint}在「连接账号」中重新授权飞书本人账号。`);
+    }
+    const items = (result.data?.items ?? []).flatMap((row): DirectoryEntry[] => {
+      if (!row.id?.startsWith('ou_')) return [];
+      const names = row.meta_data?.i18n_names ?? {};
+      const id = row.meta_data?.chat_id?.startsWith('oc_') ? row.meta_data.chat_id : row.id;
+      return [{ id, name: names.zh_cn || names.en_us || Object.values(names)[0] || row.id, type: 'p2p' }];
+    });
+    const source = result.data?.has_more ? '飞书通讯录（还有更多结果，请缩小搜索范围）' : '飞书通讯录';
+    return { platform, available: true, items, source };
+  } catch {
+    return unavailable(platform, '飞书通讯录暂时不可用。请确认本人账号已授权并检查网络连接。');
+  }
+}
+
+async function runDingtalk(args: string[]) {
+  const { bin, profile } = config.identity.dingtalk;
+  const result = dingtalkAccountsEnabled()
+    ? await dingtalkPersonalClient().run([...args, '-f', 'json'], { timeoutMs: 20_000 })
+    : await createSpawnRunner(bin)([...args, '-f', 'json', ...(profile ? ['--profile', profile] : [])], {
+      timeoutMs: 20_000,
+    });
+  if (result.code !== 0) {
+    throw new Error(classifyDwsFailure(result, 'dws').message);
+  }
+  const parsed = JSON.parse(result.stdout);
+  if (parsed?.error || parsed?.success === false) throw new Error('钉钉未返回可用名录');
+  return parsed;
+}
+
+async function searchDingtalk(query: string): Promise<DirectoryResult> {
+  const platform = Platform.DINGTALK;
+  try {
+    const response = await runDingtalk(['contact', 'user', 'search', '--query', query]);
+    const rows = response?.result ?? response?.data?.result;
+    const items = (Array.isArray(rows) ? rows : []).flatMap((row): DirectoryEntry[] => {
+      const employee = row?.orgEmployeeModel;
+      const openId = row?.openDingTalkId ?? employee?.openDingTalkId;
+      const userId = row?.userId ?? employee?.userId;
+      const id = openId || userId;
+      if (typeof id !== 'string' || !id.trim()) return [];
+      const name = row?.name || row?.userName || employee?.orgUserName || row?.nick;
+      return [{
+        id,
+        name: typeof name === 'string' ? name : id,
+        type: 'p2p',
+        dingtalkRecipient: { id, type: openId ? 'openDingTalkId' : 'userId' },
+      }];
+    }).slice(0, 20);
+    return { platform, available: true, items, source: '钉钉通讯录' };
+  } catch {
+    return unavailable(platform, '钉钉通讯录暂时不可用。请先连接钉钉本人账号，并确认企业已开启 CLI 访问。');
+  }
+}
+
 /**
- * 钉钉会话名录：`dws chat +chat-list --types group,p2p --page-all -f json`。
- *
- * 这条命令能拿到**真实会话名**（群名 / 对方昵称），而个人事件里没有名字，
- * 所以收件箱的会话名和「发消息」选择器都靠它。未登录时如实返回不可用原因。
+ * 钉钉会话名录读取最近可见的群聊与单聊。
  */
 async function listDingtalk(): Promise<DirectoryResult> {
-  const bin = config.identity.dingtalk.bin;
-  const profile = config.identity.dingtalk.profile;
-  const run = createSpawnRunner(bin);
-  const args = [
-    'chat', '+chat-list',
-    '--types', 'group,p2p',
-    '--page-all',
-    '-f', 'json',
-    ...(profile ? ['--profile', profile] : []),
-  ];
-  let r;
+  let parsed;
   try {
-    r = await run(args, { timeoutMs: 25_000 });
-  } catch (e) {
-    return unavailable(Platform.DINGTALK, `钉钉会话名录读取失败：${e instanceof Error ? e.message : String(e)}`);
-  }
-  if (r.code !== 0) {
-    const info = classifyDwsFailure(r, 'dws chat +chat-list');
-    return unavailable(Platform.DINGTALK, `钉钉会话名录不可用：${info.message}`);
-  }
-  let parsed: any;
-  try {
-    parsed = JSON.parse(r.stdout);
+    parsed = await runDingtalk(['chat', '+chat-list', '--types', 'group,p2p', '--page-size', '100',
+      '--page-all', '--page-limit', '2']);
   } catch {
-    return unavailable(Platform.DINGTALK, '钉钉会话名录返回了非 JSON 内容，已忽略');
+    return unavailable(Platform.DINGTALK, '连接钉钉本人账号后可查看该账号的会话名录。');
   }
-  if (parsed?.error) {
-    return unavailable(Platform.DINGTALK, `钉钉会话名录不可用：${parsed.error.message ?? '未知错误'}`);
-  }
-  const chats: any[] = Array.isArray(parsed?.chats) ? parsed.chats : [];
+  const rows = parsed?.chats ?? parsed?.data?.chats ?? parsed?.result?.chats;
+  const chats: any[] = Array.isArray(rows) ? rows : [];
   const items: DirectoryEntry[] = chats
     .filter((c) => Boolean(c?.openConversationId))
     .map((c) => ({
       id: String(c.openConversationId),
       name: String(c.name ?? '').trim() || String(c.openConversationId),
       // 钉钉把单聊投影成 conversationType=direct
-      type: (c.conversationType === 'direct' || c.chatMode === 'p2p') ? 'p2p' : 'group',
+      type: (c.conversationType === 'direct' || c.conversationType === 'p2p' || c.chatMode === 'p2p') ? 'p2p' : 'group',
     }));
   return {
     platform: Platform.DINGTALK,
@@ -122,7 +172,17 @@ async function listDingtalk(): Promise<DirectoryResult> {
 }
 
 /** 列出某平台可用于「发送给」的目标（带缓存，避免每次开弹窗都打平台接口） */
-export async function listDirectory(platform: Platform): Promise<DirectoryResult> {
+export async function listDirectory(platform: Platform, query?: string): Promise<DirectoryResult> {
+  if (dingtalkAccountsEnabled()) {
+    if (platform !== Platform.DINGTALK || !scopedDingtalkReady()) {
+      return unavailable(platform, '请先在当前 LinkHub 账号连接自己的钉钉。');
+    }
+    // 不复用单机平台级缓存，切换账号/注销后不残留上一个人的联系人。
+    return query ? searchDingtalk(query) : listDingtalk();
+  }
+  if (!identityChannelsReal(platform)) return unavailable(platform, '当前为模拟通道，可使用收件箱中的演示会话。');
+  if (query && platform === Platform.FEISHU) return searchFeishu(query);
+  if (query && platform === Platform.DINGTALK) return searchDingtalk(query);
   const hit = cache.get(platform);
   if (hit && Date.now() - hit.at < TTL_MS) return hit.result;
 
@@ -130,22 +190,18 @@ export async function listDirectory(platform: Platform): Promise<DirectoryResult
   if (platform === Platform.FEISHU) {
     result = await listFeishu();
   } else if (platform === Platform.DINGTALK) {
-    // 钉钉个人事件自带会话名，会话目标仍以「已有会话」为准；不臆造通讯录
-    result = unavailable(
-      Platform.DINGTALK,
-      '钉钉目前只能发给「已有会话」：会话名来自收到的消息。按钉钉号给人发新会话需要额外授权。',
-    );
+    result = await listDingtalk();
   } else if (platform === Platform.WECHAT) {
     result = unavailable(Platform.WECHAT, '微信走 RPA 通道，按好友昵称/群名定位，无通讯录名录。');
   } else {
-    result = unavailable(Platform.MAIL, '邮箱按地址发送，不使用会话名录。');
+    result = unavailable(platform, '该通道可通过已收到的会话选择收件人。');
   }
 
-  cache.set(platform, { at: Date.now(), result });
+  if (result.available) cache.set(platform, { at: Date.now(), result });
   return result;
 }
 
-/** 单测用 */
+/** 用户更换授权或注销时，不继续展示旧账号的会话名录。 */
 export function resetDirectoryCache(): void {
   cache.clear();
 }

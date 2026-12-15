@@ -51,7 +51,7 @@ export function ChannelTabs({
   );
 }
 
-/** 默认渠道项：全部 + 四个平台（数量由调用方填入） */
+/** 默认渠道项：全部 + 各平台（数量由调用方填入） */
 export const CHANNEL_DEFS: Array<{ value?: Platform; label: string }> = [
   { value: undefined, label: '全部' },
   { value: Platform.FEISHU, label: PLATFORM_META[Platform.FEISHU].name },

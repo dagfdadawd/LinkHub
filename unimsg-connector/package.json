@@ -13,6 +13,12 @@
     "test:web": "pnpm --filter @unimsg/web test",
     "e2e": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/e2e.ps1",
     "e2e:sh": "bash scripts/e2e.sh",
+    "review:build": "node scripts/review.mjs",
+    "workbuddy:build": "node scripts/workbuddy.mjs",
+    "visitor:build": "node scripts/visitor.mjs",
+    "visitor:test": "node scripts/visitor-smoke.cjs",
+    "workbuddy:test": "node scripts/workbuddy.mjs --check",
+    "personal:test": "node scripts/personal-smoke.mjs",
     "deliver": "node scripts/deliver.mjs",
     "app:build": "pnpm --filter linkhub-desktop build",
     "desktop:icon": "python desktop/scripts/make-icon.py",
@@ -20,6 +26,6 @@
   },
   "packageManager": "pnpm@9.15.9",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.13"
   }
 }

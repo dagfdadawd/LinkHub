@@ -80,6 +80,7 @@ export function AiSuggestion({
   onMarkRead,
   onMarkDone,
   onTrace,
+  onReviewTodo,
 }: {
   message: UnifiedMessage;
   onUseDraft: (draft: string) => void;
@@ -91,6 +92,7 @@ export function AiSuggestion({
   onMarkRead?: () => void;
   onMarkDone?: () => void;
   onTrace?: () => void;
+  onReviewTodo?: () => void;
 }) {
   const { message: toast } = AntApp.useApp();
   const [open, setOpen] = useState(true);
@@ -221,7 +223,9 @@ export function AiSuggestion({
                 <section className="ai-block" aria-label="消息理解">
                   <h4 className="ai-block__label">消息意图</h4>
                   <div className="ai-intent">
-                    {pending ? (
+                    {pending && message.direction === 'out' ? (
+                      <span className="ai-facts__muted">主动发信，无需识别来信意图</span>
+                    ) : pending ? (
                       <span className="ai-facts__muted">分析中…</span>
                     ) : (
                       <>
@@ -243,6 +247,14 @@ export function AiSuggestion({
                     )}
                   </div>
                 </section>
+
+                {message.todoSuggestion && onReviewTodo && (
+                  <section className="ai-block" aria-label="待办建议">
+                    <h4 className="ai-block__label">待办建议</h4>
+                    <p className="ai-summary">{message.todoSuggestion.title}</p>
+                    <Button size="small" onClick={onReviewTodo}>核对待办</Button>
+                  </section>
+                )}
 
                 <section className="ai-block" aria-label="消息摘要">
                   <h4 className="ai-block__label">消息摘要</h4>

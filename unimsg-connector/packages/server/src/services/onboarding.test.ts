@@ -3,7 +3,7 @@
  *  - 缺凭据 → needs_admin（可配置动作可达），不再 mock 死胡同；
  *  - 钉钉 personal-only（identityChannelsReal）未登录 → needs_user_auth + 登录/热应用动作；
  *  - linked + mock 绝不得 ready（P0-2）；linked + real → ready；
- *  - 邮箱未验证不算 ready；验证+real → ready；验证但 mock → needs_admin（可一键启用）；
+ *  - 邮箱未验证不算 ready；验证+real+成功轮询 → ready；验证但 mock → needs_admin（可一键启用）；
  *  - overall.needsAction = 非 ready 数；firstRun = 全部非 ready；
  *  - actions 有 cwd 提示、feishu-status 指向 /api/accounts、清单含 .env 键名+重启；响应无任何密钥。
  */
@@ -169,6 +169,99 @@ test('钉钉 P0-2：linked + mock 绝不得 ready（给热应用动作）；link
   assert.match(linkedReal.summary, /陈/);
 });
 
+test('本人就绪要求本人收和发，不能以机器人、模拟或未启动的接收器代替', () => {
+  for (const id of ['dingtalk', 'feishu'] as const) {
+    const d = deps();
+    const platform = d[id];
+    platform.identityChannelsReal = true;
+    platform.runtime.configured = true;
+    platform.runtime.mode = 'real';
+    platform.view.user.linked = true;
+    platform.view.user.state = 'linked';
+    for (const role of ['bot', 'mock'] as const) {
+      platform.view.effectiveSend = role;
+      platform.view.effectiveReceive = 'user';
+      const noSend = step(id, d);
+      assert.equal(noSend.state, 'needs_admin');
+      assert.equal(noSend.detail.personalBlocked, true);
+      assert.equal(noSend.detail.canSend, false);
+      assert.match(noSend.summary, /未使用本人身份发送/);
+      platform.view.effectiveSend = 'user';
+      platform.view.effectiveReceive = role;
+      const noReceive = step(id, d);
+      assert.equal(noReceive.state, 'needs_admin');
+      assert.equal(noReceive.detail.canSend, true);
+      assert.equal(noReceive.detail.canReceive, false);
+      assert.match(noReceive.summary, /未启用本人接收/);
+      assert.equal(noReceive.actions.length, 0, '关闭接收不能靠重复登录或切换机器人解决');
+    }
+    platform.view.effectiveReceive = 'user';
+    platform.receiveStarted = false;
+    assert.equal(step(id, d).state, 'error');
+    platform.receiveStarted = true;
+    assert.equal(step(id, d).state, 'ready');
+    if (id === 'feishu') {
+      d.feishu.receiveFailed = true;
+      assert.equal(step(id, d).state, 'error');
+      assert.match(step(id, d).summary, /本人接收失败/);
+    }
+  }
+});
+
+test('隔离账号的订阅须有 running 证据，未启用、等待或失败都不能算作完整收发', () => {
+  const d = deps({ isolated: true });
+  const ding = d.dingtalk;
+  ding.identityChannelsReal = true;
+  ding.view.user.linked = true;
+  ding.view.user.state = 'linked';
+  ding.view.effectiveSend = ding.view.effectiveReceive = 'user';
+  assert.equal(step('dingtalk', d).state, 'error', '未探测过不能算成功');
+  for (const state of ['disabled', 'not_linked', 'pending', 'failed', 'running'] as const) {
+    const running = state === 'running';
+    ding.receiveStatus = { state, canReceive: running, hint: '订阅检查结果' };
+    const s = step('dingtalk', d);
+    assert.equal(s.state === 'ready', running);
+    assert.equal(s.detail.canReceive, running);
+    assert.equal(s.detail.canSend, true);
+    assert.equal(s.detail.receiveState, state);
+    assert.equal(s.detail.personalBlocked, !running);
+    assert.equal(buildOnboarding(d).data.overall.ready, Number(running));
+    if (!running) {
+      assert.match(s.summary, /本人发送可用/);
+      assert.ok(s.hints.includes('订阅检查结果'));
+    }
+    assert.ok(s.actions.every(a => a.method === 'GET'));
+  }
+  ding.receiveEnabled = false;
+  assert.equal(step('dingtalk', d).state, 'needs_admin', '禁收优先于旧的订阅状态');
+  ding.receiveEnabled = true;
+  ding.view.effectiveReceive = 'bot';
+  assert.equal(step('dingtalk', d).detail.canReceive, false);
+  ding.view.effectiveReceive = 'user';
+  ding.view.effectiveSend = 'bot';
+  assert.equal(step('dingtalk', d).detail.canSend, false);
+  assert.equal(buildOnboarding(d).data.overall.ready, 0);
+});
+
+test('隔离账号：检测中与管理员关闭邮箱时，都不下发无效安装、登录或添加入口', () => {
+  const d = deps({ isolated: true });
+  d.dingtalk.identityChannelsReal = true;
+  d.dingtalk.checking = true;
+  d.dingtalk.dws.available = false;
+  d.mail.disabled = true;
+  d.dingtalk.dws.pathHint = 'private-test-dir';
+  d.envFile = { path: 'private-test-dir', mtime: 'now' };
+  assert.doesNotMatch(JSON.stringify(buildOnboarding(d)), /private-test-dir/);
+  const ding = step('dingtalk', d);
+  assert.equal(ding.state, 'error');
+  assert.match(ding.summary, /正在检测.*刷新状态/);
+  assert.deepEqual(ding.actions, []);
+  assert.equal(step('mail', d).state, 'needs_admin');
+  assert.deepEqual(step('mail', d).actions, []);
+  d.dingtalk.checking = false;
+  assert.doesNotMatch(step('dingtalk', d).hints.join(' '), /先连接邮箱/);
+});
+
 test('钉钉白号：无机器人凭据 + dws 可用 + 未登录 → needs_user_auth + dingtalk-login（只登录；成功后后端自动启用身份）', () => {
   const d = step('dingtalk');
   assert.equal(d.state, 'needs_user_auth');
@@ -210,6 +303,8 @@ test('钉钉：personal-only 生效但未登录 → needs_user_auth + 登录动�
     },
   }));
   assert.equal(missing.state, 'needs_install');
+  assert.doesNotMatch(missing.summary + missing.hints.join(' '), /一键下载|已经内置/);
+  assert.match(missing.hints.join(' '), /进阶设置与排查.*官方发布页.*刷新状态/);
   const install = missing.actions.find((a) => a.id === 'dws-install')!;
   assert.match(install.command ?? '', /cd unimsg-connector && pnpm run fetch:dws/);
 });
@@ -288,10 +383,16 @@ test('邮箱（P2-1/P2-2）：白号 auto 提示「验证后自动启用、无�
     mail: { accounts: [masked({ verified: false })], filePath: 'x', issues: [], mode: 'mock', policy: 'auto', pollSeconds: 45 },
   }));
   assert.equal(unverified.state, 'needs_user_auth');
-  assert.match(unverified.summary, /还没有验证通过/);
+  assert.match(unverified.summary, /还没有验证通过.*测试验证/);
+  const isolatedMail = step('mail', deps({
+    isolated: true,
+    mail: { accounts: [masked({ verified: false })], filePath: 'x', issues: [], mode: 'mock' },
+  }));
+  assert.match(isolatedMail.summary, /账号旁点「测试验证」/);
+  assert.doesNotMatch(isolatedMail.hints.join(' '), /「测试连接」/);
 
   const ready = step('mail', deps({
-    mail: { accounts: [masked()], filePath: 'x', issues: [], mode: 'real', policy: 'auto', pollSeconds: 30 },
+    mail: { accounts: [masked()], filePath: 'x', issues: [], mode: 'real', policy: 'auto', pollSeconds: 30, inboxByKey: new Map([['qq', 'ready']]) },
   }));
   assert.equal(ready.state, 'ready');
   assert.match(ready.summary, /已验证账号/);
@@ -313,7 +414,7 @@ test('邮箱（P2-1/P2-2）：白号 auto 提示「验证后自动启用、无�
 
 test('overall：任一 ready 后 firstRun=false、needsAction 递减；安全：响应不含 token/authCode/secret', () => {
   const d = deps({
-    mail: { accounts: [masked()], filePath: 'x', issues: [], mode: 'real', policy: 'auto', pollSeconds: 45 },
+    mail: { accounts: [masked()], filePath: 'x', issues: [], mode: 'real', policy: 'auto', pollSeconds: 45, inboxByKey: new Map([['qq', 'ready']]) },
   });
   const onboarding = buildOnboarding(d);
   assert.equal(onboarding.data.overall.ready, 1);
@@ -332,8 +433,11 @@ test('P2-5/P3：管理员清单为纯文本（无 Markdown 星号）、按钮名
   assert.match(feishu, /连接飞书本人账号/);
   assert.match(feishu, /Verify Token[\s\S]*可不填/);
   assert.match(feishu, /重启后端/);
+  assert.match(feishu, /连接飞书本人账号[\s\S]*另配机器人时才需要事件订阅/);
 
-  const ding = dingtalkAdminChecklist('C:\\Users\\zx\\Desktop\\LinkHub\\unimsg-connector\\tools\\dws.exe auth login');
+  const ding = dingtalkAdminChecklist('C:\\Users\\Example\\Desktop\\LinkHub\\unimsg-connector\\tools\\dws.exe auth login');
+  assert.match(ding, /无需创建机器人应用/);
+  assert.doesNotMatch(ding, /DINGTALK_CLIENT_SECRET|创建「企业内部应用」/);
   assert.ok(!ding.includes('**'), '钉钉清单也不能有 Markdown 星号');
   assert.match(ding, /tools\\dws\.exe auth login/);
   assert.ok(!/[A-Za-z]:\\\\Users/.test(ding), 'P3：清单里的登录命令不得包含本机盘符绝对路径');
@@ -391,7 +495,7 @@ test('微信 P0：WECHAT_MODE=real 但从没探测到桥 → needs_install，绝
   assert.ok(s.detail.bridge === null);
 });
 
-test('微信 P0：桥连不上 → needs_install，且给出启动命令', () => {
+test('微信 P0：桥连不上 → needs_install，且给出界面入口', () => {
   const s = step('wechat', deps({
     wechat: {
       runtime: wechatRealRuntime(),
@@ -403,7 +507,7 @@ test('微信 P0：桥连不上 → needs_install，且给出启动命令', () =>
   }));
   assert.equal(s.state, 'needs_install');
   assert.match(s.summary, /连不上本机辅助程序/);
-  assert.ok(s.hints.join('\n').includes('--mode rpa'));
+  assert.ok(s.hints.some((hint) => hint.includes('连接微信')));
 });
 
 test('微信 P0：桥在 mock 模式 → needs_install（发送会被拒绝，不写 real）', () => {
@@ -430,7 +534,7 @@ test('微信 P0：桥 rpa 但接收没就绪 → needs_install，说明"能发�
 test('微信：桥 rpa 且接收可用 → 才允许 ready', () => {
   const s = step('wechat', deps({ wechat: { runtime: wechatRealRuntime(), bridge: bridge() } }));
   assert.equal(s.state, 'ready');
-  assert.match(s.summary, /发送真实操作微信桌面端/);
+  assert.match(s.summary, /新消息会自动进入收件箱/);
   assert.ok(s.hints[0]!.includes('轮询正常'));
 });
 
@@ -440,6 +544,7 @@ test('微信 4.x：桥报 weixin4 → ready（发送可用 + 按需拉取），�
       runtime: wechatRealRuntime(),
       bridge: bridge({
         canReceive: false,
+        receiveMode: 'pull',
         receiveReason: '检测到微信 4.x（Weixin，Qt 自绘）：不暴露可访问性控件树',
         client: {
           kind: 'weixin4',
@@ -452,8 +557,41 @@ test('微信 4.x：桥报 weixin4 → ready（发送可用 + 按需拉取），�
   }));
   // 4.x 不是"不可用"：不该把用户推去装 3.9，他知道按需拉取就能用
   assert.equal(s.state, 'ready');
-  assert.match(s.summary, /4\.x/);
-  assert.match(s.summary, /按需拉取/);
-  assert.ok(s.hints.some((h) => h.includes('拉取')), '要说清怎么收');
-  assert.ok(s.hints.some((h) => h.includes('3.9')), '仍要给出「想自动收就换 3.9」的选项');
+  assert.doesNotMatch(s.summary, /4\.x|3\.9/);
+  assert.match(s.summary, /导入微信聊天/);
+  assert.match(s.summary, /不会自动同步/);
+  assert.ok(s.hints.some((h) => h.includes('手动粘贴')));
+  assert.ok(s.hints.some((h) => h.includes('导入微信聊天')), '要说清怎么收');
+  assert.ok(!s.hints.some((h) => h.includes('改用微信 3.9')), '不再让用户改用某个微信版本');
+});
+
+test('邮箱：验证成功不等于可接收；单个邮箱失败、待验证与停用不能借用其他邮箱的状态', () => {
+  for (const isolated of [true, false]) {
+    const d = deps({ isolated, mail: {
+      accounts: [masked()], filePath: 'x', issues: [], mode: 'real', pollSeconds: 17,
+    } });
+    const waiting = step('mail', d);
+    assert.notEqual(waiting.state, 'ready');
+    assert.equal(waiting.detail.canSend, true);
+    assert.equal(waiting.detail.canReceive, false);
+    assert.equal(waiting.detail.pollSeconds, 17);
+    assert.match(waiting.hints.join(' '), /17 秒.*刷新状态.*可接收/);
+    d.mail.accounts.push(masked({ key: 'bad' }), masked({ key: 'new', verified: false }), masked({ key: 'off' }));
+    d.mail.inboxByKey = new Map([['qq', 'ready'], ['bad', 'failed'], ['new', 'ready'], ['off', 'disabled']]);
+    d.mail.sendableKeys = new Set(['qq', 'bad']);
+    const some = step('mail', d);
+    assert.notEqual(some.state, 'ready');
+    assert.equal(some.detail.canReceive, true);
+    const rows = some.detail.accounts as Record<string, unknown>[];
+    assert.deepEqual(rows.map(row => [row.key, row.canSend, row.canReceive, row.receiveState]), [
+      ['qq', true, true, 'ready'], ['bad', true, false, 'failed'],
+      ['new', false, false, 'not_linked'], ['off', false, false, 'disabled'],
+    ]);
+    assert.ok(rows.every(row => typeof row.receiveHint === 'string' && row.receiveHint.length > 0));
+    d.mail.disabled = true;
+    const disabled = step('mail', d);
+    assert.equal(disabled.detail.canSend, false);
+    assert.equal(disabled.detail.canReceive, false);
+    assert.equal(disabled.state, 'needs_admin');
+  }
 });

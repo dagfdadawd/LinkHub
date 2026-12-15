@@ -16,6 +16,7 @@ import * as Lark from '@larksuiteoapi/node-sdk';
 import { Platform } from '@unimsg/shared';
 import { config } from '../config';
 import { MessageService } from '../services/message';
+import { FEISHU_MESSAGE_READ_EVENT } from '../services/sync';
 
 export interface FeishuStreamHandle {
   client: Lark.WSClient;
@@ -28,6 +29,14 @@ export interface FeishuStreamHandle {
  */
 export async function dispatchFeishuStreamEvent(svc: MessageService, data: unknown): Promise<void> {
   await svc.onPlatformEvent(Platform.FEISHU, data);
+}
+
+export async function dispatchFeishuReadEvent(svc: MessageService, data: unknown): Promise<void> {
+  const envelope = data as { event?: unknown } | null;
+  await dispatchFeishuStreamEvent(svc, {
+    header: { event_type: FEISHU_MESSAGE_READ_EVENT },
+    event: envelope?.event ?? data,
+  });
 }
 
 /** 由 baseUrl 推导长连接域名：国际版 Lark（含 larksuite）走 Lark，其余默认飞书中国 */
@@ -62,6 +71,9 @@ export async function startFeishuStream(svc: MessageService): Promise<FeishuStre
   });
 
   const dispatcher = new Lark.EventDispatcher({}).register({
+    [FEISHU_MESSAGE_READ_EVENT]: async (data) => {
+      await dispatchFeishuReadEvent(svc, data);
+    },
     'im.message.receive_v1': async (data: any) => {
       const chatId =
         data?.message?.chat_id ?? data?.event?.message?.chat_id ?? 'unknown';

@@ -18,6 +18,8 @@ import {
 } from './dingtalk';
 import { feishuEncrypt, dingtalkEncrypt, dingtalkSign } from './crypto';
 import { resetTokenCache } from './real';
+import { PartialSendError } from './base';
+import { RateLimiter } from '../services/rateLimiter';
 
 const origFetch = globalThis.fetch;
 const origDingtalkPolicy = config.identity.dingtalk.policy;
@@ -188,7 +190,7 @@ test('飞书真实发送：单聊会话的 chat_id 仍按 chat_id 投递（不�
 test('飞书真实发送：显式 open_id 会话按 open_id 投递', async () => {
   const calls = stubFetch([
     { code: 0, tenant_access_token: 't-123', expire: 7200 },
-    { code: 0, data: { message_id: 'om_sent_3' } },
+    { code: 0, data: { message_id: 'om_sent_3', chat_id: 'oc_first_direct_chat' } },
   ]);
   const msg = {
     traceId: 't6',
@@ -203,9 +205,10 @@ test('飞书真实发送：显式 open_id 会话按 open_id 投递', async () =>
     createdAt: '',
     updatedAt: '',
   };
-  await feishuConnector.send(msg);
+  const result = await feishuConnector.send(msg);
   assert.match(calls[1].url, /im\/v1\/messages\?receive_id_type=open_id$/);
   assert.equal(calls[1].body.receive_id, 'ou_target');
+  assert.equal(result.conversationId, 'oc_first_direct_chat');
 });
 
 test('飞书真实发送：没有会话时抛错而不是静默失败', async () => {
@@ -335,6 +338,23 @@ test('钉钉真实发送：单聊走 oToMessages/batchSend', async () => {
   assert.equal(calls[1].body.openConversationId, undefined);
 });
 
+test('钉钉机器人主动单聊用通讯录人员 ID，保留会话 ID 供收件箱分组', async () => {
+  const calls = stubFetch([
+    { accessToken: 'd-123', expireIn: 7200 },
+    { processQueryKey: 'pqk_contact' },
+  ]);
+  const msg = {
+    traceId: 't-direct', platform: Platform.DINGTALK, externalId: 'compose:contact',
+    sender: { id: 'linkhub', name: 'LinkHub' },
+    conversation: { id: 'cid-contact', type: 'p2p' as const,
+      dingtalkRecipient: { id: 'staff1', type: 'userId' as const } },
+    type: 'text' as const, body: '测试联系人', status: MsgStatus.REPLIED, createdAt: '', updatedAt: '',
+  };
+  await dingtalkConnector.send(msg);
+  assert.deepEqual(calls[1].body.userIds, ['staff1']);
+  assert.equal(msg.conversation.id, 'cid-contact');
+});
+
 const ATTACHMENT_BUF = Buffer.from('fake-png-bytes');
 const ATTACHMENT: OutboundAttachment = {
   name: '屏幕截图 2026-11-05 215616.png',
@@ -380,16 +400,30 @@ test('钉钉真实发送附件：先上传到 oapi 媒体库，再用返回的 m
   });
 });
 
-test('钉钉媒体上传失败：把平台 errcode/errmsg 带进错误，进死信队列的原因可读', async () => {
-  stubFetch([
+test('钉钉文字已受理、文件上传失败时记录部分成功，限流器不重发文字', async () => {
+  const calls = stubFetch([
     { accessToken: 'd-123', expireIn: 7200 },
     { processQueryKey: 'pqk_text' },
     { errcode: 40004, errmsg: '不合法的媒体文件类型' },
   ]);
-  await assert.rejects(
-    () => dingtalkConnector.send(attachMsg(), [ATTACHMENT]),
-    (e: Error) => /40004/.test(e.message) && /不合法的媒体文件类型/.test(e.message),
-  );
+  const limiter = new RateLimiter(3, 1);
+  await assert.rejects(() => limiter.send(Platform.DINGTALK, () => dingtalkConnector.send(attachMsg(), [ATTACHMENT])),
+    (e: unknown) => e instanceof PartialSendError && e.accepted === 1 && e.total === 2 && /40004/.test(e.message));
+  assert.equal(calls.filter((call) => call.url.includes('/groupMessages/send')).length, 1);
+});
+
+test('飞书文字已受理、文件发送失败时仅发送一次文字', async () => {
+  const calls = stubFetch([
+    { code: 0, tenant_access_token: 'fixture', expire: 7200 },
+    { code: 0, data: { message_id: 'om_accepted' } },
+    { code: 0, data: { file_key: 'fixture-file' } },
+    { code: 230001, msg: 'fixture error' },
+  ]);
+  const message = { ...attachMsg(), platform: Platform.FEISHU, conversation: { id: 'oc_fixture', type: 'p2p' }, sendIdentity: 'bot' };
+  const limiter = new RateLimiter(3, 1);
+  await assert.rejects(() => limiter.send(Platform.FEISHU, () => feishuConnector.send(message, [ATTACHMENT])),
+    (e: unknown) => e instanceof PartialSendError && e.accepted === 1 && e.total === 2);
+  assert.equal(calls.filter((call) => call.body?.msg_type === 'text').length, 1);
 });
 
 test('本人发送幂等键：同内容重试复用、不同内容/附件必须区分', () => {

@@ -1,15 +1,15 @@
+import { isPracticeMessage } from '@unimsg/shared';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Alert, App as AntApp, Avatar, Button, Dropdown, Popover, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
 import {
-  ApiOutlined,
   CheckOutlined,  BarChartOutlined,
   CheckSquareOutlined,
   DownOutlined,
-  HistoryOutlined,
   InboxOutlined,
+  DesktopOutlined,
   LinkOutlined,
   LoginOutlined,
   LogoutOutlined,
@@ -26,6 +26,7 @@ import { useAppState } from '../hooks/useAppState';
 import { useUrgentAlerts } from '../hooks/useUrgentAlerts';
 import { useTodoReminders } from '../hooks/useTodoReminders';
 import { useSnoozeAlerts } from '../hooks/useSnoozeAlerts';
+import { SEARCH_SHORTCUT_LABEL } from '../hooks/useHotkeys';
 import { store, services } from '../store';
 import {
   clearSession,
@@ -34,6 +35,8 @@ import {
   useSession,
   useSessions,
 } from '../services/session';
+import { PracticeSender } from '../features/inbox/PracticeSender';
+import { DesktopSession } from '../features/desktop/DesktopSession';
 import { PlatformGlyph } from '../components/PlatformGlyph';
 import { footerShortLabel, footerState } from '../utils/footerState';
 import { clamp } from '../utils/format';
@@ -42,6 +45,7 @@ import { installScrollIndicator } from '../utils/scrollIndicator';
 import { initialOf, useProfile } from '../features/settings/profile';
 import { usePreferences } from '../features/settings/preferences';
 import { SettingsModal } from '../features/settings/SettingsModal';
+import { useSettingsNavigation } from '../features/settings/useSettingsNavigation';
 import { ComposeModal } from '../features/compose/ComposeModal';
 import { CommandPalette } from '../components/CommandPalette';
 import { useTheme } from './ThemeProvider';
@@ -125,9 +129,9 @@ function SideLink({
 /** 路由 → 高光目标键：与导航项注册的 key 一一对应 */
 function navKeyOf(pathname: string): string {
   if (pathname.startsWith('/todos')) return 'to:/todos';
-  if (pathname.startsWith('/trace')) return 'to:/trace';
-  if (pathname.startsWith('/connect')) return 'to:/connect';
-  if (pathname.startsWith('/accounts')) return 'to:/accounts';
+  if (pathname.startsWith('/connect') || pathname === '/accounts') return 'to:/connect';
+  if (pathname.startsWith('/auto-reply')) return 'to:/auto-reply';
+  if (pathname.startsWith('/stats')) return 'to:/stats';
   return 'to:/inbox';
 }
 
@@ -164,7 +168,7 @@ export function AppShell() {
   const session = useSession();
   /** 本机记着的全部账号：一个窗口里多开，点一下就换人 */
   const sessions = useSessions();
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const { setSettings } = useSettingsNavigation();
   /** 账号菜单受控：点完「切换 / 添加 / 退出」要主动收起，别一直挂在侧栏上挡视野 */
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
 
@@ -263,7 +267,7 @@ export function AppShell() {
         className="acct-row acct-row--action"
         onClick={() => {
           setAccountMenuOpen(false);
-          setSettingsOpen(true);
+          setSettings('profile');
         }}
       >
         <SettingOutlined aria-hidden="true" />
@@ -285,6 +289,12 @@ export function AppShell() {
     </div>
   );
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [desktopOpen, setDesktopOpen] = useState(false);
+  useEffect(() => {
+    const open = () => setDesktopOpen(true);
+    window.addEventListener('linkhub:desktop', open);
+    return () => window.removeEventListener('linkhub:desktop', open);
+  }, []);
   const [composeOpen, setComposeOpen] = useState(false);
 
   /**
@@ -369,7 +379,8 @@ export function AppShell() {
       return;
     }
     const seen = seenInbound.current;
-    const fresh = inbound.filter((m) => !seen.has(m.traceId) && !m.readAt);
+    const fresh = inbound.filter((m) => !seen.has(m.traceId) && !m.readAt &&
+      !m.desktop && !isPracticeMessage(m));
     for (const m of inbound) seen.add(m.traceId);
     if (fresh.length === 0) return;
 
@@ -415,7 +426,7 @@ export function AppShell() {
   const demoMenu: MenuProps = {
     items: [
       { key: 'incoming', icon: <InboxOutlined />, label: '模拟平台推送一条新消息' },
-      { key: 'fail', icon: <ThunderboltOutlined />, label: '让下一次回复失败（演示 DLQ）' },
+      { key: 'fail', icon: <ThunderboltOutlined />, label: '让下一次回复失败（演示）' },
       { type: 'divider' },
       { key: 'reset', icon: <ReloadOutlined />, label: '重置筛选条件' },
     ],
@@ -464,7 +475,7 @@ export function AppShell() {
     return { top: rect.top - navRect.top + nav.scrollTop, height: rect.height };
   }, []);
 
-  /** 导航高光：只由路由决定（收件箱 / 待办 / 回放 / 连接账号 / 平台账号） */
+  /** 导航高光由当前路由决定。 */
   const activeNavKey = navKeyOf(location.pathname);
   /** 平台高光：只由收件箱的渠道筛选决定；「全部」时为 null → 这块高光消失 */
   const activePlatformKey = activePlatform ? `platform:${activePlatform}` : null;
@@ -505,13 +516,16 @@ export function AppShell() {
       两处顺序不同会让人以为是两套不同的入口 */
   const platformNav = useMemo(
     () =>
-      [Platform.FEISHU, Platform.DINGTALK, Platform.MAIL, Platform.WECHAT].map((platform) => ({
+      [Platform.FEISHU, Platform.DINGTALK, Platform.MAIL, Platform.WECHAT]
+        .filter((platform) => !state.health?.accountIsolation || platform === Platform.DINGTALK ||
+          platform === Platform.MAIL || state.messages.some((m) => m.platform === platform))
+        .map((platform) => ({
         platform,
         name:
           PLATFORM_META[platform].name,
         count: counts.perPlatform.get(platform) ?? 0,
       })),
-    [counts.perPlatform],
+    [counts.perPlatform, state.health?.accountIsolation, state.messages],
   );
 
   return (
@@ -525,7 +539,7 @@ export function AppShell() {
               type="button"
               aria-label="打开个人设置"
               style={{ '--avatar-tone': profile.tone } as CSSProperties}
-              onClick={() => setSettingsOpen(true)}
+              onClick={() => setSettings('profile')}
             >
               <Avatar
                 size={32}
@@ -597,13 +611,6 @@ export function AppShell() {
               focused={activeNavKey === 'to:/todos'}
             />
             <SideLink
-              to="/trace"
-              icon={<HistoryOutlined />}
-              label="全链路回放"
-              itemRef={registerNavItem('to:/trace')}
-              focused={activeNavKey === 'to:/trace'}
-            />
-            <SideLink
               to="/auto-reply"
               icon={<ThunderboltOutlined />}
               label="自动回复"
@@ -661,13 +668,6 @@ export function AppShell() {
               itemRef={registerNavItem('to:/connect')}
               focused={activeNavKey === 'to:/connect'}
             />
-            <SideLink
-              to="/accounts"
-              icon={<ApiOutlined />}
-              label="平台账号"
-              itemRef={registerNavItem('to:/accounts')}
-              focused={activeNavKey === 'to:/accounts'}
-            />
           </div>
         </nav>
 
@@ -719,7 +719,7 @@ export function AppShell() {
             className="side-link side-link--plain"
             type="button"
             aria-label="个人设置"
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => setSettings('profile')}
           >
             <span className="side-link__icon" aria-hidden="true">
               <SettingOutlined />
@@ -743,7 +743,9 @@ export function AppShell() {
       <div className="app-body">
         <div className="cmdbar">
           <div className="cmdbar__lead">
-            <span className="cmdbar__eyebrow">{page.eyebrow}</span>
+            <span className="cmdbar__eyebrow">{import.meta.env.VITE_WORKBUDDY_MAIN === 'true'
+              ? 'LinkHub · 示例数据，刷新重置'
+              : state.health?.reviewServer ? '评审服务 · 模拟平台' : page.eyebrow}</span>
             <h1 className="cmdbar__title">{page.title}</h1>
           </div>
 
@@ -757,11 +759,16 @@ export function AppShell() {
             >
               <SearchOutlined />
               <span className="search-trigger__label">搜索</span>
-              <kbd className="kbd">⌘K</kbd>
+              <kbd className="kbd">{SEARCH_SHORTCUT_LABEL}</kbd>
             </button>
           </div>
 
           <div className="cmdbar__actions">
+            {state.health?.reviewServer && <PracticeSender />}
+            {!state.health?.reviewServer && !state.health?.accountIsolation && !state.demoMode && services.api.desktopAction && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname) &&
+              <button type="button" className="desktop-session__trigger" aria-label="桌面会话" onClick={() => setDesktopOpen(true)}>
+                <DesktopOutlined /><span>桌面会话</span>
+              </button>}
             {state.demoMode && (
               <Dropdown menu={demoMenu} trigger={['click']}>
                 <button className="demo-btn" type="button">
@@ -824,7 +831,11 @@ export function AppShell() {
                   <Button size="small" type="primary" onClick={() => navigate('/login')}>
                     重新登录
                   </Button>
-                ) : undefined
+                ) : (
+                  <Button size="small" onClick={() => void store.init()}>
+                    重试
+                  </Button>
+                )
               }
               onClose={() => store.dismissError()}
             />
@@ -835,7 +846,10 @@ export function AppShell() {
         </main>
       </div>
 
-      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      {desktopOpen && <DesktopSession key={session?.user.id ?? 'local'}
+        onClose={() => setDesktopOpen(false)}
+        onSaved={id => { setDesktopOpen(false); store.resetFilters(); navigate('/inbox/' + encodeURIComponent(id)); }} />}
+      <SettingsModal />
       <ComposeModal
         open={composeOpen}
         onClose={() => setComposeOpen(false)}
@@ -848,7 +862,7 @@ export function AppShell() {
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => setSettings('profile')}
       />
 
       {compact && (
@@ -888,20 +902,14 @@ export function AppShell() {
             <BarChartOutlined />
             <span>看板</span>
           </NavLink>
-          <NavLink
-            to="/trace"
-            className={({ isActive }) => `mobile-nav__item${isActive ? ' is-active' : ''}`}
+          <button
+            className="mobile-nav__item"
+            type="button"
+            onClick={() => setSettings('profile')}
           >
-            <HistoryOutlined />
-            <span>回放</span>
-          </NavLink>
-          <NavLink
-            to="/accounts"
-            className={({ isActive }) => `mobile-nav__item${isActive ? ' is-active' : ''}`}
-          >
-            <ApiOutlined />
-            <span>账号</span>
-          </NavLink>
+            <SettingOutlined aria-hidden="true" />
+            <span>设置</span>
+          </button>
         </nav>
       )}
     </div>

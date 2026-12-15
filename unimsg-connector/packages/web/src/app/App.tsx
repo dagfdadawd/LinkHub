@@ -1,15 +1,20 @@
-import { Navigate, Route, Routes } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import { AppShell } from './AppShell';
 import { InboxPage } from '../features/inbox/InboxPage';
 import { TodosPage } from '../features/todos/TodosPage';
-import { TracePage } from '../features/trace/TracePage';
-import { AccountsPage } from '../features/accounts/AccountsPage';
+import { settingsSearch } from '../features/settings/useSettingsNavigation';
 import { ConnectPage } from '../features/connect/ConnectPage';
 import { LoginPage } from '../features/auth/LoginPage';
 import { GroupViewPreview } from '../features/preview/GroupViewPreview';
 import { AuthGate } from '../features/auth/AuthGate';
 import { AutoReplyPage } from '../features/automation/AutoReplyPage';
 import { StatsPage } from '../features/stats/StatsPage';
+
+function LegacyTraceRedirect() {
+  const { traceId } = useParams();
+  const { search, hash } = useLocation();
+  return <Navigate to={{ pathname: '/inbox', search: settingsSearch(search, 'trace', traceId), hash }} replace />;
+}
 
 export function App() {
   return (
@@ -20,6 +25,7 @@ export function App() {
       <Route path="/preview/groups" element={<GroupViewPreview />} />
       {/* 服务端要求登录（或本机已建账号）时才挡到 /login；零账号演示照常放行 */}
       <Route element={<AuthGate />}>
+        <Route path="/trace/:traceId?" element={<LegacyTraceRedirect />} />
         <Route element={<AppShell />}>
           <Route path="/" element={<Navigate to="/inbox" replace />} />
           <Route path="/inbox" element={<InboxPage />} />
@@ -27,9 +33,7 @@ export function App() {
           <Route path="/todos" element={<TodosPage />} />
           <Route path="/auto-reply" element={<AutoReplyPage />} />
           <Route path="/stats" element={<StatsPage />} />
-          <Route path="/trace" element={<TracePage />} />
-          <Route path="/trace/:traceId" element={<TracePage />} />
-          <Route path="/accounts" element={<AccountsPage />} />
+          <Route path="/accounts" element={<Navigate to="/connect" replace />} />
           <Route path="/connect" element={<ConnectPage />} />
           <Route path="*" element={<Navigate to="/inbox" replace />} />
         </Route>

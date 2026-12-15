@@ -11,8 +11,9 @@ import {
   Platform, MsgStatus, UnifiedMessage, PlatformConnector,
   type AttachmentInfo, type SendResult, type OutboundAttachment,
 } from '@unimsg/shared';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { config } from '../config';
-import { genTraceId, mockSend, verifyMock, inferType, inferDueAt, isMock, assertRealSendable } from './base';
+import { genTraceId, mockSend, verifyMock, inferType, inferDueAt, isMock, assertRealSendable, headerValue, sendMessageParts } from './base';
 import { feishuDecrypt } from './crypto';
 import { feishuUserAuth } from './feishuUserAuth';
 import { feishuTenantToken, postJson, postMultipart } from './real';
@@ -224,13 +225,25 @@ export function challenge(payload: unknown): unknown | undefined {
   return { challenge: p.challenge };
 }
 
-export function verify(payload: unknown, sig: string): boolean {
+export function verify(
+  payload: unknown,
+  sig: string,
+  headers?: Record<string, string | string[] | undefined>,
+  rawBody?: Uint8Array,
+): boolean {
   if (isMock(Platform.FEISHU)) return verifyMock(sig);
-  const expected = config.platforms.feishu.verifyToken;
-  if (!expected) return false;
-  const p = payload as any;
+  const { verifyToken, encryptKey } = config.platforms.feishu;
+  const p = payload as { encrypt?: unknown; token?: unknown; header?: { token?: unknown } } | null;
+  if (p?.encrypt !== undefined) {
+    const signature = headerValue(headers, 'x-lark-signature');
+    const timestamp = headerValue(headers, 'x-lark-request-timestamp');
+    const nonce = headerValue(headers, 'x-lark-request-nonce');
+    if (!encryptKey || !rawBody || !timestamp || !nonce || !/^[\da-f]{64}$/i.test(signature)) return false;
+    const hash = createHash('sha256').update(timestamp + nonce + encryptKey).update(rawBody).digest();
+    return timingSafeEqual(hash, Buffer.from(signature, 'hex'));
+  }
   const token = p?.header?.token ?? p?.token;
-  return typeof token === 'string' && token === expected;
+  return Boolean(verifyToken) && typeof token === 'string' && token === verifyToken;
 }
 
 /** 发送成功后登记回执：message_id 推入回执列表，并注册自环识别（见 recentOutbound） */
@@ -244,8 +257,7 @@ function pushReceipt(data: any, receipts: string[]): void {
 
 /**
  * 发送：文本走 im/v1/messages（text），文件走「im/v1/files 上传 → im/v1/messages（file）」。
- * 文本与文件可同一笔发送；任一步失败即整笔抛错，由中枢置 failed 并写死信队列，
- * 绝不出现「文本发出去了、文件悄悄丢了却报成功」的假闭环。
+ * 文本和文件分段投递，由中枢记录失败及已经受理的段数。
  */
 export async function send(msg: UnifiedMessage, attachments: OutboundAttachment[] = []): Promise<SendResult> {
   const text = msg.reply ?? msg.body;
@@ -267,14 +279,17 @@ export async function send(msg: UnifiedMessage, attachments: OutboundAttachment[
   const receiveIdType = feishuReceiveIdType(chatId);
   const sendUrl = `${base}/open-apis/im/v1/messages?receive_id_type=${receiveIdType}`;
   const receipts: string[] = [];
+  let conversationId: string | undefined;
 
-  if (text) {
+  const parts: Array<() => Promise<void>> = [];
+  if (text) parts.push(async () => {
     const data = await postJson(sendUrl, payload, auth);
     if (data.code !== 0) throw new Error(`飞书文本发送失败: ${data.code} ${data.msg ?? ''}`);
     pushReceipt(data, receipts);
-  }
+    if (typeof data.data?.chat_id === 'string') conversationId = data.data.chat_id;
+  });
 
-  for (const a of attachments) {
+  for (const a of attachments) parts.push(async () => {
     const uploaded = await postMultipart(
       `${base}/open-apis/im/v1/files`,
       [
@@ -294,9 +309,11 @@ export async function send(msg: UnifiedMessage, attachments: OutboundAttachment[
     );
     if (data.code !== 0) throw new Error(`飞书文件消息发送失败: ${data.code} ${data.msg ?? ''}`);
     pushReceipt(data, receipts);
-  }
+    if (typeof data.data?.chat_id === 'string') conversationId = data.data.chat_id;
+  });
 
-  return { ok: true, mode: 'real', platformReply: receipts.join(',') || undefined, identity };
+  await sendMessageParts(parts);
+  return { ok: true, mode: 'real', platformReply: receipts.join(',') || undefined, identity, ...(conversationId ? { conversationId } : {}) };
 }
 
 export const feishuConnector: PlatformConnector = {

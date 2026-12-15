@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { ownerNamespace } from '../services/platformAccountIsolation';
 /**
  * 邮箱轮询器：IMAP 没有推送，只能定时拉。
  *
@@ -259,8 +261,26 @@ export async function pollMailFolder(args: PollMailFolderArgs): Promise<PollMail
   return { baseline: false, reset, watermark, added, fetched, batches };
 }
 
+export type MailInboxState = 'disabled' | 'pending' | 'ready' | 'failed';
+
+function mailMark(key: string, folder: string, ownerId?: string): string {
+  return (ownerId ? ownerNamespace(ownerId) + '/' : '') + key + '#' + folder;
+}
+
+// 仅保留内存指纹。同一 key 换地址、授权码或重新验证后，要等该次连接实际检查成功。
+function mailRevision(account: MailAccount & { verifiedAt?: string }): string {
+  return createHash('sha256').update(JSON.stringify([account.address, account.imapHost,
+    account.imapPort, account.imapSecure, account.authCode, account.verifiedAt])).digest('hex');
+}
+
+/** 磁盘水位只用于续传，不能拿上次运行的成功记录替代本次连接证据。 */
+export function mailInboxState(account: MailAccount, ownerId?: string): MailInboxState {
+  return activePoller?.inboxState(account, ownerId) ?? 'disabled';
+}
+
 /** 邮箱轮询句柄：个人版运行时增删账号后可热加载，无需重启后端 */
 export interface MailPollerHandle {
+  inboxState(account: MailAccount, ownerId?: string): MailInboxState;
   /** 立即跑一轮（热加载/手动触发） */
   pollNow(): Promise<void>;
   /** 账号变化后热加载：清空旧水位不必要（按账号 key 续传），直接补跑一轮并打日志 */
@@ -289,9 +309,13 @@ export function stopMailPoller(): void {
   activePoller = undefined;
 }
 
-export function startMailPoller(svc: MessageService): MailPollerHandle | null {
+export function startMailPoller(
+  svc: MessageService,
+  isolatedAccounts?: () => { account: MailAccount; ownerId: string }[],
+  fetchFolder: typeof fetchNewMails = fetchNewMails,
+): MailPollerHandle | null {
   activePoller = undefined;
-  if (!config.mail.enabled) {
+  if (!isolatedAccounts && !config.mail.enabled) {
     // 区分「用户显式 MAIL_ENABLED=false」与「没有配置任何邮箱账号」：
     // 旧文案在后者也会说「MAIL_ENABLED=false」，用户根本没设过这个变量，会误以为配置被改了（P3-5）。
     if (config.mail.enabledExplicit) {
@@ -304,7 +328,7 @@ export function startMailPoller(svc: MessageService): MailPollerHandle | null {
     return null;
   }
   // 强制 Mock / 凭据不足时绝不连真实 IMAP（e2e 与本地演示都可安全开 MAIL_ENABLED）
-  if (modeOf(Platform.MAIL) !== 'real') {
+  if (!isolatedAccounts && modeOf(Platform.MAIL) !== 'real') {
     console.log(`[mail] 当前邮箱通道为 ${modeOf(Platform.MAIL)}（MAIL_MODE / 凭据），跳过真实 IMAP 轮询`);
     return null;
   }
@@ -314,7 +338,7 @@ export function startMailPoller(svc: MessageService): MailPollerHandle | null {
       log(`[mail] 配置问题${issue.key ? `（${issue.key}）` : ''}：${issue.message}`);
     }
   }
-  if (config.mail.accounts.length === 0) {
+  if (!isolatedAccounts && config.mail.accounts.length === 0) {
     console.warn('[mail] 没有任何可用邮箱账号，检查 MAIL_ACCOUNTS 或 MAIL_<KEY>_ADDRESS / MAIL_<KEY>_AUTH_CODE');
     return null;
   }
@@ -341,29 +365,65 @@ export function startMailPoller(svc: MessageService): MailPollerHandle | null {
   };
 
   let running = false;
+  let stopped = false;
+  // 证据随轮询器销毁，按用户、邮箱、文件夹分开；不保存错误原文或授权码。
+  const evidence = new Map<string, { revision: string; ok: boolean; at: number }>();
+  function inboxState(account: MailAccount, ownerId?: string): MailInboxState {
+    if (stopped || Boolean(ownerId) !== Boolean(isolatedAccounts)) return 'disabled';
+    const folder = account.folders.length ? account.folders.find(f => f.toUpperCase() === 'INBOX') : 'INBOX';
+    if (!folder) return 'disabled';
+    const mark = mailMark(account.key, folder, ownerId);
+    const check = evidence.get(mark);
+    if (!check || check.revision !== mailRevision(account)) return 'pending';
+    if (!check.ok || Date.now() - check.at > Math.max(90_000, config.mail.pollMs * 3)) return 'failed';
+    return parseWatermark(watermarks.get(mark)) ? 'ready' : 'pending'; // UID=0 是有效的空收件箱
+  }
 
   // 每轮都从 config.mail.accounts 读取：个人版「连接账号」页运行时增删账号后，
   // 通过 reloadMailPoller() 立即生效，无需重启。
   const pollOnce = async () => {
-    if (running) return;
+    if (running || stopped) return;
     running = true;
     try {
-      for (const account of config.mail.accounts) {
+      const accounts: { account: MailAccount; ownerId?: string }[] =
+        isolatedAccounts?.() ?? config.mail.accounts.map((account) => ({ account }));
+      const live = new Set(accounts.map(({ account, ownerId }) =>
+        mailMark(account.key, account.folders.find(f => f.toUpperCase() === 'INBOX') ?? 'INBOX', ownerId)));
+      for (const mark of evidence.keys()) if (!live.has(mark)) evidence.delete(mark);
+      for (const { account, ownerId } of accounts) {
         const folders = account.folders.length > 0 ? account.folders : ['INBOX'];
         for (const folder of folders) {
-          const mark = `${account.key}#${folder}`;
+          if (stopped) return;
+          const mark = mailMark(account.key, folder, ownerId);
+          const inbox = folder.toUpperCase() === 'INBOX';
+          const revision = inbox ? mailRevision(account) : '';
+          let partial = false;
           const last = watermarks.get(mark);
           try {
             const result = await pollMailFolder({
               account,
               folder,
               last,
-              fetch: (sinceUid, limit) => fetchNewMails(account, sinceUid, limit, folder),
-              ingest: (raw) => svc.ingest(Platform.MAIL, raw),
-              onMail: (raw) => console.log(`[mail] ${account.label}/${folder} 收到新邮件 UID=${raw.uid}：${raw.subject || '(无主题)'} ← ${raw.from.address}`),
+              fetch: async (sinceUid, limit) => {
+                const batch = await fetchFolder(account, sinceUid, limit, folder);
+                if (batch.failedUids?.length) partial = true;
+                return batch;
+              },
+              ingest: (raw) => {
+                if (stopped) throw new Error('邮箱轮询已停止');
+                if (ownerId && !isolatedAccounts?.().some(({ ownerId: activeOwner, account: active }) =>
+                  activeOwner === ownerId && active.key === account.key && active.authCode === account.authCode)) {
+                  throw new Error('邮箱连接已更改，停止本次导入');
+                }
+                return svc.ingest(Platform.MAIL, raw, ownerId, ownerId ? 'real' : undefined);
+              },
+              onMail: ownerId ? undefined : (raw) => console.log(`[mail] ${account.label}/${folder} 收到新邮件 UID=${raw.uid}：${raw.subject || '(无主题)'} ← ${raw.from.address}`),
               onUidValidityChange: (from, to) => console.warn(`[mail] ${account.label}/${folder} UIDVALIDITY 变化（${from} → ${to}）：目录可能被清空/重建、UID 已重排，重置该目录水位并重新导入（避免漏信）`),
             });
 
+            if (stopped) return;
+            if (!parseWatermark(result.watermark)) throw new Error('收件箱检查结果无效');
+            if (inbox) evidence.set(mark, { revision, ok: !partial, at: Date.now() });
             const changed = !last
               || last.uid !== result.watermark.uid
               || last.uidvalidity !== result.watermark.uidvalidity;
@@ -382,7 +442,10 @@ export function startMailPoller(svc: MessageService): MailPollerHandle | null {
               console.log(`[mail] ${account.label}/${folder} 本轮入库 ${result.added} 封（${result.batches} 批，截至今水位 UID=${result.watermark.uid}）`);
             }
           } catch (e) {
-            console.error(`[mail] ${account.label}/${folder} 轮询失败:`, errMessage(e));
+            if (stopped) return;
+            if (inbox) evidence.set(mark, { revision, ok: false, at: Date.now() });
+            if (ownerId) console.error('[mail] 个人邮箱检查未通过，请在连接账号页查看收件状态');
+            else console.error(`[mail] ${account.label}/${folder} 轮询失败:`, errMessage(e));
           }
         }
       }
@@ -392,15 +455,21 @@ export function startMailPoller(svc: MessageService): MailPollerHandle | null {
   };
 
   console.log(`[mail] 轮询已启动，间隔 ${Math.round(config.mail.pollMs / 1000)}s，账号：${config.mail.accounts.map((a) => `${a.label}[${a.folders.join(',')}]@${a.imapHost}`).join(' / ')}`);
-  void pollOnce();
-  const timer = setInterval(() => void pollOnce(), config.mail.pollMs);
+  const runPoll = () => void pollOnce().catch((e) => {
+    console.error('[mail] 无法开始轮询:', isolatedAccounts ? '账号配置暂不可用' : errMessage(e));
+  });
+  runPoll();
+  const timer = setInterval(runPoll, config.mail.pollMs);
   const handle: MailPollerHandle = {
+    inboxState,
     pollNow: () => pollOnce(),
     reload: async (reason?: string) => {
       console.log(`[mail] 邮箱账号变更（${reason ?? '热加载'}）：立即补跑一轮`);
       await pollOnce();
     },
     stop: () => {
+      stopped = true;
+      evidence.clear();
       clearInterval(timer);
     },
   };

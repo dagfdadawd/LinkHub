@@ -379,7 +379,7 @@ function foldBase64(text: string): string {
 }
 
 /**
- * 回写报文：主题自动加 Re:，头部带 In-Reply-To 以便原会话串联。
+ * 邮件报文：仅回复时补 Re: 和 In-Reply-To，独立新邮件保持原主题。
  *
  * 无附件时保持原来的 text/plain 单 part 结构（字节级兼容既有单测与 SMTP 服务器）；
  * 有附件时升级为 multipart/mixed：第一个 part 是正文，其后每个附件一个 part，
@@ -392,7 +392,8 @@ export function buildMail(
   text: string,
   opts: { inReplyTo?: string; messageId: string; attachments?: MailAttachment[] },
 ): string {
-  const subj = subject.startsWith('Re:') ? subject : `Re: ${subject || '(无主题)'}`;
+  const title = subject || '(无主题)';
+  const subj = opts.inReplyTo && !/^re:/i.test(title) ? `Re: ${title}` : title;
   const head = [
     `From: ${from}`,
     `To: ${to}`,

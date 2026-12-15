@@ -33,6 +33,42 @@ function renderPanel(message: UnifiedMessage = FAILED) {
 
 afterEach(() => vi.restoreAllMocks());
 
+it('核对待办建议时显示对应原文，保存用户修订的标题', async () => {
+  const incoming: UnifiedMessage = {
+    ...FAILED,
+    type: 'todo',
+    status: MsgStatus.RECEIVED,
+    intent: '待办',
+    intentSource: 'llm',
+    todoSuggestion: { title: '提交周报', evidence: '周五前交周报', deadlineText: '周五前' },
+    dueAt: '2026-12-18T09:00:00.000Z',
+    reply: undefined,
+  };
+  const markTodo = vi.spyOn(store, 'markTodo').mockResolvedValue(incoming);
+  renderPanel(incoming);
+  fireEvent.click(screen.getByRole('button', { name: '核对待办' }));
+  expect(screen.getByText('模型建议对应的原文')).toBeInTheDocument();
+  expect(screen.getByText('周五前交周报')).toBeInTheDocument();
+  const title = screen.getByRole('textbox', { name: '待办标题' });
+  expect(title).toHaveValue('提交周报');
+  expect(markTodo).not.toHaveBeenCalled();
+  fireEvent.change(title, { target: { value: '提交项目周报' } });
+  fireEvent.click(screen.getByRole('button', { name: '保存待办' }));
+  await waitFor(() => expect(markTodo).toHaveBeenCalledWith(incoming.traceId, {
+    title: '提交项目周报', dueAt: incoming.dueAt,
+  }));
+});
+
+it('编辑已确认的待办时，空标题保持使用原消息', () => {
+  renderPanel({
+    ...FAILED,
+    type: 'todo',
+    done: false,
+    todoSuggestion: { title: '提交周报', evidence: '周五前交周报' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: '编辑待办' }));
+  expect(screen.getByRole('textbox', { name: '待办标题' })).toHaveValue('');
+});
 
 describe('大群聊渲染窗口（几千条消息不能一次全铺）', () => {
   function threadOf(count: number): UnifiedMessage[] {
@@ -134,6 +170,26 @@ describe('引用回复：默认普通发送，显式引用才有引用条', () =
     expect(reply.mock.calls[0][4]).toBe('t-in-1');
   });
 
+  it.each([
+    { fromTodo: true, target: 't-in-1' },
+    { fromTodo: false, target: 't-in-2' },
+  ])('从待办进入为 $fromTodo 时，回复关联 $target', async ({ fromTodo, target }) => {
+    const reply = vi.spyOn(store, 'reply').mockResolvedValue();
+    const todo = { ...inbound, type: 'todo' as const };
+    const later = { ...inbound, traceId: 't-in-2', body: '另一条新来信' };
+    render(
+      <MemoryRouter>
+        <AntApp>
+          <DetailPanel message={todo} thread={[todo, later]} replyToSelectedTodo={fromTodo} />
+        </AntApp>
+      </MemoryRouter>,
+    );
+
+    fireEvent.change(screen.getByPlaceholderText(/输入回复内容/), { target: { value: '已安排处理' } });
+    fireEvent.click(screen.getByTestId('send-reply'));
+    await waitFor(() => expect(reply).toHaveBeenCalledWith(target, '已安排处理', [], undefined, undefined));
+  });
+
   it('发出的气泡里出现引用块', () => {
     const target: UnifiedMessage = {
       ...inbound,
@@ -143,14 +199,14 @@ describe('引用回复：默认普通发送，显式引用才有引用条', () =
         {
           text: '周六下午',
           at: '2026-11-19T02:05:00.000Z',
-          quote: { text: '请问你想约什么时间？', senderName: '郑乐斌' },
+          quote: { text: '请问你想约什么时间？', senderName: '林一帆' },
         },
       ],
     };
     renderPanel(target);
 
     const block = screen.getByTestId('quoted-block');
-    expect(block).toHaveTextContent('郑乐斌');
+    expect(block).toHaveTextContent('林一帆');
     expect(block).toHaveTextContent('请问你想约什么时间');
   });
 });
@@ -342,6 +398,41 @@ describe('DetailPanel 发送失败原因（P1-2）', () => {
     expect(screen.getByText(/含附件的失败消息请在下方回复框重新附加文件/)).toBeInTheDocument();
   });
 
+  it('带文件的失败回复无法仅重试文字', () => {
+    renderPanel({
+      ...FAILED,
+      replies: [{
+        text: '附件是周报',
+        at: FAILED.updatedAt,
+        failed: true,
+        attachments: [{ name: '周报.xlsx', mimeType: 'application/octet-stream', size: 1024 }],
+      }],
+    });
+    expect(screen.getByTestId('retry-send')).toBeDisabled();
+    expect(screen.getByText(/请在下方回复框重新附加文件/)).toBeInTheDocument();
+  });
+
+  it('重试历史失败气泡时使用该条消息和回复', async () => {
+    const reply = vi.spyOn(store, 'reply').mockResolvedValue();
+    const latest = { ...FAILED, traceId: 't-fail-2', reply: '另一条回复' };
+    render(
+      <MemoryRouter>
+        <AntApp>
+          <DetailPanel message={latest} thread={[FAILED, latest]} />
+        </AntApp>
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getAllByTestId('retry-send')[0]);
+    await waitFor(() => expect(reply).toHaveBeenCalledWith(FAILED.traceId, FAILED.reply));
+  });
+
+  it('部分发送失败时提示核对原会话并禁用整条重试', () => {
+    renderPanel({ ...FAILED, partialDelivery: { accepted: 1, total: 2 } });
+    expect(screen.getByText('部分内容已受理')).toBeInTheDocument();
+    expect(screen.getByText(/只在回复框补发缺失内容/)).toBeInTheDocument();
+    expect(screen.getByTestId('retry-send')).toBeDisabled();
+  });
+
   it('没有回复内容的失败消息也不给无效重试', () => {
     renderPanel({ ...FAILED, reply: undefined });
     expect(screen.getByTestId('retry-send')).toBeDisabled();
@@ -516,7 +607,10 @@ describe('DetailPanel 右键菜单', () => {
     expect(screen.getByText('转发到其他平台')).toBeInTheDocument();
 
     fireEvent.click(screen.getByText('加入待办'));
-    await waitFor(() => expect(markTodo).toHaveBeenCalledWith('t-ctx-1'));
+    expect(markTodo).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByRole('textbox', { name: '待办标题' }), { target: { value: '提交周报' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存待办' }));
+    await waitFor(() => expect(markTodo).toHaveBeenCalledWith('t-ctx-1', { title: '提交周报' }));
   });
 
   it('右键 → 优先级 → 紧急：改的是右键那一条消息', async () => {

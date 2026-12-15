@@ -11,8 +11,8 @@
     "test": "node scripts/run-tests.mjs"
   },
   "dependencies": {
-    "@unimsg/shared": "workspace:*",
     "@larksuiteoapi/node-sdk": "^1.76.0",
+    "@unimsg/shared": "workspace:*",
     "cors": "^2.8.5",
     "dingtalk-stream": "2.1.6-beta.1",
     "dotenv": "^16.4.5",

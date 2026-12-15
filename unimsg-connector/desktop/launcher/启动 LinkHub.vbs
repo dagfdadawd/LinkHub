@@ -9,4 +9,8 @@ scriptDir = Left(WScript.ScriptFullName, InStrRev(WScript.ScriptFullName, "\"))
 ps1Path = scriptDir & "launcher\launcher.ps1"
 
 cmd = "powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & ps1Path & """"
-shell.Run cmd, 0, False
+If WScript.Arguments.Named.Exists("check") Then
+  WScript.Quit shell.Run(cmd & " -Check", 0, True)
+Else
+  shell.Run cmd, 0, False
+End If

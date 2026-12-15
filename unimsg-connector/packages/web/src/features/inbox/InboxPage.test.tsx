@@ -6,10 +6,12 @@ import userEvent from '@testing-library/user-event';
  * 以「状态驱动」的方式覆盖：真实后端空收件箱 → 显示 QuickStart；Mock 模式 / 有消息 / 加载失败 → 不显示。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { ACCOUNTS } from '../../services/mock/fixtures';
-import { resetSessionForTest, setSession } from '../../services/session';
+import type { OnboardingStep } from '../../services/api';
+import { FIRST_RUN_DISMISS_KEY, ONBOARDED_KEY, ONBOARDING_RESET_EVENT, onboardingStorageFor, resetOnboardingTips } from '../../utils/onboarding';
+import { clearSession, resetSessionForTest, setSession, switchSession } from '../../services/session';
 import { MsgStatus, Platform } from '../../types';
 import type { UnifiedMessage } from '../../types';
 
@@ -26,15 +28,19 @@ const hoisted = vi.hoisted(() => {
       platform: undefined as Platform | undefined,
     },
     accounts: [] as unknown[],
-    health: null as null | { received: number },
+    health: null as null | { received: number; accountIsolation?: boolean },
     connection: 'connected' as 'connected' | 'reconnecting' | 'offline',
     demoMode: false,
     initialized: true,
-    onboarding: null as null | { firstRun?: boolean; overall?: { ready: number; total: number } },
+    onboarding: null as null | {
+      firstRun?: boolean;
+      overall?: { ready: number; total: number };
+      steps?: Pick<OnboardingStep, 'id' | 'state'>[];
+    },
     hasOlder: false,
     loadingOlder: false,
   };
-  const toast = { success: vi.fn(), error: vi.fn(), warning: vi.fn() };
+  const toast = { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() };
   return { state, toast };
 });
 
@@ -60,6 +66,7 @@ vi.mock('../../store', () => ({
     },
   },
   store: {
+    getSnapshot: () => hoisted.state,
     setFilters: vi.fn(),
     resetFilters: vi.fn(),
     dismissError: vi.fn(),
@@ -142,6 +149,7 @@ function renderInboxPage(path = '/inbox') {
       <Routes>
         <Route path="/inbox" element={<InboxPage />} />
         <Route path="/inbox/:traceId" element={<InboxPage />} />
+        <Route path="/connect" element={<h1>连接账号设置</h1>} />
       </Routes>
     </MemoryRouter>,
   );
@@ -155,6 +163,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
   resetSessionForTest();
   vi.unstubAllGlobals();
 });
@@ -168,11 +177,12 @@ describe('InboxPage 首启空态接线', () => {
 
     // P1-3 / P0-1：首启引导必须真的渲染到页面上，且不再把开发者命令铺在首屏
     expect(screen.getByTestId('first-run-guide')).toBeInTheDocument();
+    expect(screen.queryByTestId('onboarding-banner')).not.toBeInTheDocument();
     expect(screen.getByText('欢迎使用 LinkHub')).toBeInTheDocument();
     expect(document.body.textContent ?? '').not.toContain('后端已连上');
     expect(screen.getAllByRole('button', { name: /去连接账号/ }).length).toBeGreaterThan(0);
     expect(
-      screen.getAllByRole('button', { name: /先体验演示（注入示例消息）/ }).length,
+      screen.getAllByRole('button', { name: /体验钉钉和飞书演练/ }).length,
     ).toBeGreaterThan(0);
 
     // 首启引导还在时，空态不重复堆注入入口（P2-9）；只显示「还没有收到消息」+ 引导
@@ -215,7 +225,7 @@ describe('InboxPage 首启空态接线', () => {
     mockState({ demoMode: false, accounts: ACCOUNTS });
     renderInboxPage();
 
-    fireEvent.click(screen.getByRole('button', { name: /先体验演示（注入示例消息）/ }));
+    fireEvent.click(screen.getByRole('button', { name: /体验钉钉和飞书演练/ }));
 
     await vi.waitFor(() => expect(store.injectDemo).toHaveBeenCalledWith(Platform.FEISHU));
     expect(hoisted.toast.success).toHaveBeenCalledWith('已注入一条飞书示例消息，就在当前账号的收件箱里');
@@ -233,7 +243,7 @@ describe('InboxPage 首启空态接线', () => {
     mockState({ demoMode: false, accounts: ACCOUNTS });
     renderInboxPage();
 
-    fireEvent.click(screen.getByRole('button', { name: /先体验演示（注入示例消息）/ }));
+    fireEvent.click(screen.getByRole('button', { name: /体验钉钉和飞书演练/ }));
 
     await vi.waitFor(() => expect(store.refresh).toHaveBeenCalled());
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -250,7 +260,7 @@ describe('InboxPage 首启空态接线', () => {
     mockState({ demoMode: false, accounts: ACCOUNTS });
     renderInboxPage();
 
-    fireEvent.click(screen.getByRole('button', { name: /先体验演示（注入示例消息）/ }));
+    fireEvent.click(screen.getByRole('button', { name: /体验钉钉和飞书演练/ }));
 
     await vi.waitFor(() =>
       expect(hoisted.toast.error).toHaveBeenCalledWith(
@@ -319,9 +329,98 @@ describe('InboxPage 首启空态接线', () => {
 });
 
 
+describe('首启提示按当前账号与实际部署显示', () => {
+  const a = { token: 'one', user: { id: 'uA', username: 'one', displayName: '甲', createdAt: '2026-01-01' } };
+  const b = { token: 'two', user: { ...a.user, id: 'uB', username: 'two', displayName: '乙' } };
+  const isolated = { received: 0, accountIsolation: true };
+
+  it('旧的全局关闭标记不归给新账号，A 关闭后 B 仍有首启，退出、切回与重开互不影响', () => {
+    window.localStorage.setItem(FIRST_RUN_DISMISS_KEY, '1');
+    setSession(a);
+    mockState({ health: isolated });
+    renderInboxPage();
+    const guide = screen.getByTestId('first-run-guide');
+    expect(within(guide).getByText(/连接自己的邮箱或钉钉/)).toBeInTheDocument();
+    expect(within(guide).queryByTestId('first-run-mode-feishu')).toBeNull();
+    expect(within(guide).queryByTestId('first-run-mode-wechat')).toBeNull();
+    expect(screen.queryByText(/先归到主人|导入微信聊天|三平台/)).toBeNull();
+    expect(screen.getByRole('button', { name: '连接邮箱或钉钉' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '知道了' }));
+    expect(onboardingStorageFor('uA')!.getItem(FIRST_RUN_DISMISS_KEY)).toBe('1');
+    act(() => setSession(b));
+    expect(screen.getByTestId('first-run-guide')).toBeInTheDocument();
+    act(() => { switchSession('one'); });
+    expect(screen.queryByTestId('first-run-guide')).toBeNull();
+    act(() => {
+      resetOnboardingTips(onboardingStorageFor('uA'));
+      window.dispatchEvent(new Event(ONBOARDING_RESET_EVENT));
+    });
+    expect(screen.getByTestId('first-run-guide')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '知道了' }));
+    act(() => clearSession());
+    expect(screen.getByTestId('first-run-guide')).toBeInTheDocument();
+    expect(onboardingStorageFor('uB')!.getItem(FIRST_RUN_DISMISS_KEY)).toBeNull();
+  });
+
+  it('横幅也按账号记忆；隔离版不把微信、飞书列为可连接的平台', () => {
+    window.localStorage.setItem(ONBOARDED_KEY, '1');
+    setSession(a);
+    mockState({ messages: [MESSAGE], health: isolated });
+    renderInboxPage();
+    const banner = screen.getByTestId('onboarding-banner');
+    expect(banner).toHaveTextContent('邮箱和钉钉');
+    expect(banner).not.toHaveTextContent(/微信|飞书|机器人/);
+    fireEvent.click(within(banner).getByRole('button', { name: '稍后再说' }));
+    expect(screen.queryByTestId('onboarding-banner')).toBeNull();
+    act(() => setSession(b));
+    expect(screen.getByTestId('onboarding-banner')).toBeInTheDocument();
+    act(() => { switchSession('one'); });
+    expect(screen.queryByTestId('onboarding-banner')).toBeNull();
+  });
+
+  it('已登录成员遇到旧服务 404 不向共用的公开入口注入示例', async () => {
+    const { store } = await import('../../store');
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    vi.mocked(store.injectDemo).mockRejectedValueOnce(Object.assign(new Error('资源不存在'), { status: 404 }));
+    setSession(a);
+    mockState();
+    renderInboxPage();
+    fireEvent.click(screen.getByRole('button', { name: /注入一条飞书示例消息/ }));
+    await waitFor(() => expect(hoisted.toast.error).toHaveBeenCalledWith(expect.stringContaining('不支持在本账号添加示例')));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('练习迟到的响应不能让新账号跳转、记为已上手或弹成功提示', async () => {
+    const { services, store } = await import('../../store');
+    const before = services.api.practice;
+    try {
+      let finish!: (value: { traceId: string; ids: string[] }) => void;
+      services.api.practice = () => new Promise((resolve) => { finish = resolve; });
+      setSession(a);
+      mockState({ health: isolated });
+      renderInboxPage();
+      fireEvent.click(screen.getByRole('button', { name: /体验钉钉和飞书演练/ }));
+      act(() => setSession(b));
+      await act(async () => finish({ traceId: 'teacher', ids: ['ding', 'teacher'] }));
+      expect(store.refresh).not.toHaveBeenCalled();
+      expect(onboardingStorageFor('uB')!.getItem(ONBOARDED_KEY)).toBeNull();
+      expect(hoisted.toast.success).not.toHaveBeenCalled();
+      expect(screen.getByTestId('first-run-guide')).toBeInTheDocument();
+    } finally { services.api.practice = before; }
+  });
+
+  it('隔离练习不出现重复的真实平台开户横幅', () => {
+    setSession(a);
+    mockState({ messages: [{ ...MESSAGE, practice: true, receivedMode: 'mock', externalId: 'scoped' }], health: isolated });
+    renderInboxPage();
+    expect(screen.queryByTestId('onboarding-banner')).toBeNull();
+  });
+});
+
 describe('首启入口（连接账号横幅）', () => {
   it('首次打开：收件箱顶部提示去「连接账号」，点击后写入本地标记不再打扰', () => {
-    mockState({ accounts: ACCOUNTS });
+    mockState({ accounts: ACCOUNTS, messages: [MESSAGE] });
     renderInboxPage();
 
     const banner = screen.getByTestId('onboarding-banner');
@@ -361,8 +460,8 @@ describe('首启入口（连接账号横幅）', () => {
 });
 
 describe('微信按需拉取（4.x）', () => {
-  it('群聊拉取会带 conversationType=group，不能默认按单聊入库', async () => {
-    const { services } = await import('../../store');
+  it('从其他频道也能导入微信消息，并按所选聊天类型入库', async () => {
+    const { services, store } = await import('../../store');
     const user = userEvent.setup();
     mockState({
       messages: [],
@@ -372,17 +471,19 @@ describe('微信按需拉取（4.x）', () => {
         onlyReview: false,
         onlyUnread: false,
         onlyUrgent: false,
-        platform: Platform.WECHAT,
+        platform: Platform.FEISHU,
       },
     });
     renderInboxPage();
 
-    await user.click(screen.getByRole('button', { name: /从微信拉取当前会话/ }));
-    await user.type(screen.getByLabelText(/会话名/), '项目群');
+    await user.click(screen.getByRole('button', { name: '导入微信聊天' }));
+    expect(screen.getByRole('button', { name: '导入消息' })).toBeDisabled();
+    await user.type(screen.getByLabelText('聊天名称'), '项目群');
+    expect(screen.getByLabelText(/你的微信昵称/)).not.toBeVisible();
+    await user.click(screen.getByText('我的微信昵称（选填）'));
     await user.type(screen.getByLabelText(/你的微信昵称/), '阿彬');
-    await user.click(screen.getByRole('combobox'));
-    await user.click(await screen.findByText('群聊'));
-    await user.click(screen.getByRole('button', { name: '开始拉取' }));
+    await user.click(screen.getByRole('radio', { name: '群聊' }));
+    await user.click(screen.getByRole('button', { name: '导入消息' }));
 
     await vi.waitFor(() => {
       expect(services.api.wechatPull).toHaveBeenCalledWith({
@@ -390,7 +491,123 @@ describe('微信按需拉取（4.x）', () => {
         conversationType: 'group',
         selfName: '阿彬',
       });
+      expect(store.setFilters).toHaveBeenCalledWith({ platform: Platform.WECHAT });
     });
+  });
+
+  it('手动粘贴：必须显式填写多行聊天记录，正确转发，清理筛选且不在浏览器中保存原文', async () => {
+    const { services, store } = await import('../../store');
+    const raw = '测试甲\n14:35\n仅本次导入的测试正文';
+    const msg = { ...MESSAGE, traceId: 'fixture-chat', platform: Platform.WECHAT,
+      conversation: { id: '项目群', title: '项目群', type: 'group' }, body: '仅本次导入的测试正文' };
+    mockState({ messages: [msg], accounts: ACCOUNTS });
+    renderInboxPage();
+    fireEvent.click(screen.getByRole('button', { name: '导入微信聊天' }));
+    fireEvent.change(screen.getByLabelText('聊天名称'), { target: { value: '项目群' } });
+    fireEvent.click(screen.getByRole('radio', { name: '群聊' }));
+    fireEvent.click(screen.getByRole('radio', { name: '手动粘贴' }));
+    expect(screen.getByRole('button', { name: '导入消息' })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('微信聊天记录'), { target: { value: '🟢'.repeat(32_001) } });
+    expect(screen.getByRole('button', { name: '导入消息' })).toBeDisabled();
+    await waitFor(() => expect(screen.getByText(/超过 32,000 字/)).toBeVisible());
+    fireEvent.change(screen.getByLabelText('微信聊天记录'), { target: { value: raw } });
+    expect(services.api.wechatPull).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '导入消息' }));
+    await waitFor(() => expect(hoisted.toast.success).toHaveBeenCalledWith('已从「项目群」导入 1 条消息'));
+    expect(services.api.wechatPull).toHaveBeenCalledWith({ conversation: '项目群', conversationType: 'group', clipboardText: raw });
+    expect(store.resetFilters).toHaveBeenCalled();
+    expect(store.setFilters).toHaveBeenCalledWith({ platform: Platform.WECHAT });
+    expect(JSON.stringify(localStorage)).not.toContain('仅本次导入的测试正文');
+  });
+
+  it('窗口返回 0 条时不误报，粘贴原文在取消后清空', async () => {
+    const { services } = await import('../../store');
+    vi.mocked(services.api.wechatPull).mockResolvedValueOnce({
+      ok: true, conversation: '测试', parsed: 0, forwarded: 0, duplicates: 0, failed: [],
+    });
+    mockState({ accounts: ACCOUNTS });
+    renderInboxPage();
+    fireEvent.click(screen.getByRole('button', { name: '导入微信聊天' }));
+    fireEvent.change(screen.getByLabelText('聊天名称'), { target: { value: '测试' } });
+    fireEvent.click(screen.getByRole('button', { name: '导入消息' }));
+    await waitFor(() => expect(screen.getByText(/没有读到消息/)).toBeVisible());
+    expect(hoisted.toast.success).not.toHaveBeenCalled();
+    expect(hoisted.toast.info).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('radio', { name: '手动粘贴' }));
+    fireEvent.change(screen.getByLabelText('微信聊天记录'), { target: { value: '不要持久化' } });
+    fireEvent.click(screen.getByRole('button', { name: /取\s*消/ }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '导入微信聊天' }));
+    fireEvent.click(screen.getByRole('radio', { name: '手动粘贴' }));
+    expect(screen.getByLabelText('微信聊天记录')).toHaveValue('');
+  });
+
+  it('全部重复时只报无新增；部分失败则保留弹窗，可安全重试', async () => {
+    const { services } = await import('../../store');
+    const api = vi.mocked(services.api.wechatPull);
+    api.mockResolvedValueOnce({ ok: false, conversation: '测试', parsed: 2, forwarded: 1, duplicates: 0,
+      failed: [{ sender: '测试甲', error: 'HTTP 500' }] });
+    api.mockResolvedValueOnce({ ok: true, conversation: '测试', parsed: 1, forwarded: 0, duplicates: 1, failed: [] });
+    mockState({ messages: [{ ...MESSAGE, platform: Platform.WECHAT, conversation: { id: '测试', title: '测试', type: 'p2p' } }], accounts: ACCOUNTS });
+    renderInboxPage();
+    fireEvent.click(screen.getByRole('button', { name: '导入微信聊天' }));
+    fireEvent.change(screen.getByLabelText('聊天名称'), { target: { value: '测试' } });
+    fireEvent.click(screen.getByRole('button', { name: '导入消息' }));
+    await waitFor(() => expect(screen.getByText(/1 条未能入库/)).toBeVisible());
+    fireEvent.click(screen.getByRole('button', { name: '导入消息' }));
+    await waitFor(() => expect(hoisted.toast.info).toHaveBeenCalledWith(expect.stringContaining('没有新增')));
+    expect(hoisted.toast.success).not.toHaveBeenCalled();
+  });
+
+  it('窗口只提供原文时精确打开只读摘录，不进入同名会话，不显示回复、转发、AI 或虚假发信时间', async () => {
+    const { services, store } = await import('../../store');
+    const source = { ...MESSAGE, platform: Platform.WECHAT,
+      conversation: { id: '同名会话', title: '同名会话', type: 'p2p' } };
+    const excerpt = { ...source, traceId: 'excerpt-1', externalId: 'raw-1', importedExcerpt: true,
+      importedHistory: true, body: '第一行合成记录\n第二行合成记录', sender: { id: 'wechat-imported-excerpt', name: '发送人未知' } };
+    mockState({ accounts: ACCOUNTS, messages: [source, { ...excerpt, traceId: 'other', externalId: 'raw-2', body: '另一份' }, excerpt] });
+    vi.mocked(services.api.wechatPull).mockResolvedValueOnce({ ok: true, conversation: '同名会话',
+      parsed: 1, forwarded: 1, duplicates: 0, failed: [], importedExcerpt: true, excerptExternalId: 'raw-1' });
+    renderInboxPage();
+    fireEvent.click(screen.getByRole('button', { name: '导入微信聊天' }));
+    fireEvent.change(screen.getByLabelText('聊天名称'), { target: { value: '同名会话' } });
+    fireEvent.click(screen.getByRole('button', { name: '导入消息' }));
+    const panel = await screen.findByTestId('detail-panel');
+    expect(within(panel).getByText('微信原文摘录 · 发送人未知')).toBeVisible();
+    expect(within(panel).getByText(/导入时间/)).toBeVisible();
+    expect(within(panel).getByText('只读')).toBeVisible();
+    expect(panel.querySelector('.message-body')?.textContent).toBe(excerpt.body);
+    expect(panel.querySelector('textarea')).toBeNull();
+    expect(within(panel).queryByText(/AI 助手|转待办|转发|条收到的消息/)).not.toBeInTheDocument();
+    expect(within(panel).queryByRole('button', { name: /回复|更多操作|发送/ })).not.toBeInTheDocument();
+    expect(hoisted.toast.info).toHaveBeenCalledWith(expect.stringContaining('只读摘录'));
+    expect(hoisted.toast.success).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: 'e' });
+    expect(store.markDone).not.toHaveBeenCalled();
+    expect(store.reply).not.toHaveBeenCalled();
+  });
+
+  it('共享隔离版不展示不支持的桌面微信导入', () => {
+    mockState({ health: { received: 0, accountIsolation: true } });
+    renderInboxPage();
+    expect(screen.queryByRole('button', { name: '导入微信聊天' })).not.toBeInTheDocument();
+  });
+
+  it('默认收件箱的导入入口会引导未连接的用户打开微信设置', async () => {
+    const { services } = await import('../../store');
+    const user = userEvent.setup();
+    mockState({
+      onboarding: { overall: { ready: 0, total: 1 }, steps: [{ id: 'wechat', state: 'mock' }] },
+    });
+    renderInboxPage();
+
+    await user.click(screen.getByRole('button', { name: '导入微信聊天' }));
+    const dialog = screen.getByRole('dialog', { name: '导入微信聊天' });
+    await waitFor(() => expect(within(dialog).getByText(/登录微信/)).toBeVisible());
+    await user.click(within(dialog).getByRole('button', { name: '连接微信' }));
+
+    expect(screen.getByRole('heading', { name: '连接账号设置' })).toBeVisible();
+    expect(services.api.wechatPull).not.toHaveBeenCalled();
   });
 });
 
@@ -453,7 +670,7 @@ describe('收件箱筛选与搜索接线（三栏工作台）', () => {
       priority: 'urgent',
       prioritySource: 'manual',
       conversation: { id: 'c-urgent', type: 'p2p' },
-      sender: { id: 'u-urgent', name: '郑友佳' },
+      sender: { id: 'u-urgent', name: '贺子晴' },
     };
     const normalPeer: UnifiedMessage = {
       ...MESSAGE,

@@ -102,7 +102,7 @@ if (dirty) {
 }
 
 // 2) 已跟踪文件黑名单校验
-const tracked = run('git', ['ls-tree', '-r', '--name-only', 'HEAD']).split('\n').filter(Boolean);
+const tracked = run('git', ['ls-tree', '-r', '--name-only', '-z', 'HEAD']).split('\0').filter(Boolean);
 const banned = tracked.filter((f) => {
   const base = f.split('/').pop() ?? '';
   if (base === '.env.example' || base === '.env.sample') return false;
@@ -114,13 +114,18 @@ const banned = tracked.filter((f) => {
     base === '.mail-watermarks.json' ||
     // 运行期数据产物：消息快照 / 自动回复规则 / 邮箱账号（可能含消息正文与凭据密文）
     base === 'linkhub-state.json' ||
+    // SQLite 运行期数据（STORAGE=sqlite 默认档）：消息正文/回放/死信全在里面
+    base === 'linkhub.db' ||
+    base.startsWith('linkhub.db-') ||
     base === 'auto-rules.json' ||
     base === '.linkhub-mail-accounts.json' ||
+    /^\.linkhub-(?:config|users|self-identity)(?:\.|$)/.test(base) ||
     // 运行期授权/水位产物：带上就等于把用户身份令牌或聊天进度发给评审
     base === '.feishu-user-token.json' ||
     base === '.feishu-user-receive.json' ||
-    f.includes('node_modules/') ||
-    f.endsWith('.zip')
+    /(?:^|\/)(?:\.data|\.linkhub-data|\.tmp|\.dws|node_modules|dist|review-secrets|browser-profile|\.wechat-rpa|\.cache|data|logs)\//i.test(f) ||
+    /^(?:\.linkhub-|\.feishu-|\.mail-|reviewer\.txt$|users\.json|linkhub-config\.json|mail-accounts\.json)/i.test(base) ||
+    /\.(?:zip|log\.err|pem|pfx|key|db|sqlite3?)(?:$|[-.])/i.test(base)
   );
 });
 if (banned.length > 0) {

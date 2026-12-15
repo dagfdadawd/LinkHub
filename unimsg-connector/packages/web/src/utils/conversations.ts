@@ -57,6 +57,8 @@ function mailSubject(m: UnifiedMessage): string {
 
 /** 会话键：同一条链路的消息必须落到同一个键上 */
 export function conversationKey(m: UnifiedMessage): string {
+  // 摘录独立成只读条目，绝不挂进可发送的同名会话。
+  if (m.importedExcerpt) return 'wechat-excerpt:' + m.traceId;
   const convId = m.conversation?.id?.trim();
   if (m.platform === Platform.MAIL) {
     const subject = mailSubject(m);

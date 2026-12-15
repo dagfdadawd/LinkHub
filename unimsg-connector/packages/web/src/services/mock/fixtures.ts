@@ -31,7 +31,17 @@ interface Seed {
   deliveryReply?: string;
 }
 
+const workspaceExamples: Seed[] = import.meta.env.VITE_WORKBUDDY_MAIN === 'true' ? [
+  { platform: Platform.FEISHU, senderId: 'teacher', senderName: '林老师', externalId: 'sample-teacher',
+    body: '明天下午两点答辩，请在会前把演示文稿发给我。', intent: '待办',
+    replyDraft: '收到，我会提前发您确认。', minutesAgo: 1, status: MsgStatus.RECEIVED },
+  { platform: Platform.DINGTALK, senderId: 'student', senderName: '陈佳', externalId: 'sample-student',
+    body: '答辩教室换到 B302 了，请更新演示文稿的封面。', intent: '通知',
+    replyDraft: '收到，我来更新封面。', minutesAgo: 2, status: MsgStatus.RECEIVED },
+] : [];
+
 const SEEDS: Seed[] = [
+  ...workspaceExamples,
   {
     platform: Platform.FEISHU,
     senderId: 'u_zhangsan',
@@ -302,20 +312,28 @@ export function createSeedData(): SeedData {
       seed.failReason,
     );
     const updatedAt = log[log.length - 1]?.at ?? createdAt;
-    // 已回写成功的种子消息补一条 Mock 投递记录：演示「模拟发送」如实标注，不伪装成真实平台回执
-    const delivery: DeliveryInfo | undefined = seed.deliveryReply
+    const delivered = seed.status === MsgStatus.SENT || seed.status === MsgStatus.SYNCED;
+    const delivery: DeliveryInfo | undefined = delivered && seed.reply
       ? { mode: 'mock', platformReply: seed.deliveryReply, at: updatedAt }
       : undefined;
     const message: UnifiedMessage = {
       traceId,
       platform: seed.platform,
       externalId: seed.externalId,
+      receivedMode: 'mock',
       sender: { id: seed.senderId, name: seed.senderName },
       type: seed.type ?? 'text',
       body: seed.body,
       intent: seed.intent,
       replyDraft: seed.replyDraft,
       reply: seed.reply,
+      replies: seed.reply ? [{
+        text: seed.reply,
+        at: log.find((entry) => entry.event === 'replied')?.at ?? updatedAt,
+        mode: 'mock',
+        failed: seed.status === MsgStatus.FAILED,
+        failureReason: seed.failReason,
+      }] : undefined,
       done: seed.done,
       needsReview: seed.needsReview,
       status: seed.status,
@@ -488,14 +506,14 @@ export const ACCOUNTS: AccountInfo[] = [
       { level: 'warn', message: 'MAIL_WORK_PROVIDER=custom：请确认自定义 IMAP / SMTP host 与端口' },
       {
         level: 'error',
-        message: '邮箱 hr@company.com 缺少 MAIL_HR_AUTH_CODE（需网页端开启 IMAP/SMTP 后生成授权码），该账号已跳过',
+        message: '邮箱 hr@example.com 缺少 MAIL_HR_AUTH_CODE（需网页端开启 IMAP/SMTP 后生成授权码），该账号已跳过',
       },
     ],
     accounts: [
       {
         key: 'qq',
         label: 'QQ邮箱',
-        address: 'me@qq.com',
+        address: 'me@example.com',
         imapHost: 'imap.qq.com',
         smtpHost: 'smtp.qq.com',
         folders: ['INBOX', 'Junk'],
@@ -504,7 +522,7 @@ export const ACCOUNTS: AccountInfo[] = [
       {
         key: '163',
         label: '163邮箱',
-        address: 'team@163.com',
+        address: 'team@example.org',
         imapHost: 'imap.163.com',
         smtpHost: 'smtp.163.com',
         folders: ['INBOX'],

@@ -19,6 +19,7 @@ import { appConfigRouter } from './appConfig';
 import {
   captureRestartBaseline,
   readLocalConfig,
+  resetLocalAppliedEnvKeysForTests,
   resetRestartBaselineForTests,
 } from '../services/localConfig';
 import { makeTempDir } from '../utils/tempDir';
@@ -43,6 +44,7 @@ const ISOLATED_ENV_KEYS = [
   'DINGTALK_AES_TOKEN',
   'DINGTALK_AES_KEY',
   'WECHAT_BRIDGE_URL',
+  'WECHAT_MODE',
   'LLM_PROVIDER',
   'LLM_API_KEY',
   'LLM_BASE_URL',
@@ -56,6 +58,7 @@ const originalEnv = new Map<string, string | undefined>(
   ISOLATED_ENV_KEYS.map((key) => [key, process.env[key]]),
 );
 const original = {
+  wechatRuntime: { ...config.runtime.wechat },
   identity: {
     feishu: config.identity.feishu.policy,
     dingtalk: config.identity.dingtalk.policy,
@@ -78,7 +81,9 @@ function restoreEnv(): void {
 }
 
 beforeEach(() => {
+  resetLocalAppliedEnvKeysForTests();
   for (const key of ISOLATED_ENV_KEYS) delete process.env[key];
+  Object.assign(config.runtime.wechat, original.wechatRuntime);
   config.identity.feishu.policy = original.identity.feishu;
   config.identity.dingtalk.policy = original.identity.dingtalk;
   config.identity.feishu.receive = original.identity.feishuReceive;
@@ -87,7 +92,9 @@ beforeEach(() => {
 });
 
 after(() => {
+  resetLocalAppliedEnvKeysForTests();
   restoreEnv();
+  Object.assign(config.runtime.wechat, original.wechatRuntime);
   config.identity.feishu.policy = original.identity.feishu;
   config.identity.dingtalk.policy = original.identity.dingtalk;
   config.identity.feishu.receive = original.identity.feishuReceive;
@@ -230,6 +237,38 @@ test('PUT：.env 显式优先 —— 凭据被 ignoredByEnv（不写本地、sav
     assert.equal(get.json.data.identity.dingtalk.value, 'bot');
   });
 });
+test('微信模式立即生效，来源显示为本地，并保留其他配置的重启提示', async () => {
+  process.env.DATA_DIR = tempDir();
+  captureRestartBaseline({ version: 1 });
+  await withServer(async (base) => {
+    const saved = await call(base, 'PUT', '/api/app-config', { modes: { wechat: 'real' } });
+    assert.equal(saved.status, 200);
+    assert.deepEqual(saved.json.data.hotAppliedKeys, ['modes.wechat']);
+    assert.equal(saved.json.data.restartRequired, false);
+    assert.equal(config.runtime.wechat.mode, 'real');
+    const view = await call(base, 'GET', '/api/app-config');
+    assert.equal(view.json.data.restartRequired, false);
+    assert.equal(view.json.data.modes.wechat.source, 'local');
+    assert.equal(readLocalConfig(monorepoRoot).config.modes?.wechat, 'real');
+
+    await call(base, 'PUT', '/api/app-config', { platforms: { wechat: { bridgeUrl: 'http://127.0.0.1:8888' } } });
+    await call(base, 'PUT', '/api/app-config', { modes: { wechat: 'mock' } });
+    assert.equal(config.runtime.wechat.mode, 'mock');
+    assert.equal((await call(base, 'GET', '/api/app-config')).json.data.restartRequired, true);
+  });
+});
+
+test('部署锁定微信模式时，页面无法开启真实收发', async () => {
+  process.env.DATA_DIR = tempDir();
+  process.env.WECHAT_MODE = 'mock';
+  await withServer(async (base) => {
+    const saved = await call(base, 'PUT', '/api/app-config', { modes: { wechat: 'real' } });
+    assert.equal(saved.json.data.saved, false);
+    assert.deepEqual(saved.json.data.ignoredByEnv, ['WECHAT_MODE']);
+    assert.equal(config.runtime.wechat.mode, 'mock');
+  });
+});
+
 test('restartRequired（P1-1）：GET 排除 identity 热应用；凭据变化为 true；模拟重启后为 false', async () => {
   const dir = tempDir();
   process.env.DATA_DIR = dir;

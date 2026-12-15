@@ -4,22 +4,24 @@
  * 启动体验相关（CORS 白名单 / 监听错误人话提示）也放在这里：
  * 都是无副作用的纯函数，index.ts 与单测共用，避免为了测试去 import 有启动副作用的入口文件。
  */
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import express, { type ErrorRequestHandler, type RequestHandler } from 'express';
 import cors from 'cors';
 import { MessageService } from './services/message';
 import { authRouter } from './routes/auth';
 import { healthRouter } from './routes/health';
-import { webhookRouter } from './routes/webhook';
+import { webhookRouter, type WebhookRequest } from './routes/webhook';
 import { messagesRouter } from './routes/messages';
 import { feishuOAuthCallbackRouter, feishuOAuthRouter } from './routes/feishuOAuth';
 import { dingtalkPersonalRouter } from './routes/dingtalkPersonal';
 import { onboardingRouter } from './routes/onboarding';
 import { wechatPullRouter } from './routes/wechatPull';
 import { wechatBridgeRouter } from './routes/wechatBridge';
-import { mailAccountsRouter } from './routes/mailAccounts';
+import { mailAccountsRouter, type MailAccountsRouterDeps } from './routes/mailAccounts';
 import { appConfigRouter } from './routes/appConfig';
+import { restrictReview } from './services/reviewServer';
+import { desktopRouter, localDesktopRequest } from './routes/desktop';
 import { contactsRouter } from './routes/contacts';
 import { autoRulesRouter } from './routes/autoRules';
 import { ingestRouter } from './routes/ingest';
@@ -29,6 +31,7 @@ import { doctorRouter, type DoctorRouterDeps } from './routes/doctor';
 import type { AutoRuleStore } from './services/autoReply';
 import type { StatsSource } from './services/stats';
 import { apiAuth, ownerOnly } from './middlewares/auth';
+import { accountIsolationEnabled } from './services/platformAccountIsolation';
 import { config } from './config';
 
 /**
@@ -77,6 +80,7 @@ function bodyErrorHandler(limitMb: number): ErrorRequestHandler {
 }
 
 export interface CreateAppOptions {
+  mailAccounts?: MailAccountsRouterDeps;
   /**
    * CORS 白名单：传数组 = 只放行这些 Origin；传 null = 保持 `*`；
    * 不传 = 读取环境变量 CORS_ORIGINS（不填等价 null）。
@@ -114,20 +118,35 @@ export function createApp(svc: MessageService, options: CreateAppOptions = {}) {
     ...(origins ? { origin: origins } : {}),
     exposedHeaders: ['Content-Disposition'],
   }));
-  app.use(express.json({ limit: `${limitMb}mb` }));
+  app.use(express.json({
+    limit: `${limitMb}mb`,
+    verify(req, _res, body) {
+      if (req.headers['x-lark-signature']) (req as WebhookRequest).rawWebhookBody = body;
+    },
+  }));
 
+  if (process.env.LINKHUB_REVIEW_SERVER === '1') app.use('/api', restrictReview);
+  if (accountIsolationEnabled()) {
+    // Machine-wide integrations are never enabled for an isolated shared deployment.
+    app.use(['/api/webhook', '/api/feishu', '/api/wechat', '/api/ingest', '/api/doctor',
+      '/api/app-config', '/api/diagnostics', '/api/auto-rules', '/api/desktop'], (_req, res) => {
+      res.status(403).json({ ok: false, error: '共享版不开放整台服务器的设置或平台通道' });
+    });
+  }
   app.use('/api', healthRouter(svc)); // 公共
   app.use('/api', webhookRouter(svc)); // 平台验签
   app.use('/api', feishuOAuthCallbackRouter()); // 公共 OAuth 回调（浏览器跳转，无 Bearer）
   // 必须挂在任何 apiAuth 之前：否则「先有令牌才能登录」成死循环
   app.use('/api', authRouter(svc)); // 公共：注册/登录/当前用户/登出
   app.use('/api', apiAuth, messagesRouter(svc)); // Bearer 鉴权
+  if (!accountIsolationEnabled()) app.use(['/api/feishu', '/api/dingtalk/personal', '/api/mail/accounts'], apiAuth, ownerOnly(svc));
   app.use('/api', apiAuth, feishuOAuthRouter()); // Bearer 鉴权：发起飞书用户授权
   app.use('/api', apiAuth, dingtalkPersonalRouter()); // Bearer 鉴权：钉钉本人身份（dws 登录/状态/注销）
-  app.use('/api', apiAuth, onboardingRouter()); // Bearer 鉴权：授权中心/首次使用向导聚合视图
-  app.use('/api', apiAuth, mailAccountsRouter()); // Bearer 鉴权：邮箱账号运行时导入（个人版）
-  app.use('/api', apiAuth, appConfigRouter()); // Bearer 鉴权：本地应用配置（白号：GUI 填凭据/切模式）
-  app.use('/api', apiAuth, contactsRouter()); // Bearer 鉴权：发送目标名录（会话名，只读）
+  app.use('/api', apiAuth, onboardingRouter(svc)); // Bearer 鉴权：授权中心/首次使用向导聚合视图
+  app.use('/api', apiAuth, mailAccountsRouter(options.mailAccounts)); // Bearer 鉴权：邮箱账号运行时导入（个人版）
+  app.use('/api', apiAuth, appConfigRouter(ownerOnly(svc)));
+  app.use('/api', apiAuth, contactsRouter(svc));
+  app.use('/api', apiAuth, desktopRouter(svc));
   // 微信 RPA 操作的是「本机微信窗口」，和平台凭据一样属于机器级能力：
   // 读状态可以给所有登录用户看，但拉取/启停桥只允许机器主人。
   // 注意：机器主人守卫必须挂在「具体路由」上（见各路由工厂的 guard 参数），
@@ -135,6 +154,7 @@ export function createApp(svc: MessageService, options: CreateAppOptions = {}) {
   // 先撞上守卫、收到一个与实际无关的 403，把「接口不存在」伪装成「你没权限」。
   app.use('/api', apiAuth, wechatPullRouter(ownerOnly(svc)));
   app.use('/api', apiAuth, wechatBridgeRouter(undefined, ownerOnly(svc)));  // 通用接入：任何外部采集器按统一格式推消息进来，与平台 webhook 共用幂等/trace/富化链路
+  app.use('/api/ingest', apiAuth, ownerOnly(svc));
   app.use('/api', apiAuth, ingestRouter(svc));
   // 只读诊断摘要：进程内状态，不发任何出站请求
   app.use('/api', apiAuth, diagnosticsRouter());
@@ -162,6 +182,24 @@ export function createApp(svc: MessageService, options: CreateAppOptions = {}) {
   // 只在 WEB_DIST 指向真实 index.html 时启用，本地 dev 走 Vite 5173 不受影响。
   if (webDist && existsSync(resolve(webDist, 'index.html'))) {
     const dist = resolve(webDist);
+    // 桌面端每次启动都生成独立的随机令牌，不把它写进交付文件或地址栏。
+    // 仅允许顶层本机导航和同源页面刷新，禁止通过代理、跨站嵌入或缓存取走页面。
+    if (process.env.LINKHUB_DESKTOP === '1' && process.env.LINKHUB_DESKTOP_EPHEMERAL === '1') {
+      if (!/^[0-9a-f]{64}$/.test(config.apiToken)) throw new Error('桌面启动器未提供本次临时令牌。');
+      const page = readFileSync(resolve(dist, 'index.html'), 'utf8').replace('<head>',
+        '<head><meta name="linkhub-local-session" content="' + config.apiToken + '">');
+      app.get('*', (req, res, next) => {
+        if (/^\/(?:api|ws|assets)(?:\/|$)/.test(req.path) ||
+            (req.path !== '/index.html' && !req.accepts('html'))) return next();
+        if (req.path !== '/index.html' && /\.(?:css|js|svg|ico|png|webmanifest|woff2?)$/i.test(req.path)) return next();
+        if (!localDesktopRequest(req) || !['none', 'same-origin'].includes(req.get('Sec-Fetch-Site') || 'none')) {
+          res.status(403).send('请从 LinkHub 桌面启动器打开。'); return;
+        }
+        res.set({ 'Cache-Control':'no-store', 'X-Frame-Options':'DENY',
+          'Referrer-Policy':'no-referrer', 'Cross-Origin-Resource-Policy':'same-origin' });
+        res.type('html').send(page);
+      });
+    }
     app.use(express.static(dist, { index: false }));
     app.get('*', (req, res, next) => {
       if (req.path.startsWith('/api') || req.path.startsWith('/ws')) return next();

@@ -125,6 +125,7 @@ test('start 缺 App 凭证 → 400 并给出可操作提示', async () => {
     assert.equal(res.status, 400);
     const body = await res.json() as any;
     assert.match(String(body.error), /FEISHU_APP_ID/);
+    assert.match(String(body.error), /飞书开放平台.*企业自建应用.*凭证与基础信息.*填写飞书应用凭据.*刷新状态.*连接飞书本人账号/);
   });
 });
 
@@ -170,6 +171,7 @@ test('callback 成功：换 token、落盘、成功页不回显令牌', async ()
     assert.equal(res.status, 200);
     const html = await res.text();
     assert.match(html, /连接成功|授权成功/);
+    assert.match(html, /刷新状态.*核对本人收发/);
     assert.ok(!html.includes('u-secret-access'), '成功页不得回显 access_token');
     assert.ok(!html.includes('ur-secret-refresh'), '成功页不得回显 refresh_token');
 

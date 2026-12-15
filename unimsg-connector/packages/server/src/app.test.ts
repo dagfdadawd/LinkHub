@@ -151,6 +151,7 @@ test('production 闸门：默认 dev-token 拒绝启动；非 production 或自�
   assert.equal(productionTokenBlocker('dev-token', undefined), null);
   assert.equal(productionTokenBlocker('dev-token', 'development'), null);
   assert.equal(productionTokenBlocker('s3cr3t-token', 'production'), null);
+  assert.equal(productionTokenBlocker(undefined, 'production', true), null);
 });
 
 test('空 API_TOKEN：视同未配置回退 dev-token（不关闭鉴权），production 直接拒绝启动', () => {

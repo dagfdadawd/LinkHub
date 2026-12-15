@@ -45,6 +45,10 @@ export interface FeishuUserReceiveState {
   selfOpenId?: string;
   /** `<chatId>` → 最后处理的 create_time（毫秒） */
   chats: Record<string, number>;
+  /** 轮询调度和消息时间要分开。没有新消息的会话也必须让出下一轮名额。 */
+  checkedAt?: Record<string, number>;
+  /** 上次列会话的时间。新会话从这里补第一次来信，避免漏掉联系人首条消息。 */
+  lastListAt?: number;
 }
 
 export interface LoadStateResult {
@@ -100,7 +104,11 @@ export function loadUserReceiveState(file: string): LoadStateResult {
       }
     }
   }
+  const checkedAt = Object.fromEntries(Object.entries(obj.checkedAt ?? {})
+    .filter(([id, at]) => Object.hasOwn(chats, id) && typeof at === 'number' && Number.isFinite(at) && at > 0)) as Record<string, number>;
   const state: FeishuUserReceiveState = {
+    ...(Object.keys(checkedAt).length ? { checkedAt } : {}),
+    ...(typeof obj.lastListAt === 'number' && obj.lastListAt > 0 ? { lastListAt: obj.lastListAt } : {}),
     version: FEISHU_USER_STATE_VERSION,
     ...(typeof obj.selfOpenId === 'string' && obj.selfOpenId.trim() ? { selfOpenId: obj.selfOpenId.trim() } : {}),
     chats,
@@ -115,6 +123,8 @@ export function saveUserReceiveState(file: string, state: FeishuUserReceiveState
   const payload = {
     version: FEISHU_USER_STATE_VERSION,
     ...(state.selfOpenId ? { selfOpenId: state.selfOpenId } : {}),
+    ...(state.checkedAt ? { checkedAt: state.checkedAt } : {}),
+    ...(state.lastListAt ? { lastListAt: state.lastListAt } : {}),
     chats: Object.fromEntries(
       Object.entries(state.chats).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
     ),
@@ -149,7 +159,7 @@ export interface ChatPollPlan {
  * 决定本轮对哪些会话做什么：
  *  - 从未见过的会话 → 首轮基线（backfillHours=0）或回溯拉取（>0）；
  *  - 见过的会话 → 从水位拉增量；
- *  - 总数超过 chatLimit 时按水位升序（最久没检查的优先）轮转，保证公平。
+ *  - 总数超过 chatLimit 时按实际检查时间轮转，保证公平。
  */
 export function planChatPolling(
   chats: FeishuChat[],
@@ -173,8 +183,10 @@ export function planChatPolling(
   baseline.sort((a, b) => (a.chatId < b.chatId ? -1 : a.chatId > b.chatId ? 1 : 0));
   const baselinePicked = baseline.slice(0, Math.max(0, opts.chatLimit));
 
-  // 增量会话按水位升序轮转（最久没检查的优先）
-  candidates.sort((a, b) => a.sinceMs - b.sinceMs || (a.chat.chatId < b.chat.chatId ? -1 : 1));
+  // 没有新消息时水位不变，直接按水位排序会使大企业里的新会话永久饥饿。
+  candidates.sort((a, b) =>
+    (state.checkedAt?.[a.chat.chatId] ?? 0) - (state.checkedAt?.[b.chat.chatId] ?? 0)
+    || a.sinceMs - b.sinceMs || a.chat.chatId.localeCompare(b.chat.chatId));
   const remaining = Math.max(0, opts.chatLimit - baselinePicked.length);
   const fetch = candidates.slice(0, remaining).map((c) => ({ chat: c.chat, sinceMs: c.sinceMs }));
   return { baseline: baselinePicked, fetch };
@@ -244,9 +256,24 @@ export async function pollFeishuUserOnce(deps: PollUserOnceDeps): Promise<PollUs
   const selfInfo = deps.getSelfInfo
     ? await deps.getSelfInfo(token).catch(() => undefined)
     : await refreshSelfUserInfo(token, fetchOpts).catch(() => undefined);
+  if (selfInfo?.openId && deps.state.selfOpenId && deps.state.selfOpenId !== selfInfo.openId) {
+    deps.state.chats = {};
+    deps.state.checkedAt = {};
+    delete deps.state.lastListAt;
+  }
   if (selfInfo?.openId) deps.state.selfOpenId = selfInfo.openId;
 
-  const list = await fetchChats(token, { ...fetchOpts, maxChats: Math.max(200, deps.chatLimit * 10) });
+  const scanAt = now();
+  const list = await fetchChats(token, { ...fetchOpts, maxChats: 2000 });
+  const last = deps.state.lastListAt;
+  if (last && !deps.backfillHours) {
+    for (const chat of list.chats) {
+      if (!Object.hasOwn(deps.state.chats, chat.chatId)) {
+        deps.state.chats[chat.chatId] = Math.min(last, scanAt);
+      }
+    }
+  }
+  deps.state.lastListAt = scanAt;
   const plan = planChatPolling(list.chats, deps.state, {
     now: now(),
     chatLimit: deps.chatLimit,
@@ -255,13 +282,14 @@ export async function pollFeishuUserOnce(deps: PollUserOnceDeps): Promise<PollUs
 
   // 1) 立基线：只记水位，不拉历史
   for (const chat of plan.baseline) {
-    deps.state.chats[chat.chatId] = now();
+    deps.state.chats[chat.chatId] = scanAt;
     result.baselined += 1;
   }
 
   // 2) 增量拉取
-  for (const item of plan.fetch) {
-    if (result.fetchedChats > 0) await sleep(REQUEST_GAP_MS);
+  for (const [index, item] of plan.fetch.entries()) {
+    if (index > 0) await sleep(REQUEST_GAP_MS);
+    (deps.state.checkedAt ??= {})[item.chat.chatId] = scanAt;
     try {
       const startTimeSec = Math.floor(item.sinceMs / 1000);
       const batch = await fetchMessages(token, item.chat.chatId, { ...fetchOpts, startTimeSec });
@@ -277,7 +305,10 @@ export async function pollFeishuUserOnce(deps: PollUserOnceDeps): Promise<PollUs
           result.alreadySeen += 1;
           continue;
         }
-        const msg = mapFeishuUserMessage(raw, item.chat, deps.state.selfOpenId, { now });
+        const msg = mapFeishuUserMessage(raw, item.chat, deps.state.selfOpenId, {
+          now,
+          onlyMentionMe: !config.identity.feishu.groupIds.includes(item.chat.chatId),
+        });
         if (!msg) {
           result.skipped += 1;
           // 自己发的/撤回/系统/未知类型：也算「处理过」，水位照常推进，
@@ -379,9 +410,8 @@ export function startFeishuUserPoller(svc: MessageService): FeishuUserPollerHand
       });
       if (result.baselined > 0) {
         console.log(`[feishu-user] 已建立 ${result.baselined} 个会话基线（${stateFile}），历史消息不入库`);
-        persist();
       }
-      if (result.fetchedChats > 0 || result.added > 0) persist();
+      persist();
       if (result.added > 0 || result.duplicates > 0 || result.skipped > 0 || result.alreadySeen > 0) {
         console.log(
           `[feishu-user] 本轮：检查 ${result.fetchedChats} 个会话，拉取 ${result.fetchedMessages} 条，`
@@ -419,7 +449,7 @@ export function startFeishuUserPoller(svc: MessageService): FeishuUserPollerHand
       return;
     }
     if (feishuUserAuth().status().state === 'none') {
-      console.warn('[feishu-user] 本人身份接收已启用但尚未授权：请到「平台账号」页点「连接本人账号」完成授权（授权后无需重启，下一轮自动开始）');
+      console.warn('[feishu-user] 本人身份接收已启用但尚未授权：请到「连接账号」页点「连接本人账号」完成授权（授权后无需重启，下一轮自动开始）');
     }
     console.log(
       `[feishu-user] 本人身份轮询已启动：每 ${Math.round(conf.pollMs / 1000)}s 检查最多 ${conf.chatLimit} 个会话`

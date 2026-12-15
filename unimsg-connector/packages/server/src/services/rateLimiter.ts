@@ -27,7 +27,6 @@ export interface PlatformQuota {
  * 各平台官方频控换算成的默认配额表：
  *  - 飞书 900 条/分钟 → { capacity: 900, refillPerSec: 15 }
  *  - 钉钉 20 条/分钟  → { capacity: 20,  refillPerSec: 20/60 }
- *  - 企微 600 条/分钟 → { capacity: 600, refillPerSec: 10 }
  *  - 邮箱 60 封/分钟  → { capacity: 60,  refillPerSec: 1 }
  */
 export const DEFAULT_PLATFORM_QUOTAS: Record<Platform, PlatformQuota> = {

@@ -19,7 +19,8 @@ import {
 } from '@unimsg/shared';
 import { config, MODE_ENV_KEYS, modeOf, runtimeOf } from '../config';
 import { feishuUserAuth } from '../connectors/feishuUserAuth';
-import { dingtalkPersonalClient } from '../connectors/dingtalkPersonal';
+import { dingtalkPersonalClient, scopedDingtalkReady } from '../connectors/dingtalkPersonal';
+import { dingtalkAccountsEnabled, currentDingtalkOwner, dingtalkAccountAvailable } from './dingtalkAccountContext';
 import { peekSelfUserInfo } from '../connectors/feishuUserReceive';
 
 /** 本次实际生效的身份；'mock' = 平台整体本地模拟 */
@@ -29,7 +30,7 @@ export const IDENTITY_PLATFORMS: Platform[] = [Platform.FEISHU, Platform.DINGTAL
 
 export function identityPolicyOf(platform: Platform): IdentityPolicy {
   if (platform === Platform.FEISHU) return config.identity.feishu.policy;
-  if (platform === Platform.DINGTALK) return config.identity.dingtalk.policy;
+  if (platform === Platform.DINGTALK) return dingtalkAccountsEnabled() ? 'user' : config.identity.dingtalk.policy;
   return 'auto';
 }
 
@@ -44,6 +45,9 @@ export function identityPolicyOf(platform: Platform): IdentityPolicy {
  *     这样「只用本人账号、不配机器人」的部署也成立；all-Mock 无 .env 时 policy=auto 不触发探测。
  */
 export function identityChannelsReal(platform: Platform): boolean {
+  if (platform === Platform.DINGTALK && dingtalkAccountsEnabled()) {
+    return Boolean(currentDingtalkOwner()) && dingtalkAccountAvailable();
+  }
   const rt = runtimeOf(platform);
   if (rt.mode === 'real') return true;
   if (rt.policy === 'mock') return false;
@@ -135,19 +139,19 @@ function feishuIdentityHint(state: UserIdentityStatus['state'], canLink: boolean
       : '已连接飞书本人身份：发送以本人身份发出' + (receiveEnabled(policy, config.identity.feishu.receive) ? '，接收走用户轮询增量的可见会话' : '（本人接收已关闭）');
   }
   if (state === 'unavailable') {
-    return '未配置 FEISHU_APP_ID / FEISHU_APP_SECRET，无法连接飞书本人身份；请先在 .env 填写飞书自建应用凭据，然后到「平台账号」页点飞书卡片的「连接本人账号」';
+    return '未配置 FEISHU_APP_ID / FEISHU_APP_SECRET，无法连接飞书本人身份；请先在 .env 填写飞书自建应用凭据，然后到「连接账号」页点飞书卡片的「连接本人账号」';
   }
   if (state === 'expired') {
     return policy === 'user'
-      ? '飞书本人身份授权已过期（FEISHU_IDENTITY=user）：发送会显式失败；请到「平台账号」页点「重新连接」'
-      : '飞书本人身份授权已过期：请到「平台账号」页点「重新连接」；未重新连接前回退机器人收发';
+      ? '飞书本人身份授权已过期（FEISHU_IDENTITY=user）：发送会显式失败；请到「连接账号」页点「重新连接」'
+      : '飞书本人身份授权已过期：请到「连接账号」页点「重新连接」；未重新连接前回退机器人收发';
   }
   if (state === 'error') {
-    return '飞书本人身份状态异常（令牌文件损坏或其他应用残留）：请到「平台账号」页点「重新连接」';
+    return '飞书本人身份状态异常（令牌文件损坏或其他应用残留）：请到「连接账号」页点「重新连接」';
   }
   // not_linked
   if (policy === 'user') {
-    return 'FEISHU_IDENTITY=user 但尚未连接本人身份：发送会显式失败；请到「平台账号」页点「连接本人账号」完成授权';
+    return 'FEISHU_IDENTITY=user 但尚未连接本人身份：发送会显式失败；请到「连接账号」页点「连接本人账号」完成授权';
   }
   if (!canLink) {
     return '未配置飞书应用凭据，无法连接本人身份；连接后即可用本人收发，免把机器人拉进每个群';
@@ -164,6 +168,11 @@ let dingtalkProfileCache: { displayName?: string; detail?: string; at: number } 
 const DINGTALK_PROFILE_TTL_MS = 5 * 60_000;
 
 export function peekDingtalkProfile(): { displayName?: string; detail?: string } | undefined {
+  if (dingtalkAccountsEnabled()) {
+    if (!scopedDingtalkReady()) return undefined;
+    const displayName = dingtalkPersonalClient().lastKnownStatus()?.userName;
+    return displayName ? { displayName } : undefined;
+  }
   if (!dingtalkProfileCache) return undefined;
   if (Date.now() - dingtalkProfileCache.at > DINGTALK_PROFILE_TTL_MS) return undefined;
   return {
@@ -173,6 +182,29 @@ export function peekDingtalkProfile(): { displayName?: string; detail?: string }
 }
 
 export function dingtalkUserIdentity(): UserIdentityStatus {
+  if (dingtalkAccountsEnabled()) {
+    if (!currentDingtalkOwner() || !dingtalkAccountAvailable()) {
+      return {
+        state: 'unavailable', linked: false, linkMethod: 'cli', canLink: false,
+        hint: '此服务不使用共享钉钉账号。请登录 LinkHub 并确认已启用独立的钉钉授权。',
+      };
+    }
+    const client = dingtalkPersonalClient();
+    const cached = client.lastKnownStatus();
+    if (!cached) void client.warmStatus().catch(() => undefined);
+    const linked = scopedDingtalkReady();
+    const missing = cached?.available === false;
+    return {
+      state: linked ? 'linked' : missing ? 'unavailable' : 'not_linked',
+      linked, canLink: !missing, toolMissing: missing, linkMethod: 'cli',
+      ...(linked && cached?.userName ? { displayName: cached.userName } : {}),
+      hint: linked
+        ? '仅使用当前 LinkHub 账号已授权的钉钉本人身份，不使用共享机器人。'
+        : missing
+          ? '此服务未安装钉钉官方工具，请联系部署者。'
+          : '请选择设备码登录，在钉钉官方页面授权后回到 LinkHub。不会改动其他用户的账号。',
+    };
+  }
   const conf = config.identity.dingtalk;
   const client = dingtalkPersonalClient();
   const loginCommand = client.loginCommand();
@@ -188,9 +220,11 @@ export function dingtalkUserIdentity(): UserIdentityStatus {
       return {
         state: 'unavailable',
         linked: false,
-        hint: '当前钉钉为模拟模式（DINGTALK_MODE=mock，或 auto 未配机器人凭据且未显式 DINGTALK_IDENTITY=user）：'
-          + '不会探测 dws、也不会启动本人身份收发',
+        hint: '钉钉当前是模拟模式：还没有登录本人账号。点「用浏览器登录（推荐）」，在弹出的浏览器里扫码并同意即可。',
         canLink: false,
+        // 演示模式下压根没探测过：绝不能说「没装工具」（登录工具通常随包已好），
+        // 界面应引导用户去启用「仅用本人身份」，而不是推去 GitHub 下载。
+        toolMissing: undefined,
         linkMethod: 'cli',
         loginCommand,
       };
@@ -201,6 +235,7 @@ export function dingtalkUserIdentity(): UserIdentityStatus {
       linked: false,
       hint: '正在后台探测 dws 状态（约 1–3 秒）：请稍后刷新；若持续如此，说明本机未安装 dws 或 DWS_BIN 配置不正确',
       canLink: false,
+      toolMissing: undefined,
       linkMethod: 'cli',
       loginCommand,
     };
@@ -215,6 +250,8 @@ export function dingtalkUserIdentity(): UserIdentityStatus {
         ?? '未找到 dws 可执行文件：请安装钉钉官方 CLI（https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli），'
           + '或在 .env 把 DWS_BIN 指向 dws.exe 完整路径（离线演示可设 DWS_BIN=node scripts/fake-dws.mjs）',
       canLink: false,
+      // 真的探测过且找不到：界面可以放心引导下载
+      toolMissing: true,
       linkMethod: 'cli',
       loginCommand,
     };
@@ -244,8 +281,9 @@ export function dingtalkUserIdentity(): UserIdentityStatus {
       state: 'error',
       linked: false,
       ...(detailParts.length > 0 ? { detail: detailParts.join('；') } : {}),
-      hint: `dws 状态探测失败：${errorText}`
-        + (/doctor|自检/.test(errorText) ? '' : ' 可运行 pnpm run doctor --platform=dingtalk 自检。'),
+      // 面向普通用户：不出现 pnpm 等终端命令
+      hint: `钉钉登录状态暂时没读到：${errorText}`
+        + (/doctor|自检|刷新/.test(errorText) ? '' : ' 请稍后点「刷新状态」再试；仍不行可到「连接账号」页用「连接诊断」检查。'),
       canLink: true,
       linkMethod: 'cli',
       loginCommand,
@@ -256,7 +294,7 @@ export function dingtalkUserIdentity(): UserIdentityStatus {
     linked: false,
     ...(detailParts.length > 0 ? { detail: detailParts.join('；') } : {}),
     hint: conf.policy === 'user'
-      ? 'DINGTALK_IDENTITY=user 但钉钉本人身份未登录：发送会显式失败；请到「平台账号」页点「连接本人账号」（或点「查看连接步骤」），也可终端执行 dws auth login'
+      ? 'DINGTALK_IDENTITY=user 但钉钉本人身份未登录：发送会显式失败；请到「连接账号」页点「连接本人账号」（或点「查看连接步骤」），也可终端执行 dws auth login'
       : '尚未登录钉钉本人身份：当前用机器人收发；推荐连接本人账号（免把机器人拉进每个群），登录后自动切换为本人',
     canLink: true,
     linkMethod: 'cli',
@@ -297,6 +335,16 @@ function inapplicableView(platform: Platform): PlatformIdentityView {
 /** 一个平台的完整身份视图（/api/accounts、启动日志、doctor 共用） */
 export function resolveIdentity(platform: Platform): PlatformIdentityView {
   if (!isIdentityPlatform(platform)) return inapplicableView(platform);
+  if (platform === Platform.DINGTALK && dingtalkAccountsEnabled()) {
+    const user = dingtalkUserIdentity();
+    const receive = config.identity.dingtalk.receive !== false;
+    return {
+      policy: 'user', effectiveSend: 'user', effectiveReceive: 'user',
+      user, botAvailable: false, botHint: '独立账号不使用机器人通道。',
+      receiveHint: !receive ? '管理员已关闭钉钉接收。' : user.linked ? '只接收本账号授权的钉钉来信。' : user.hint,
+      sendHint: user.linked ? '仅以本账号授权的钉钉本人身份发送。' : user.hint,
+    };
+  }
 
   const rt = runtimeOf(platform);
   const realChannels = identityChannelsReal(platform);
@@ -428,12 +476,13 @@ export function canSendAsUser(platform: Platform): boolean {
     const state = feishuUserAuth().status().state;
     return state === 'active' || state === 'refreshable';
   }
-  if (platform === Platform.DINGTALK) return dingtalkPersonalClient().lastKnownStatus()?.authenticated === true;
+  if (platform === Platform.DINGTALK) return dingtalkAccountsEnabled() ? scopedDingtalkReady() : dingtalkPersonalClient().lastKnownStatus()?.authenticated === true;
   return false;
 }
 
 /** 该平台当前是否可「以机器人身份发送」 */
 export function canSendAsBot(platform: Platform): boolean {
+  if (platform === Platform.DINGTALK && dingtalkAccountsEnabled()) return false;
   return runtimeOf(platform).canSend;
 }
 
@@ -465,6 +514,12 @@ export async function ensureIdentityProbed(platform: Platform): Promise<void> {
 export function assertIdentityUsable(platform: Platform, requested: IdentityRole | undefined): void {
   if (!requested) return;
   const label = SEND_IDENTITY_LABEL[platform];
+  if (platform === Platform.DINGTALK && dingtalkAccountsEnabled()) {
+    if (requested !== 'user' || !scopedDingtalkReady()) {
+      throw new IdentityUnavailableError('只能用当前账号的钉钉本人身份发送，请先到「连接账号」完成授权。');
+    }
+    return;
+  }
   // 平台根本不支持本人身份：无论是否 Mock，指定 identity 都是非法入参（400 中文）
   if (platform !== Platform.FEISHU && platform !== Platform.DINGTALK) {
     throw new IdentityUnavailableError(`${label}不支持指定发送身份：只有飞书 / 钉钉有「本人身份」通道，请去掉 identity 字段或改用支持的平台`);
@@ -474,7 +529,7 @@ export function assertIdentityUsable(platform: Platform, requested: IdentityRole
   if (requested === 'user') {
     if (canSendAsUser(platform)) return;
     const hint = resolveIdentity(platform).user.hint;
-    const action = platform === Platform.FEISHU ? '请到「平台账号」页点「连接本人账号」' : '请到「平台账号」页点「连接本人账号」（未安装 dws 时点「查看连接步骤」）';
+    const action = platform === Platform.FEISHU ? '请到「连接账号」页点「连接本人账号」' : '请到「连接账号」页点「连接本人账号」（未安装 dws 时先展开钉钉卡片查看安装步骤）';
     throw new IdentityUnavailableError(
       `${label}本人身份未连接，无法以本人身份发送；${action}，或改用 identity=bot。${hint ? `（${hint}）` : ''}`,
     );
@@ -488,7 +543,7 @@ export function assertIdentityUsable(platform: Platform, requested: IdentityRole
     `${label}机器人通道当前不可用（缺 ${rt.missing.join(' / ') || '应用凭据'}），无法以机器人身份发送；`
     + (userReady
       ? '请补齐凭据后重试，或改用 identity=user 以本人身份发送。'
-      : '请补齐凭据后重试；如需改用本人身份，请先在「平台账号」页连接本人身份，再用 identity=user 发送。'),
+      : '请补齐凭据后重试；如需改用本人身份，请先在「连接账号」页连接本人身份，再用 identity=user 发送。'),
   );
 }
 
@@ -536,7 +591,7 @@ function describeUser(user: UserIdentityStatus): string {
  */
 export async function warmIdentityProbes(): Promise<void> {
   // 平台是模拟模式时不探测 dws（契约 §1 / §10.2：Mock 下不启动任何真实通道、不起子进程）
-  if (identityChannelsReal(Platform.DINGTALK)) {
+  if (!dingtalkAccountsEnabled() && identityChannelsReal(Platform.DINGTALK)) {
     const dt = dingtalkPersonalClient();
     const status = await dt.warmStatus().catch(() => undefined);
     if (status?.authenticated) {

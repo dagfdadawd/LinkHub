@@ -1,3 +1,4 @@
+import { accountIsolationEnabled } from '../services/platformAccountIsolation';
 /**
  * `POST /api/auth/*`：注册 / 登录 / 当前用户 / 登出。
  *
@@ -145,6 +146,7 @@ export function authRouter(svc?: MessageService): Router {
     res.json({
       ok: true,
       data: {
+        ...(process.env.LINKHUB_REVIEW_SERVER === '1' ? { reviewServer: true } : {}),
         requireLogin: loginRequired(),
         hasUsers: userStore().count() > 0,
         registration: {
@@ -194,10 +196,10 @@ export function authRouter(svc?: MessageService): Router {
       clearFailures(key);
       // 第一个注册的账号接管「机器主人」：平台连接收到的消息默认归属它
       if (svc && !svc.getDefaultOwner()) {
-        svc.setDefaultOwner(registered.user.id);
+        if (!accountIsolationEnabled()) svc.setDefaultOwner(registered.user.id);
         // 顺手接管注册前就已入库的无主消息：否则新用户一登录看到空收件箱，会以为服务坏了
         // （启动路径 index.ts 做的是同一件事，这里补上"运行期才注册"的情况）
-        const claimed = svc.claimUnowned(registered.user.id);
+        const claimed = accountIsolationEnabled() ? 0 : svc.claimUnowned(registered.user.id);
         if (claimed > 0) {
           console.log(`[auth] 首个账号接管了 ${claimed} 条历史消息`);
         }

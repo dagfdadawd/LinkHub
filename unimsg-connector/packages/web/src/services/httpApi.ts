@@ -15,7 +15,7 @@ import type {
   Priority, PriorityChangeResult, SendCapabilities, StatsOverview, StatusChangeRequest,
   StatusChangeResult,
 } from '@unimsg/shared';
-import type { Platform, TraceEntry, UnifiedMessage } from '../types';
+import type { Platform, TodoDraft, TraceEntry, UnifiedMessage } from '../types';
 import type {
   AccountInfo,
   AppConfigField,
@@ -52,9 +52,14 @@ import type {
   WechatBridgeStopResult,
 } from './api';
 import { APP_CONFIG_LLM_FIELD_KEYS, APP_CONFIG_PLATFORM_FIELD_KEYS } from './api';
-import { clearSession, getSession, markAuthExpired } from './session';
+import { clearSession, getSession, markAuthExpired, sessionRevision } from './session';
 import { sortMessages } from '../utils/format';
 import { filenameFromContentDisposition } from '../utils/download';
+
+// 旧会话的慢响应（尤其是 401）既不能展示给下一位用户，也不能把下一位用户登出。
+function ensureCurrentSession(revision: number) {
+  if (revision !== sessionRevision()) throw new ApiError('账号已切换，请在当前账号重试', 0);
+}
 
 /** 后端业务错误：携带 HTTP 状态码，便于上层按 401/404 等分类处理 */
 export class ApiError extends Error {
@@ -94,6 +99,11 @@ const DOCTOR_TIMEOUT_MS = 300_000;
 const REANALYZE_TIMEOUT_MS = 60_000;
 
 export class HttpApi implements MessageApi {
+  /** 默认传输不携带作品参数。仅独立访客入口覆写此方法。 */
+  protected sendRequest(url:string, init:RequestInit):Promise<Response> {
+    return fetch(url,init);
+  }
+
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
 
@@ -160,6 +170,12 @@ export class HttpApi implements MessageApi {
    * 普通成员点了只会看到「已注入」提示、自己的收件箱依然为空（问题②）。
    * 这个接口复用同一份样例与同一条入库链路，只把归属钉在请求者账号上。
    */
+  async practice(input?: { platform: Platform; text: string; requestId: string; contact?: string; member?: string }): Promise<{ traceId: string; ids: string[] }> {
+    const result = await this.request<{ data: { traceId: string; ids: string[] } }>(
+      '/api/messages/practice', { method: 'POST', body: JSON.stringify(input ?? {}) });
+    return result.data;
+  }
+
   async injectDemo(platform: InjectPlatform): Promise<{ traceId?: string; duplicate: boolean }> {
     const body = await this.request<{ data?: { traceId?: unknown; duplicate?: unknown } }>(
       '/api/messages/demo',
@@ -326,6 +342,7 @@ export class HttpApi implements MessageApi {
       const data = body.data ?? {};
       const reg = (data as { registration?: { open?: unknown; requireCode?: unknown; reason?: unknown } }).registration;
       return {
+        ...(data.reviewServer ? { reviewServer: true } : {}),
         requireLogin: Boolean(data.requireLogin),
         hasUsers: Boolean(data.hasUsers),
         ...(reg && typeof reg === 'object'
@@ -383,16 +400,36 @@ export class HttpApi implements MessageApi {
   }
 
   /** 发送目标名录：旧后端没有该接口时返回空名录（前端退回「只列已有会话」） */
-  async contacts(platform: Platform): Promise<ContactDirectory> {
+  async contacts(platform: Platform, query?: string): Promise<ContactDirectory> {
     try {
+      const params = new URLSearchParams({ platform });
+      if (query) params.set('q', query);
       const body = await this.request<{ data?: ContactDirectory }>(
-        `/api/contacts?platform=${encodeURIComponent(platform)}`,
+        `/api/contacts?${params}`,
+        undefined,
+        { timeoutMs: 25_000 },
       );
       if (body.data) return body.data;
-    } catch {
+    } catch (error) {
+      if (query) {
+        return { platform, available: false, items: [], reason: error instanceof Error ? error.message : '查询通讯录失败' };
+      }
       // 旧后端 / 网络异常：不阻断发送，退回空名录
     }
     return { platform, available: false, items: [] };
+  }
+
+  async desktopAction(input: import('@unimsg/shared').DesktopRequest): Promise<import('@unimsg/shared').DesktopResult> {
+    const result = await this.request<{ data: import('@unimsg/shared').DesktopResult }>(
+      '/api/desktop', { method: 'POST', body: JSON.stringify(input) }, { timeoutMs: 110_000 });
+    return result.data;
+  }
+
+  async feishuReadiness(): Promise<import('@unimsg/shared').FeishuReadiness> {
+    const result = await this.request<{ data: import('@unimsg/shared').FeishuReadiness }>(
+      '/api/feishu/readiness', { method: 'POST', body: '{}' }, { timeoutMs: 32_000 },
+    );
+    return result.data;
   }
 
   async feishuOAuthStart(): Promise<FeishuOAuthStart> {
@@ -443,7 +480,18 @@ export class HttpApi implements MessageApi {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 95_000);
     try {
-      const resp = await fetch(`${this.baseUrl}/api/wechat/pull`, {
+      // 粘贴绝不回退到旧版自动抓取接口：旧服务会忽略未知字段并操作当前微信窗口。
+      const paste = Object.hasOwn(req, 'clipboardText');
+      const path = paste ? '/api/wechat/pull/clipboard' : '/api/wechat/pull';
+      if (paste) {
+        const destination = new URL(this.baseUrl + path, window.location.href);
+        if (!['localhost', '127.0.0.1', '[::1]'].includes(destination.hostname)) {
+          throw new ApiError('手动粘贴仅支持本机 LinkHub，请在微信所在电脑打开本地版。', 403);
+        }
+      }
+      const revision = sessionRevision();
+      const resp = await this.sendRequest(this.baseUrl + path, {
+        redirect: 'error',
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -452,16 +500,27 @@ export class HttpApi implements MessageApi {
         body: JSON.stringify(req),
         signal: ctrl.signal,
       });
+      ensureCurrentSession(revision);
       if (resp.status === 401) {
         markAuthExpired();
         clearSession();
         throw new ApiError('登录已过期，请重新登录', 401);
       }
       const json = (await resp.json().catch(() => ({}))) as WechatPullResult & { error?: string };
-      if (json?.error) throw new ApiError(String(json.error), resp.status);
-      if (!resp.ok && !json?.conversation) {
-        throw new ApiError(`拉取失败（HTTP ${resp.status}）`, resp.status);
+      ensureCurrentSession(revision);
+      if (paste && resp.status === 404) {
+        throw new ApiError('当前 LinkHub 后端不支持粘贴，请先更新并重启本机服务。', 404);
       }
+      if (json?.error) throw new ApiError(String(json.error), resp.status);
+      if (!resp.ok) throw new ApiError(`导入失败（HTTP ${resp.status}）`, resp.status);
+      const counts = [json?.parsed, json?.forwarded, json?.duplicates];
+      if (typeof json?.ok !== 'boolean' || json.conversation !== req.conversation
+        || (json.importedExcerpt && (paste || json.parsed !== 1 || typeof json.excerptExternalId !== 'string' || !json.excerptExternalId))
+        || !Array.isArray(json.failed) || !counts.every(n => Number.isSafeInteger(n) && n >= 0)
+        || json.parsed !== json.forwarded + json.duplicates + json.failed.length) {
+        throw new ApiError('辅助程序未返回有效的导入结果，请先检查收件箱再重试。', 502);
+      }
+      if (!json.parsed) throw new ApiError('没有读到消息，请确认会话中有文字记录，或改用「手动粘贴」。', 422);
       return json;
     } catch (e) {
       if (e instanceof ApiError) throw e;
@@ -490,7 +549,8 @@ export class HttpApi implements MessageApi {
 
   /** 桥启动/停止失败会返回 409 + data/error；这里保留 data 让界面能展示日志尾部 */
   private async wechatBridgeAction<T extends { error?: string }>(path: string): Promise<T> {
-    const res = await fetch(`${this.baseUrl}${path}`, {
+    const revision = sessionRevision();
+    const res = await this.sendRequest(`${this.baseUrl}${path}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -499,6 +559,7 @@ export class HttpApi implements MessageApi {
       body: '{}',
       signal: AbortSignal.timeout(15_000),
     });
+    ensureCurrentSession(revision);
     if (res.status === 401) {
       // 会话过期 / 令牌失效：打「已失效」标记并清掉本地登录态，让 AppShell 主动回登录页
       markAuthExpired();
@@ -506,6 +567,7 @@ export class HttpApi implements MessageApi {
       throw new ApiError('登录已过期，请重新登录', 401);
     }
     const json = (await res.json().catch(() => ({}))) as { data?: T; error?: string };
+    ensureCurrentSession(revision);
     if (json.data) return json.data;
     throw new ApiError(json.error ?? `RPA 桥操作失败（HTTP ${res.status}）`, res.status);
   }
@@ -620,10 +682,10 @@ export class HttpApi implements MessageApi {
     return updated;
   }
 
-  async markTodo(id: string): Promise<UnifiedMessage> {
+  async markTodo(id: string, draft?: TodoDraft): Promise<UnifiedMessage> {
     const body = await this.request<{ data?: UnifiedMessage }>(
       `/api/messages/${encodeURIComponent(id)}/todo`,
-      { method: 'POST', body: '{}' },
+      { method: 'POST', body: JSON.stringify(draft ? { todo: draft } : {}) },
     );
     if (body.data) return body.data;
     const updated = await this.get(id);
@@ -661,12 +723,13 @@ export class HttpApi implements MessageApi {
     index: number,
     field: 'attachments' | 'replyAttachments' = 'attachments',
   ): Promise<DownloadedFile> {
+    const revision = sessionRevision();
     const query = field === 'replyAttachments' ? '?field=replyAttachments' : '';
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 120_000);
     let res: Response;
     try {
-      res = await fetch(
+      res = await this.sendRequest(
         `${this.baseUrl}/api/messages/${encodeURIComponent(traceId)}/attachments/${index}/download${query}`,
         {
           headers: { Authorization: `Bearer ${this.authToken()}` },
@@ -684,6 +747,7 @@ export class HttpApi implements MessageApi {
 
     if (!res.ok) {
       const body = await res.json().catch(() => null) as { error?: string } | null;
+      ensureCurrentSession(revision);
       if (res.status === 401) {
         markAuthExpired();
         clearSession();
@@ -695,7 +759,9 @@ export class HttpApi implements MessageApi {
 
     const filename = filenameFromContentDisposition(res.headers.get('content-disposition'))
       ?? `附件-${index + 1}`;
-    return { blob: await res.blob(), filename };
+    const blob = await res.blob();
+    ensureCurrentSession(revision);
+    return { blob, filename };
   }
 
   async trace(id: string): Promise<TraceResult> {
@@ -714,6 +780,8 @@ export class HttpApi implements MessageApi {
     // /api/health 为公共接口，返回 { ok, ts, received, deduped, sent, failed, dlq, sentMock?, startedAt?, envFile? }
     const body = await this.request<Partial<HealthInfo>>('/api/health');
     return {
+      ...(body.reviewServer ? { reviewServer: true } : {}),
+      ...(body.accountIsolation ? { accountIsolation: true } : {}),
       received: body.received ?? 0,
       deduped: body.deduped ?? 0,
       sent: body.sent ?? 0,
@@ -745,11 +813,12 @@ export class HttpApi implements MessageApi {
     init?: RequestInit,
     opts: { allowOkFalse?: boolean; timeoutMs?: number } = {},
   ): Promise<T> {
+    const revision = sessionRevision();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? this.timeoutMs);
     let res: Response;
     try {
-      res = await fetch(`${this.baseUrl}${path}`, {
+      res = await this.sendRequest(`${this.baseUrl}${path}`, {
         ...init,
         signal: init?.signal ?? controller.signal,
         headers: {
@@ -770,6 +839,7 @@ export class HttpApi implements MessageApi {
 
     const body = (await res.json().catch(() => null)) as ({ ok?: boolean; error?: string } & Record<string, unknown>) | null;
 
+    ensureCurrentSession(revision);
     // 401 有三种含义，不能都笼统说成「API Token 无效」：
     //  - 凭证校验类接口（登录/注册/重置/改密码）的 401 = 用户名或密码不对，
     //    必须原样透出后端文案，且**不能**清本地会话（旧密码填错不该被踢下线）；
@@ -1014,6 +1084,7 @@ export function normalizeAppConfig(body: unknown): AppConfigView {
 
   const modesRaw = asRecord(payload.modes) ?? {};
   const modes: Record<string, string> = {};
+  const modeSources: NonNullable<AppConfigView['modeSources']> = {};
   for (const [key, value] of Object.entries(modesRaw)) {
     if (typeof value === 'string') {
       modes[key] = value;
@@ -1022,6 +1093,8 @@ export function normalizeAppConfig(body: unknown): AppConfigView {
     // 后端也可能把 modes 每项也包成 FieldView
     const rec = asRecord(value);
     if (rec && typeof rec.value === 'string') modes[key] = rec.value;
+    const source = normalizeConfigSource(rec?.source);
+    if (source === 'env' || source === 'local' || source === 'none') modeSources[key] = source;
   }
 
   return {
@@ -1030,6 +1103,7 @@ export function normalizeAppConfig(body: unknown): AppConfigView {
     platforms,
     llm: normalizeFieldMap(asRecord(payload.llm), APP_CONFIG_LLM_FIELD_KEYS),
     modes,
+    ...(Object.keys(modeSources).length > 0 ? { modeSources } : {}),
     restartRequired: payload.restartRequired === true,
     ...(normalizeFileInfo(payload.envFile) !== undefined ? { envFile: normalizeFileInfo(payload.envFile) ?? null } : {}),
     ...(normalizeFileInfo(payload.settingsFile) !== undefined

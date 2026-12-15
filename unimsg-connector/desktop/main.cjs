@@ -10,7 +10,7 @@
  *  - 配置：%APPDATA%\LinkHub\.env（首次启动自动从内置模板创建；菜单「配置」可直接打开编辑）
  *  - 数据：%APPDATA%\LinkHub\data（消息快照 / 飞书用户令牌 / 各平台水位；重装不丢）
  *  - 日志：%APPDATA%\LinkHub\logs\server.log（服务崩溃时弹窗并给出日志尾部）
- *  - 端口：优先 3901（被占用则顺延），只绑定 127.0.0.1，不对外网暴露
+ *  - 端口：在预设回调端口池内选择，只绑定 127.0.0.1
  *  - 安全：contextIsolation 开、nodeIntegration 关、sandbox 开；弹窗/外链一律交给系统浏览器
  *  - 退出：关窗即退出，并结束本地服务（含 dws 等子进程：taskkill /T）
  */
@@ -20,11 +20,8 @@ const fs = require('node:fs');
 const net = require('node:net');
 const { spawn, spawnSync } = require('node:child_process');
 
-/** 构建脚本会替换成随机 token（web 构建时用同一个值，二者必须一致） */
-const DESKTOP_TOKEN = '__LINKHUB_DESKTOP_TOKEN__';
 const APP_TITLE = 'LinkHub · 统一消息中心';
-const PREFERRED_PORT = Number(process.env.LINKHUB_DESKTOP_PORT || 3901);
-const PORT_TRIES = 30;
+const DEFAULT_PORTS = [3901, 3902, 3903, 3904, 3905, 3906, 3907, 3908, 3909, 3910];
 const STARTUP_TIMEOUT_MS = 30_000;
 
 let mainWindow = null;
@@ -34,6 +31,9 @@ let serverPort = 0;
 let logStream = null;
 let quitting = false;
 let restarting = false;
+/** 窗口交接期（关启动屏 / 重启销毁主窗口）的「零窗口」保护截止时间；
+ *  该时间之前的 window-all-closed 是交接竞态而非用户退出，忽略之。 */
+let suppressWindowAllClosedUntil = 0;
 
 // ---------------------------------------------------------------------------
 // 路径与目录
@@ -101,7 +101,7 @@ function ensureUserEnvFile() {
     '# · 本文件位置：%APPDATA%\\LinkHub\\.env',
     '# · 改完保存后，菜单「配置 → 重新加载」或重启 App 生效',
     '# · 平台账号填写方法：菜单「帮助 → 打开配置说明」或见仓库 docs/personal-identity.md',
-    '# · 不填任何凭据也能用：四平台自动 Mock，可完整走通演示闭环',
+    '# · 不填平台凭据时可以直接体验五个平台的模拟通道',
     '# ============================================================',
     '',
   ].join('\n');
@@ -125,12 +125,14 @@ function isPortFree(port) {
 }
 
 async function pickPort() {
-  for (let i = 0; i < PORT_TRIES; i += 1) {
-    const port = PREFERRED_PORT + i;
-    // eslint-disable-next-line no-await-in-loop
+  const validPort = (port) => Number.isInteger(port) && port >= 1 && port <= 65535;
+  const configured = (process.env.LINKHUB_DESKTOP_PORTS ?? '').split(/[,\s]+/).map(Number).filter(validPort);
+  const legacyPort = Number(process.env.LINKHUB_DESKTOP_PORT);
+  const ports = configured.length ? [...new Set(configured)] : validPort(legacyPort) ? [legacyPort] : DEFAULT_PORTS;
+  for (const port of ports) {
     if (await isPortFree(port)) return port;
   }
-  throw new Error(`端口 ${PREFERRED_PORT}–${PREFERRED_PORT + PORT_TRIES - 1} 均被占用`);
+  throw new Error(`回调端口 ${ports.join(' / ')} 均被占用。请释放其中一个端口后重试。`);
 }
 
 function tailLog(lines = 25) {
@@ -177,10 +179,13 @@ function startServer(port) {
     LINKHUB_DESKTOP: '1',
     SERVER_HOST: '127.0.0.1',
     SERVER_PORT: String(port),
-    // 桌面版使用独立随机令牌（只在本机回环地址上使用），web 构建时已烤入同一个值
-    API_TOKEN: DESKTOP_TOKEN,
+    API_TOKEN: require('node:crypto').randomBytes(32).toString('hex'),
+    LINKHUB_DESKTOP_EPHEMERAL: '1',
+    DWS_CONFIG_DIR: path.join(p.dataDir,'dws'),
+    DWS_NO_SKILLS: '1',
     WEB_DIST: path.join(appRoot(), 'web'),
     DATA_DIR: p.dataDir,
+    LINKHUB_WECHAT_SCRIPT: path.join(appRoot(), 'scripts', 'wechat-rpa', 'rpa_bridge.py'),
     DWS_BIN: resolveDwsBin(),
     // 让 doctor/日志里提示的配置路径指向桌面版用户目录
     LINKHUB_CONFIG_FILE: p.envFile,
@@ -271,6 +276,7 @@ async function startAndLoad() {
   try {
     await waitForHealth(serverPort, STARTUP_TIMEOUT_MS);
   } catch (e) {
+    suppressWindowAllClosedUntil = Date.now() + 3000; // 启动失败弹窗期间关闭启动屏不触发自动退出
     closeSplash();
     const choice = dialog.showMessageBoxSync({
       type: 'error',
@@ -286,8 +292,11 @@ async function startAndLoad() {
     quitApp();
     return;
   }
-  closeSplash();
+  // 先创建主窗口，再关启动屏：若先 destroy 启动屏，会出现短暂的「零窗口」状态，
+  // window-all-closed 会立刻 quitApp() 并把刚就绪的本地服务一起杀掉（启动竞态）。
+  suppressWindowAllClosedUntil = Date.now() + 3000;
   createMainWindow(serverPort);
+  closeSplash();
 }
 
 function restartServer() {
@@ -295,6 +304,7 @@ function restartServer() {
   stopServer();
   restarting = false;
   if (mainWindow && !mainWindow.isDestroyed()) {
+    suppressWindowAllClosedUntil = Date.now() + 3000; // 旧窗口销毁到新窗口出现之间不算退出
     mainWindow.destroy();
   }
   mainWindow = null;
@@ -421,7 +431,7 @@ function showConfigHelp() {
       `数据目录：${p.dataDir}`,
       `日志文件：${p.logFile}`,
       '',
-      '· 不填任何凭据 = 四平台 Mock，可完整演示闭环；',
+      '· 不填平台凭据时可以直接体验五个平台的模拟通道；',
       '· 要接真实平台：按内置模板或 docs/personal-identity.md 填写后，菜单「配置 → 重新加载」；',
       '· 飞书本人身份：账号页点「连接本人账号」完成 OAuth；',
       '· 钉钉本人身份：本版本会优先使用包内内置的官方 dws CLI（tools/dws.exe），未内置时自动探测本机安装；均可从「连接账号」页按引导完成登录。',
@@ -585,7 +595,11 @@ if (!gotLock) {
       });
   });
 
-  app.on('window-all-closed', () => quitApp());
+  app.on('window-all-closed', () => {
+    // 启动/重启交接期的零窗口瞬间不是用户想退出；显式退出一律走 quitApp()
+    if (Date.now() < suppressWindowAllClosedUntil) return;
+    quitApp();
+  });
   app.on('before-quit', () => { quitting = true; stopServer(); });
   app.on('will-quit', () => stopServer());
 

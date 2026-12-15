@@ -2,10 +2,10 @@
  * 邮箱添加表单（个人版核心）：服务商预设 → 邮箱地址 → 授权码 → 测试 → 保存。
  *
  * 安全：
- *  - 授权码用 password 输入（可点眼睛显示），只在提交时发给本机后端；
+ *  - 授权码用 password 输入（可点眼睛显示），测试或保存时发给当前 LinkHub 服务；
  *  - 不写 localStorage、不进 URL、不进日志；测试连接后端只做登录自检、不落盘。
  */
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   App as AntApp,
@@ -24,7 +24,7 @@ import {
 } from '@ant-design/icons';
 import type { MailAccountInput, MailAccountTestResult } from '../../services/api';
 import { store } from '../../store';
-import { MAIL_PROVIDERS, findMailProvider } from './mailProviders';
+import { QQ_MAIL_AUTH_GUIDE, MAIL_PROVIDERS, findMailProvider } from './mailProviders';
 
 export interface MailFormValues {
   provider: string;
@@ -57,7 +57,9 @@ export function buildMailAccountInput(values: MailFormValues): MailAccountInput 
 export function MailAccountForm({
   onSaved,
   onCancel,
+  isolated = false,
 }: {
+  isolated?: boolean;
   /** 保存成功后刷新授权中心 / 账号页并收起表单 */
   onSaved?: () => void;
   onCancel?: () => void;
@@ -69,8 +71,17 @@ export function MailAccountForm({
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [result, setResult] = useState<MailAccountTestResult | null>(null);
-  /** 本次表单是否已通过「测试连接」：未通过/未测试就保存需二次确认（P2-3） */
-  const [testedOk, setTestedOk] = useState(false);
+  // 表单值或测试请求每变化一次都递增；不额外保存一份含授权码的表单快照。
+  const revision = useRef(0);
+  const [verifiedRevision, setVerifiedRevision] = useState<number | null>(null);
+  useEffect(() => () => { revision.current += 1; }, []);
+
+  function invalidateTest(): void {
+    revision.current += 1;
+    setVerifiedRevision(null);
+    setResult(null);
+    setTesting(false);
+  }
 
   /** 切换服务商：自动带出官方 IMAP/SMTP 预设，用户仍可在高级设置里覆盖 */
   function applyProvider(value: string): void {
@@ -82,8 +93,6 @@ export function MailAccountForm({
       smtpHost: next.smtpHost,
       smtpPort: next.smtpPort,
     });
-    setResult(null);
-    setTestedOk(false);
   }
 
   async function validateValues(): Promise<MailFormValues | undefined> {
@@ -95,45 +104,50 @@ export function MailAccountForm({
   }
 
   async function handleTest(): Promise<void> {
-    const values = await validateValues();
-    if (!values) return;
+    const request = ++revision.current;
     setTesting(true);
     setResult(null);
+    setVerifiedRevision(null);
     try {
+      const values = await validateValues();
+      if (!values || request !== revision.current) return;
       const res = await store.mailAccountTest(buildMailAccountInput(values));
+      if (request !== revision.current) return;
       setResult(res);
-      setTestedOk(res.ok);
+      if (res.ok) setVerifiedRevision(request);
       if (res.ok) message.success(res.message ?? '邮箱连接测试通过');
       else message.error(res.message ?? '邮箱连接测试失败，请检查授权码与服务器地址');
     } catch (e) {
+      if (request !== revision.current) return;
       const failure: MailAccountTestResult = {
         ok: false,
         message: e instanceof Error ? e.message : '测试连接失败，请检查 LinkHub 是否在运行',
       };
       setResult(failure);
-      setTestedOk(false);
       message.error(failure.message ?? '测试连接失败');
     } finally {
-      setTesting(false);
+      if (request === revision.current) setTesting(false);
     }
   }
 
   async function handleSave(): Promise<void> {
+    const request = revision.current;
     const values = await validateValues();
-    if (!values) return;
+    if (!values || request !== revision.current) return;
+    const testedOk = verifiedRevision === request;
     // 未测试 / 测试失败的账号保存后是「未验证」：给一次明确确认，避免客户以为已连上（P2-3）
     if (!testedOk) {
       const confirmed = await new Promise<boolean>((resolve) => {
         modal.confirm({
           title: '还没有通过连接测试',
-          content: '保存后账号会标记为「未验证」，需要点「测试连接」通过后才会真实收信。仍要保存吗？',
+          content: '保存后账号会标记为「未验证」，需要在保存后的账号旁点「测试验证」，通过后才会真实收信。仍要保存吗？',
           okText: '仍然保存',
           cancelText: '再测试一次',
           onOk: () => resolve(true),
           onCancel: () => resolve(false),
         });
       });
-      if (!confirmed) return;
+      if (!confirmed || request !== revision.current) return;
     }
     setSaving(true);
     try {
@@ -146,7 +160,7 @@ export function MailAccountForm({
       message.success(
         testedOk
           ? '邮箱账号已保存并生效（已通过测试验证，可直接真实收信；第一次只从新邮件开始收，不会导入历史邮件）。'
-          : '邮箱账号已保存为未验证账号：点「测试连接」验证通过后才会真实收信（第一次只从新邮件开始收，不会导入历史邮件）。',
+          : '邮箱账号已保存为未验证账号：在账号列表点「测试验证」，通过后才会真实收信（第一次只从新邮件开始收，不会导入历史邮件）。',
       );
       form.resetFields();
       form.setFieldsValue({
@@ -156,8 +170,7 @@ export function MailAccountForm({
         smtpHost: 'smtp.qq.com',
         smtpPort: 465,
       });
-      setResult(null);
-      setTestedOk(false);
+      invalidateTest();
       onSaved?.();
     } catch (e) {
       message.error(e instanceof Error ? e.message : '保存邮箱账号失败，请稍后重试');
@@ -173,15 +186,19 @@ export function MailAccountForm({
           <span>{preset.helpText}</span>
           {preset.helpUrl && (
             <a href={preset.helpUrl} target="_blank" rel="noreferrer">
-              打开设置页
+              {provider === 'outlook' ? '查看微软连接要求' : provider === 'gmail' ? '打开 Google 应用专用密码页' : provider === 'icloud' ? '打开 Apple 账户管理页' : `打开 ${preset.label}网页版`}
               <ExportOutlined />
             </a>
+          )}
+          {provider === 'qq' && (
+            <a href={QQ_MAIL_AUTH_GUIDE} target="_blank" rel="noopener noreferrer">查看 QQ 邮箱官方开通图解<ExportOutlined /></a>
           )}
         </div>
       )}
 
       <Form
         form={form}
+        disabled={saving}
         layout="vertical"
         requiredMark={false}
         initialValues={{
@@ -192,6 +209,7 @@ export function MailAccountForm({
           smtpPort: 465,
         }}
         onValuesChange={(changed) => {
+          invalidateTest();
           if (String(changed.provider ?? '')) applyProvider(String(changed.provider));
         }}
       >
@@ -202,7 +220,7 @@ export function MailAccountForm({
             rules={[{ required: true, message: '请选择邮箱服务商' }]}
           >
             <Select
-              options={MAIL_PROVIDERS.map((p) => ({ value: p.value, label: p.label }))}
+              options={MAIL_PROVIDERS.filter((p) => !isolated || p.value !== 'custom').map((p) => ({ value: p.value, label: p.label }))}
               placeholder="选择邮箱服务商"
             />
           </Form.Item>
@@ -221,13 +239,13 @@ export function MailAccountForm({
         <Form.Item
           name="authCode"
           label="授权码"
-          extra="授权码不是邮箱登录密码：在服务商网页版「设置 → 账户 / 安全」里开启收信服务（IMAP）并生成；点右侧眼睛图标可显示。"
+          extra="授权码不是邮箱登录密码。按上方说明生成后粘贴，再点「测试连接」。改动邮箱或授权码后需重新测试。"
           rules={[{ required: true, message: '请填写邮箱授权码（不是登录密码）' }]}
         >
           <Input.Password placeholder="粘贴邮箱授权码" autoComplete="off" />
         </Form.Item>
 
-        <Collapse
+        {!isolated && <Collapse
           ghost
           size="small"
           className="mail-form__advanced"
@@ -271,7 +289,7 @@ export function MailAccountForm({
               ),
             },
           ]}
-        />
+        />}
       </Form>
 
       {result && (
@@ -312,6 +330,7 @@ export function MailAccountForm({
         <Button
           icon={<ThunderboltOutlined />}
           loading={testing}
+          disabled={saving}
           onClick={() => void handleTest()}
         >
           测试连接
@@ -321,18 +340,19 @@ export function MailAccountForm({
           type="primary"
           icon={<SaveOutlined />}
           loading={saving}
+          disabled={testing}
           onClick={() => void handleSave()}
         >
           保存账号
         </Button>
         {onCancel && (
-          <Button type="text" onClick={onCancel}>
+          <Button type="text" disabled={saving} onClick={onCancel}>
             取消
           </Button>
         )}
       </div>
       <div className="mail-form__note">
-        <LinkOutlined /> 保存后立即生效（第一次只从新邮件开始收，不会导入历史邮件）；授权码只发送给本机 LinkHub，不会写进浏览器存储。
+        <LinkOutlined /> 测试和保存会把授权码发给当前 LinkHub 服务，保存后由服务端保管。请只在可信的服务上操作。验证通过后只接收新邮件，不导入历史邮件。
       </div>
     </div>
   );

@@ -1,6 +1,7 @@
 import { EmitterRealtime } from '../services/realtime';
 import { MockApi } from '../services/mock/mockApi';
 import { HttpApi } from '../services/httpApi';
+import { linked, VisitorApi, visitorToken } from '../services/visitor';
 import { WsRealtime } from '../services/wsRealtime';
 import { currentToken } from '../services/session';
 import { AppStore } from './appStore';
@@ -16,8 +17,12 @@ import type { RealtimeClient } from '../services/realtime';
  *
  * 页面与 store 只依赖 MessageApi / RealtimeClient 两个接口，切换零改动。
  */
-const rawBase = (import.meta.env.VITE_API_BASE ?? '').trim();
-const apiToken = import.meta.env.VITE_API_TOKEN ?? 'dev-token';
+const rawBase = import.meta.env.VITE_REVIEW === 'true' ? '' : (import.meta.env.VITE_API_BASE ?? '').trim();
+const desktopMeta = import.meta.env.VITE_DESKTOP_LOCAL === 'true' && typeof document !== 'undefined'
+  ? document.querySelector<HTMLMetaElement>('meta[name="linkhub-local-session"]') : null;
+const apiToken = desktopMeta?.content ?? (import.meta.env.VITE_SESSION_ONLY === 'true'
+  ? '' : import.meta.env.VITE_API_TOKEN ?? 'dev-token');
+desktopMeta?.remove();
 // 只要配置了 VITE_API_BASE 就接真实后端；'/' 表示前后端同源部署
 const useRealBackend = rawBase.length > 0;
 
@@ -32,6 +37,7 @@ function buildWsUrl(base: string, token: string): string {
 }
 
 function createServices(): { api: MessageApi; realtime: RealtimeClient } {
+  if (linked) return { api: new VisitorApi('', visitorToken), realtime: new EmitterRealtime() };
   if (useRealBackend) {
     const httpBase = rawBase.replace(/\/+$/, ''); // '' → 相对路径 /api/*（同源）
     // 登录前不握手：否则 dev-token 会被服务端 1008 拒绝，控制台先刷一串 401/WS 失败。

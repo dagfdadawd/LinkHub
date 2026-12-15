@@ -46,6 +46,11 @@ export interface Sender {
  */
 export type DeliveryMode = 'real' | 'mock';
 
+export interface PartialDelivery {
+  accepted: number;
+  total: number;
+}
+
 /** 回写投递信息（成功发送后写入消息，前端与回放可见） */
 export interface DeliveryInfo {
   mode: DeliveryMode;
@@ -65,6 +70,8 @@ export interface DeliveryInfo {
 export interface SendResult {
   ok: boolean;
   platformReply?: string;
+  /** 首次发给联系人时平台返回的正式会话 ID，用于和后续入站消息归并。 */
+  conversationId?: string;
   mode: DeliveryMode;
   /** 真实发送时实际使用的身份（机器人 / 用户本人）；Mock 不填 */
   identity?: IdentityRole;
@@ -202,6 +209,12 @@ export interface TodoDraft {
   dueAt?: string;
 }
 
+export interface TodoSuggestion {
+  title: string;
+  evidence: string;
+  deadlineText?: string;
+}
+
 /**
  * 从统一入口「主动」向指定平台发送请求（赛题 A 功能需求 3）。
  * 与 reply 的区别：不依赖先收到某条消息，可指定平台 + 目标会话 + 文本 + 文件。
@@ -211,6 +224,7 @@ export interface ComposeRequest {
   /** 目标会话：飞书 chat_id / 钉钉 openConversationId / 微信会话名 / 邮箱收件地址 */
   conversationId?: string;
   conversationType?: 'group' | 'p2p';
+  dingtalkRecipient?: DingtalkRecipient;
   /**
    * 目标会话的展示名（来自选择器的名字）。
    * 主动发送时后端拿不到会话名，不传的话这条消息在收件箱里会形成一个**没有名字的会话**；
@@ -290,7 +304,7 @@ export interface StatusChangeResult {
 /** 跨平台转发请求：把 A 平台的消息推到 B 平台的指定会话 */
 export interface ForwardRequest {
   platform: Platform;
-  /** 目标会话：飞书 chat_id / 钉钉 openConversationId / 企微 userid / 邮箱收件地址 */
+  /** 目标会话：飞书 chat_id / 钉钉 openConversationId / 邮箱收件地址 */
   conversationId?: string;
   conversationType?: 'group' | 'p2p';
   conversationTitle?: string;
@@ -453,6 +467,14 @@ export interface UserIdentityStatus {
   hint: string;
   /** 现在是否可以发起连接（飞书 App 凭据齐全 / dws 已安装） */
   canLink: boolean;
+  /**
+   * 钉钉：本机**确认**没有登录工具（探测过、可执行文件确实找不到）。
+   *
+   * 只有它为 true 时界面才能说「这台电脑还没装登录工具」并引导下载。
+   * 未探测（如演示模式下故意不探测 dws）或探测中必须是 undefined——
+   * 否则会把「还没启用本人身份」误报成「没装工具」，把用户推去 GitHub 下载、写配置。
+   */
+  toolMissing?: boolean;
   /** 连接方式：飞书=oauth（浏览器授权页）；钉钉=cli（dws auth login） */
   linkMethod: 'oauth' | 'cli';
   /** 钉钉：用户需要在终端执行的命令（无浏览器/容器部署时展示） */
@@ -483,12 +505,18 @@ export interface PlatformIdentityView {
   sendHint: string;
 }
 
+export interface DingtalkRecipient {
+  id: string;
+  type: 'userId' | 'openDingTalkId';
+}
+
 /** 会话（真实回写必须知道发回哪里） */
 export interface Conversation {
   id: string;
   type: 'group' | 'p2p';
   /** 群名称等展示用信息（平台返回才有，例如钉钉 conversationTitle；不参与发送） */
   title?: string;
+  dingtalkRecipient?: DingtalkRecipient;
 }
 
 /**
@@ -496,6 +524,12 @@ export interface Conversation {
  * 经适配器 convert 后都收敛成这一种结构，后端只认这一种。
  */
 export interface UnifiedMessage {
+  /** 用户按需导入的微信历史，不触发自动回复、OCR 或云端分析。 */
+  importedHistory?: true;
+  /** 只有原文、没有可靠的发送人与原始时间。只读，createdAt 表示导入时刻。 */
+  importedExcerpt?: true;
+  /** 用户主动选择的本机客户端内容，不经过平台 API、自动回复或云端分析。 */
+  desktop?: { source: 'selection' | 'confirmed'; confirmedAt?: string };
   traceId: string; // 全链路追踪号，贯穿"接收→处理→发送→状态变更"
   platform: Platform;
   externalId: string; // 平台侧原始消息 ID
@@ -560,6 +594,7 @@ export interface UnifiedMessage {
      * 每条回复各记各的：同一条消息先后用本人 / 机器人回过时，气泡不能共用一个标签。
      */
     identity?: IdentityRole;
+    mode?: DeliveryMode;
     /**
      * 这次回写失败了（没送到平台）。条目仍然保留，用户能看到"这条没发出去"并重试，
      * 而不是让气泡停在"发送中"永远不动。
@@ -567,6 +602,7 @@ export interface UnifiedMessage {
     failed?: boolean;
     /** 失败原因摘要（与 message.failureReason 同源，便于逐条展示） */
     failureReason?: string;
+    partialDelivery?: PartialDelivery;
   }>;
   done?: boolean; // 是否已标记完成（待办类）
   /**
@@ -581,6 +617,10 @@ export interface UnifiedMessage {
    * 真实接收通道必填；Mock 演示消息不写（如实标注，绝不冒充真实接收）。
    */
   receivedAs?: IdentityRole;
+  /** 本地样例或离线桩的接收来源。 */
+  receivedMode?: DeliveryMode;
+  /** 两平台协作演练。与普通模拟连接、真实平台消息区分，随消息持久化。 */
+  practice?: boolean;
   /**
    * 阅读状态：用户第一次在统一入口打开这条消息的时间（ISO）。
    * 未设置 = 未读。与 status（业务流转）正交——「已同步」不代表「我看过」。
@@ -612,6 +652,8 @@ export interface UnifiedMessage {
    * 前端待办清单优先展示 todoTitle，没有时回退 body —— 不覆盖正文，回放仍看得到原话。
    */
   todoTitle?: string;
+  /** 分析生成的待办建议。确认后的标题和截止时间仍由人工编辑。 */
+  todoSuggestion?: TodoSuggestion;
   /**
    * 处理优先级：AI / 规则给默认值，用户可人工改。
    * 缺省 = 还没判定（旧数据 / Mock），前端按「普通」展示但不写入消息。
@@ -634,6 +676,7 @@ export interface UnifiedMessage {
    * 前端详情页 / toast 直接展示，用户不用去回放里翻。完整原因仍写入闭环日志与死信队列。
    */
   failureReason?: string;
+  partialDelivery?: PartialDelivery;
   /**
    * 本次发送期望使用的身份（由统一入口显式指定时写入，随消息传给 connector.send）。
    * 不写 = 按平台的 `effectiveSend` 策略解析。connector 必须遵守：
@@ -661,7 +704,7 @@ export interface UnifiedMessage {
  */
 export interface PlatformConnector {
   /** 回调验签：校验平台推过来的事件确实来自该平台（防伪造） */
-  verify(payload: unknown, sig: string, headers?: Record<string, string | string[] | undefined>): boolean;
+  verify(payload: unknown, sig: string, headers?: Record<string, string | string[] | undefined>, rawBody?: Uint8Array): boolean;
   /** 解密加密回调；不需要解密时返回原样 */
   decrypt?(payload: unknown): unknown;
   /** URL 验证握手：需要原样返回 challenge 时实现 */

@@ -1,3 +1,4 @@
+import { accountIsolationEnabled } from '../services/platformAccountIsolation';
 import { Router } from 'express';
 import { Platform } from '@unimsg/shared';
 import { config, envFileSnapshot, monorepoRoot } from '../config';
@@ -17,6 +18,10 @@ const startedAt = new Date(Date.now() - process.uptime() * 1000).toISOString();
 export function healthRouter(svc: MessageService) {
   const r = Router();
   r.get('/health', (_req, res) => {
+    if (accountIsolationEnabled()) {
+      res.json({ ok: true, accountIsolation: true, ts: new Date().toISOString(), startedAt });
+      return;
+    }
     const envFile = envFileSnapshot();
     const settingsFile = settingsFileSnapshot(monorepoRoot);
     // 微信桥只在 real 模式才需要：后台预热（不阻塞本次响应），有缓存就原样下发。
@@ -24,6 +29,7 @@ export function healthRouter(svc: MessageService) {
     if (shouldProbeWechatBridge()) warmWechatBridge();
     res.json({
       ok: true,
+      ...(process.env.LINKHUB_REVIEW_SERVER === '1' ? { reviewServer: true } : {}),
       ts: new Date().toISOString(),
       // 前端用 startedAt 与 envFile.mtime 对比，提示「.env 已修改，需重启后端生效」（P1-5）。
       // envFile 只给路径与修改时间，绝不下发 .env 内容；文件不存在时 null。

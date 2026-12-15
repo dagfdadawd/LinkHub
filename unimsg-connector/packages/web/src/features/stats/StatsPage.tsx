@@ -10,11 +10,11 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Button, Card, Segmented, Space, Statistic, Table, Tag } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { DownloadOutlined, FileTextOutlined, ReloadOutlined } from '@ant-design/icons';
-import { platformMeta } from '../../utils/format';
+import { STATUS_META, platformMeta } from '../../utils/format';
 import { saveBlobAsFile } from '../../utils/download';
 import { dailyTrend, messagesToCsv, statsExportFilename, statsToMarkdown } from '../../utils/export';
 import type { DailyTrendPoint } from '../../utils/export';
-import type { Platform, StatsOverview } from '../../types';
+import type { MsgStatus, Platform, StatsOverview } from '../../types';
 import { useAppState } from '../../hooks/useAppState';
 import { store } from '../../store';
 
@@ -107,7 +107,7 @@ export function StatsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // 趋势与导出都吃 store 里的消息列表：看板不再只依赖 stats 接口的聚合数
-  const { messages } = useAppState();
+  const { messages, demoMode } = useAppState();
   const [trendDays, setTrendDays] = useState<7 | 30>(7);
 
   const load = useCallback(async () => {
@@ -161,6 +161,9 @@ export function StatsPage() {
   ];
 
   const totals = data?.totals;
+  // 不用 totals.todos/done：后端 done 统计所有标完成的消息（含非待办），摆成「已完成/共」会与待办页对不上
+  const todoItems = messages.filter((m) => m.type === 'todo');
+  const todoDone = todoItems.filter((m) => m.done).length;
 
   return (
     <div className="page stats-page">
@@ -168,7 +171,8 @@ export function StatsPage() {
         <div>
           <h1 className="page__title">看板</h1>
           <p className="auto-reply-page__sub">
-            数据来自收件箱与闭环日志本身；平均处理时长只统计「收到 → 已发出」都留痕的样本。
+            {demoMode ? '当前统计使用演示数据。' : '统计来自收件箱与链路回放。'}
+            平均处理时长只统计有接收和发送记录的消息。
           </p>
         </div>
         <Space wrap>
@@ -193,7 +197,7 @@ export function StatsPage() {
           <Card size="small"><Statistic title="待处理" value={totals.pending} /></Card>
           <Card size="small"><Statistic title="失败" value={totals.failed} valueStyle={{ color: 'var(--danger)' }} /></Card>
           <Card size="small">
-            <Statistic title="待办 / 已完成" value={`${totals.todos} / ${totals.done}`} />
+            <Statistic title="待办 / 已完成" value={`${todoItems.length - todoDone} / ${todoDone}`} />
           </Card>
           <Card size="small">
             <Statistic
@@ -237,7 +241,9 @@ export function StatsPage() {
       {data && (
         <p className="auto-reply-page__hint">
           生成时间 {new Date(data.generatedAt).toLocaleString()}；状态分布：
-          {Object.entries(data.byStatus).map(([k, v]) => ` ${k}=${v}`).join(' · ') || ' 暂无'}
+          {Object.entries(data.byStatus)
+            .map(([k, v]) => ` ${STATUS_META[k as MsgStatus]?.label ?? k} ${v}`)
+            .join(' · ') || ' 暂无'}
         </p>
       )}
     </div>

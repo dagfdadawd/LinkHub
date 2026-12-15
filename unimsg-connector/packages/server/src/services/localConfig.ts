@@ -11,7 +11,8 @@
  *
  * 本模块只依赖 Node 内置模块，便于 config.ts 在解析前调用（不反向依赖 config）。
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
 /** 身份策略/运行模式口径（与 config/runtime 保持一致，避免循环依赖用字面量） */
@@ -35,6 +36,8 @@ export interface LocalConfig {
     feishu?: {
       appId?: string;
       appSecret?: string;
+      contactSearch?: boolean;
+      watchGroups?: string;
       verifyToken?: string;
       encryptKey?: string;
       stream?: boolean;
@@ -43,6 +46,7 @@ export interface LocalConfig {
       clientId?: string;
       clientSecret?: string;
       robotCode?: string;
+      watchGroups?: string;
       stream?: boolean;
       aesToken?: string;
       aesKey?: string;
@@ -114,10 +118,13 @@ export const FIELD_SPECS: readonly FieldSpec[] = [
   { path: 'platforms.feishu.appSecret', env: 'FEISHU_APP_SECRET', kind: 'secret', maxLength: 512, label: '飞书 App Secret' },
   { path: 'platforms.feishu.verifyToken', env: 'FEISHU_VERIFY_TOKEN', kind: 'secret', maxLength: 512, label: '飞书 Verification Token' },
   { path: 'platforms.feishu.encryptKey', env: 'FEISHU_ENCRYPT_KEY', kind: 'secret', maxLength: 512, label: '飞书 Encrypt Key' },
+  { path: 'platforms.feishu.contactSearch', env: 'FEISHU_CONTACT_SEARCH', kind: 'bool', label: '飞书通讯录搜索' },
+  { path: 'platforms.feishu.watchGroups', env: 'FEISHU_WATCH_GROUPS', kind: 'string', maxLength: 2048, label: '飞书指定接收群' },
   { path: 'platforms.feishu.stream', env: 'FEISHU_STREAM', kind: 'bool', label: '飞书长连接' },
   // 钉钉应用凭据
   { path: 'platforms.dingtalk.clientId', env: 'DINGTALK_CLIENT_ID', kind: 'string', maxLength: 128, label: '钉钉 Client ID（AppKey）' },
   { path: 'platforms.dingtalk.clientSecret', env: 'DINGTALK_CLIENT_SECRET', kind: 'secret', maxLength: 512, label: '钉钉 Client Secret（AppSecret）' },
+  { path: 'platforms.dingtalk.watchGroups', env: 'DINGTALK_WATCH_GROUPS', kind: 'string', maxLength: 2048, label: '钉钉指定接收群' },
   { path: 'platforms.dingtalk.robotCode', env: 'DINGTALK_ROBOT_CODE', kind: 'string', maxLength: 128, label: '钉钉 Robot Code' },
   { path: 'platforms.dingtalk.stream', env: 'DINGTALK_STREAM', kind: 'bool', label: '钉钉 Stream 长连接' },
   { path: 'platforms.dingtalk.aesToken', env: 'DINGTALK_AES_TOKEN', kind: 'secret', maxLength: 512, label: '钉钉 AES Token' },
@@ -149,9 +156,22 @@ export const FIELD_SPECS: readonly FieldSpec[] = [
 
 const SPEC_BY_PATH = new Map(FIELD_SPECS.map((s) => [s.path, s]));
 
-/** 本地配置文件路径：DATA_DIR 优先，否则仓库根 `.linkhub-config.json` */
+let testConfigDir: string | undefined;
+
+/** 未指定数据目录的 Node 测试不得读写开发者的真实身份设置。 */
 export function localConfigFilePath(monorepoRoot: string, env: NodeJS.ProcessEnv = process.env): string {
   const dataDir = (env.DATA_DIR ?? '').trim();
+  if (!dataDir && env === process.env && process.env.NODE_TEST_CONTEXT) {
+    if (!testConfigDir) {
+      const dir = mkdtempSync(join(tmpdir(), 'linkhub-test-config-'));
+      testConfigDir = dir;
+      process.once('exit', () => {
+        try { unlinkSync(join(dir, LOCAL_CONFIG_FALLBACK_NAME)); } catch { /* 未写入 */ }
+        try { rmdirSync(dir); } catch { /* 只清理空目录 */ }
+      });
+    }
+    return join(testConfigDir, LOCAL_CONFIG_FALLBACK_NAME);
+  }
   return dataDir ? join(dataDir, LOCAL_CONFIG_FILE_NAME) : join(monorepoRoot, LOCAL_CONFIG_FALLBACK_NAME);
 }
 
@@ -277,6 +297,21 @@ const LOCAL_APPLIED_ENV_VALUES = new Map<string, string>();
 /** 某 env 键的当前值是否就是本地配置 merge 进来的值（重启后 GUI 保存的值仍应显示 source=local） */
 export function isLocalAppliedEnvValue(key: string, value: string): boolean {
   return LOCAL_APPLIED_ENV_VALUES.get(key) === value;
+}
+
+/** 微信模式由配置页即时切换，仍然遵循启动时的环境变量优先级。 */
+export function applyLocalWechatMode(mode: LocalModePolicy | undefined): boolean {
+  const key = 'WECHAT_MODE';
+  const current = (process.env[key] ?? '').trim();
+  if (current && !isLocalAppliedEnvValue(key, current)) return false;
+  if (mode === undefined) {
+    delete process.env[key];
+    LOCAL_APPLIED_ENV_VALUES.delete(key);
+  } else {
+    process.env[key] = mode;
+    LOCAL_APPLIED_ENV_VALUES.set(key, mode);
+  }
+  return true;
 }
 
 /** 单测用：清空「本地补 env」记录 */
@@ -539,6 +574,22 @@ export function applyConfigPatch(
       changedKeys.push(path);
       continue;
     }
+    if (path.endsWith('.watchGroups') && typeof rawValue === 'string') {
+      const ding = path.includes('.dingtalk.');
+      const ids = rawValue.trim().split(/[,，\s]+/u);
+      const re = ding ? /^[a-zA-Z0-9_][a-zA-Z0-9_+./=-]{2,255}$/ : /^oc_[\w-]+$/;
+      if (ids.length > (ding ? 5 : 20) || ids.some(id => !re.test(id))) {
+        errors.push(spec.label + '中有无效的群 ID，或超过 ' + (ding ? 5 : 20) + ' 个群。请从群列表重新选择。');
+        continue;
+      }
+    }
+    if (path.endsWith('.departmentIds') && typeof rawValue === 'string') {
+      const ids = rawValue.trim().split(/[,，\s]+/u);
+      if (ids.length > 12 || ids.some(id => !/^[1-9]\d{0,12}$/.test(id))) {
+        errors.push('部门 ID 应为 1 到 12 个正整数。');
+        continue;
+      }
+    }
     let value: string | boolean;
     if (spec.kind === 'bool') {
       if (typeof rawValue !== 'boolean') {
@@ -630,6 +681,13 @@ let restartStaticBaseline: Record<string, string | boolean> | null = null;
 /** 进程启动时拍摄静态键基线（config.ts 在合并本地配置后调用） */
 export function captureRestartBaseline(config: LocalConfig): void {
   restartStaticBaseline = flattenStaticConfig(config);
+}
+
+/** 只推进已生效的微信设置，保留其他配置的重启提示。 */
+export function updateWechatModeBaseline(mode: LocalModePolicy | undefined): void {
+  if (!restartStaticBaseline) return;
+  if (mode === undefined) delete restartStaticBaseline['modes.wechat'];
+  else restartStaticBaseline['modes.wechat'] = mode;
 }
 
 /** 单测用：清空重启基线 */

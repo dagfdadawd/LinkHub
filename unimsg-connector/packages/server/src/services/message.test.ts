@@ -11,6 +11,7 @@ import {
 } from './message';
 import { feishuSample, dingtalkSample } from '../connectors/samples';
 import { sentBox } from '../connectors/base';
+import { forceMode } from '../config';
 
 function makeSvc() {
   const repo = new InMemoryRepository();
@@ -119,6 +120,29 @@ test('用户身份自环：平台把刚发出的消息推回来时不入库', as
   assert.equal(repo.list().length, 0, '自环事件不应占用收件箱或幂等键');
 });
 
+test('登录演示样例在真实平台配置下回复和状态通知均只经本地模拟', async () => {
+  let outboundCalls = 0;
+  const repo = new InMemoryRepository();
+  const mixed = { ...connectors, [Platform.FEISHU]: {
+    ...connectors[Platform.FEISHU],
+    send: async () => { outboundCalls += 1; throw new Error('Unexpected outbound call'); },
+  } };
+  const svc = new MessageService(repo, mixed, new LlmService(), new OcrService(), new RateLimiter(0, 1), () => {});
+  forceMode(Platform.FEISHU, 'real');
+  try {
+    const { message } = await svc.ingest(Platform.FEISHU, feishuSample, 'demo-owner', 'mock');
+    assert.equal(message.receivedMode, 'mock');
+    await svc.reply(message.traceId, '样例回复', [], undefined, { userId: 'demo-owner' });
+    await waitFor(() => repo.get(message.traceId)?.status === MsgStatus.SYNCED);
+    const result = await svc.changeStatus(message.traceId, { status: MsgStatus.SYNCED, notify: true });
+    assert.equal(result.notifyMode, 'mock');
+    assert.equal(repo.get(message.traceId)?.delivery?.mode, 'mock');
+    assert.equal(outboundCalls, 0);
+  } finally {
+    forceMode(Platform.FEISHU, 'mock');
+  }
+});
+
 test('sent trace 标注真实发送身份', async () => {
   const repo = new InMemoryRepository();
   const userConnectors = {
@@ -139,9 +163,11 @@ test('sent trace 标注真实发送身份', async () => {
 
   const { message } = await svc.ingest(Platform.FEISHU, feishuSample);
   await svc.reply(message.traceId, '收到');
-  await waitFor(() => repo.get(message.traceId)!.status === MsgStatus.SYNCED);
+  await waitFor(() => repo.get(message.traceId)!.status === MsgStatus.SENT);
   const sent = repo.getLoopLog(message.traceId).find((e) => e.event === 'sent');
   assert.match(sent?.detail ?? '', /用户身份/);
+  assert.match(sent?.detail ?? '', /已受理/);
+  assert.equal(repo.getLoopLog(message.traceId).some((e) => e.event === 'synced'), false);
 });
 
 test('syncStatus：平台回流更新本地状态', async () => {
@@ -166,6 +192,43 @@ test('markTodo：普通消息可手动加入待办并写闭环日志', async () 
   assert.equal(updated.type, 'todo');
   assert.equal(updated.done, false);
   assert.ok(svc.getLoopLog(message.traceId).some((entry) => entry.event === 'todo_added'));
+});
+
+test('markTodo：编辑待办保留原文和完成态，重复保存只记录一次', async () => {
+  const { svc, repo } = makeSvc();
+  const { message } = await svc.ingest(Platform.FEISHU, feishuSample, 'owner');
+  repo.update(message.traceId, { type: 'todo', done: true });
+  const draft = { title: '交周报', dueAt: '2026-12-18T09:00:00.000Z' };
+  await assert.rejects(svc.markTodo(message.traceId, { userId: 'other' }, draft));
+  const first = await svc.markTodo(message.traceId, { userId: 'owner' }, draft);
+  const repeat = await svc.markTodo(message.traceId, { userId: 'owner' }, draft);
+  assert.equal(first.body, message.body);
+  assert.equal(first.status, message.status);
+  assert.equal(first.done, true);
+  assert.equal(repeat.todoTitle, draft.title);
+  assert.equal(repeat.dueAt, draft.dueAt);
+  assert.equal(svc.getLoopLog(message.traceId).filter((entry) => entry.event === 'todo_updated').length, 1);
+
+  const cleared = await svc.markTodo(message.traceId, { userId: 'owner' }, { title: draft.title });
+  assert.equal(cleared.dueAt, undefined);
+  assert.equal(cleared.done, true);
+});
+
+test('markTodo：撤销临近截止会清除规则紧急标记，人工优先级继续生效', async () => {
+  const { svc, repo } = makeSvc();
+  const { message } = await svc.ingest(Platform.DINGTALK, {
+    ...dingtalkSample, text: { content: '请核对这个表格' },
+  });
+  await waitFor(() => repo.get(message.traceId)?.intent === '未分类');
+  const dueAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  assert.equal((await svc.markTodo(message.traceId, undefined, { dueAt })).priority, 'urgent');
+  const cleared = await svc.markTodo(message.traceId, undefined, {});
+  assert.equal(cleared.priority, undefined);
+  assert.equal(cleared.prioritySource, undefined);
+  await svc.setPriority(message.traceId, 'low');
+  const manual = await svc.markTodo(message.traceId, undefined, { dueAt });
+  assert.equal(manual.priority, 'low');
+  assert.equal(manual.prioritySource, 'manual');
 });
 
 // ---------------------------------------------------------------------------
@@ -276,12 +339,70 @@ test('syncStatus：同状态重复回流忽略，不重复改写', async () => {
   assert.equal(repo.get(message.traceId)!.status, MsgStatus.PROCESSING);
 });
 
-test('syncStatus：未知平台状态沿用 synced 兜底（不算畸形事件）', async () => {
+test('syncStatus：未知或缺少状态保持原状态', async () => {
   const { svc, repo } = makeSvc();
   const { message } = await svc.ingest(Platform.DINGTALK, dingtalkSample);
   const r = await svc.syncStatus(message.traceId, 'delivered');
-  assert.equal(r.applied, true);
-  assert.equal(repo.get(message.traceId)!.status, MsgStatus.SYNCED);
+  assert.equal(r.applied, false);
+  assert.equal((await svc.syncStatus(message.traceId, '')).applied, false);
+  assert.equal(repo.get(message.traceId)!.status, MsgStatus.RECEIVED);
+});
+
+test('飞书机器人已读：使用出站 ID 匹配单聊，忽略其他平台、旧 ID 和重复回执', async () => {
+  const { svc, repo } = makeSvc();
+  const { message } = await svc.ingest(Platform.FEISHU, feishuSample);
+  const delivery = { mode: 'real' as const, identity: 'bot' as const, platformReply: 'om_out', at: message.createdAt };
+  repo.update(message.traceId, { status: MsgStatus.SENT, delivery });
+  repo.save({ ...message, traceId: 'ding-trace', externalId: 'ding-in', platform: Platform.DINGTALK, status: MsgStatus.SENT, delivery });
+  repo.save({ ...message, traceId: 'group-trace', externalId: 'group-in', conversation: { id: 'oc_group', type: 'group' },
+    status: MsgStatus.SENT, delivery: { ...delivery, platformReply: 'om_group_out' } });
+  const { traceId } = message;
+  const read = (ids: string[]) => ({
+    header: { event_type: 'im.message.message_read_v1' },
+    event: { message_id_list: ids },
+  });
+  forceMode(Platform.FEISHU, 'real');
+  try {
+    assert.equal((await svc.onPlatformEvent(Platform.DINGTALK, { event: 'status', traceId, status: 'synced' })).applied, false);
+    assert.equal((await svc.onPlatformEvent(Platform.FEISHU, { event: 'status', traceId, status: 'synced' })).applied, false);
+    assert.equal((await svc.onPlatformEvent(Platform.FEISHU, read([message.externalId]))).applied, false);
+    assert.equal((await svc.onPlatformEvent(Platform.FEISHU, read(['om_group_out']))).applied, false);
+    assert.equal(repo.get(traceId)?.status, MsgStatus.SENT);
+
+    assert.equal((await svc.onPlatformEvent(Platform.FEISHU, read(['om_out']))).applied, true);
+    assert.equal((await svc.onPlatformEvent(Platform.FEISHU, read(['om_out']))).applied, false);
+    assert.equal(repo.get(traceId)?.status, MsgStatus.SYNCED);
+    assert.equal(repo.get('ding-trace')?.status, MsgStatus.SENT);
+    assert.match(repo.getLoopLog(traceId).filter((entry) => entry.event === 'sync')[0]?.detail ?? '', /飞书机器人单聊已读回执/);
+  } finally {
+    forceMode(Platform.FEISHU, 'mock');
+  }
+});
+
+test('飞书已读事件早到时，等待受理入库后按 sent、sync 顺序留痕', async () => {
+  const repo = new InMemoryRepository();
+  const result = { ok: true, mode: 'real' as const, identity: 'bot' as const, platformReply: 'om_early_receipt' };
+  let accept!: (receipt: typeof result) => void;
+  const accepted = new Promise<typeof result>((resolve) => { accept = resolve; });
+  const svc = new MessageService(repo, { ...connectors, [Platform.FEISHU]: {
+    ...connectors[Platform.FEISHU], send: async () => accepted,
+  } }, new LlmService(), new OcrService(), new RateLimiter(0, 1), () => {});
+  forceMode(Platform.FEISHU, 'real');
+  try {
+    const { message } = await svc.ingest(Platform.FEISHU, feishuSample);
+    await svc.reply(message.traceId, '收到');
+    const event = { header: { event_type: 'im.message.message_read_v1' },
+      event: { message_id_list: [result.platformReply] } };
+    assert.equal((await svc.onPlatformEvent(Platform.FEISHU, event)).applied, false);
+    assert.equal(repo.get(message.traceId)?.status, MsgStatus.REPLIED);
+    accept(result);
+    await waitFor(() => repo.get(message.traceId)?.status === MsgStatus.SYNCED);
+    const record = repo.getLoopLog(message.traceId).filter((entry) => ['sent', 'sync'].includes(entry.event));
+    assert.deepEqual(record.map((entry) => entry.event), ['sent', 'sync']);
+  } finally {
+    accept(result);
+    forceMode(Platform.FEISHU, 'mock');
+  }
 });
 
 test('checkStatusTransition：状态序矩阵（前进/倒退/failed 重试）', () => {
@@ -548,15 +669,15 @@ test('list：服务端搜索 q / 时间游标 before / 最新N条 limit（评审
     createdAt: new Date(base + i * 60_000).toISOString(),
     updatedAt: new Date(base + i * 60_000).toISOString(),
   });
-  repo.save(mk(0, '合同今天必须确认', '郑友佳'));
+  repo.save(mk(0, '合同今天必须确认', '示例同学'));
   repo.save(mk(1, '周报已发', '李四'));
   repo.save(mk(2, '合同盖章扫描件', '王五'));
-  repo.save(mk(3, '会议纪要', '郑友佳'));
+  repo.save(mk(3, '会议纪要', '示例同学'));
   repo.save(mk(4, '无关消息', '赵六'));
 
   // q：正文 / 联系人子串（大小写不敏感）；repo.list 按 createdAt 降序返回
   assert.deepEqual(svc.list({ q: '合同' }).map((m) => m.traceId), ['t-2', 't-0']);
-  assert.deepEqual(svc.list({ q: '郑友' }).map((m) => m.traceId), ['t-3', 't-0']);
+  assert.deepEqual(svc.list({ q: '示例' }).map((m) => m.traceId), ['t-3', 't-0']);
   assert.deepEqual(svc.list({ q: '  合同  ' }).map((m) => m.traceId), ['t-2', 't-0'], '首尾空白忽略');
 
   // limit：只取最新 N 条，createdAt 降序（与 Mock 全量列表同序）

@@ -9,29 +9,35 @@
  *  - getTrace / getLoopLog：全链路回放
  */
 import { randomUUID } from 'node:crypto';
+import { accountIsolationEnabled, hasScopedPlatform, scopedExternalId, unscopedExternalId } from './platformAccountIsolation';
+import { dingtalkAccountReady, dingtalkAccountScope } from './dingtalkAccounts';
+import { usableIsolatedMail } from './isolatedMailAccounts';
 import { normalizeEchoText, rememberSent, learnedSelfIds, matchEcho } from './echoRegistry';
 import {
-  Platform, MsgStatus, UnifiedMessage, PlatformConnector,
+  Platform, MsgStatus, UnifiedMessage, PlatformConnector, isSimulatedMessage, isPracticeMessage,
   type AttachmentInfo, type AutoRule, type ComposeAck, type ComposeRequest, type DeliveryMode,
   type ForwardRequest, type IdentityRole, type OutboundAttachment, type Priority,
   type PriorityChangeResult, type SendResult, type StatusChangeRequest, type StatusChangeResult,
+  type TodoDraft,
 } from '@unimsg/shared';
 import { MessageRepository } from '../db/repository';
 import { LlmService } from './llm';
 import { OcrService } from './ocr';
 import { RateLimiter } from './rateLimiter';
-import { decidePlatformEvent } from './sync';
+import { decidePlatformEvent, feishuReadMessageIds } from './sync';
 import { writeTrace } from '../core/loop-log';
 import { counters } from '../core/metrics';
 import { config, modeOf } from '../config';
 import { describeAttachmentsWithPreview } from './outbound';
-import { assertIdentityUsable, ensureIdentityProbed } from './identity';
+import { assertIdentityUsable, ensureIdentityProbed, identityChannelsReal, resolveIdentity } from './identity';
 import {
   AttachmentDownloadError,
   downloadAttachment,
   type AttachmentField,
   type DownloadedAttachment,
-} from './attachmentDownload';import { inferPriority } from './priority';
+} from './attachmentDownload';
+import { inferPriority } from './priority';
+import { mockSend, PartialSendError } from '../connectors/base';
 
 export interface Broadcast {
   (event: { type: string; data?: unknown }): void;
@@ -78,6 +84,10 @@ export class InvalidPlatformEvent extends Error {
     this.reason = reason;
   }
 }
+
+export class ReplyInProgressError extends Error {}
+
+export const EXCERPT_READ_ONLY = '微信原文摘录为只读，无法确认发送人和原消息时间。请回到微信核对后操作。';
 
 /** 值是否「没有内容」：空串 / 空数组 / null，或所有字段都为空的普通对象（如空 XML 壳解析出的 { xml: '' }） */
 function isEmptyEventValue(value: unknown): boolean {
@@ -170,26 +180,22 @@ const STATUS_LABELS: Record<string, string> = {
   failed: '发送失败',
 };
 
+const FEISHU_READ_CACHE_MAX = 1024;
+const FEISHU_READ_CACHE_TTL_MS = 5 * 60_000;
+
 export class MessageService {
   /** 正在重新分析的消息：同一条并发点击只跑一次，避免重复计费与重复日志 */
   private readonly reanalyzing = new Set<string>();
+  /** 已验真的已读事件可能先于出站 API 响应到达。短暂保留编号，待受理结果入库后匹配。 */
+  private readonly pendingFeishuReads = new Map<string, number>();
 
-  /**
-   * 待发表的一次回写：`reply()` / `compose()` 入队 → `processSend` 出结果后写进 `replies`。
-   *
-   * `identity` 是**本次发送**指定的身份，只活在这一条 pending 记录里：
-   * 绝不写回消息本身（历史 bug：写回后 `msg.sendIdentity` 永久粘住，
-   * 用户下次什么都不选也会沿用上次的机器人身份，群里没机器人就直接发不出去）。
-   */
+  /** 在途发送。主动发送用 null 占位，回复则保存结果需要写入历史的内容。 */
   private readonly pendingReplies = new Map<string, {
     text: string;
     attachments?: AttachmentInfo[];
-    identity?: IdentityRole;
     /** 本次回复引用的消息摘要（只有显式引用时才有），用于前端画引用条 */
     quote?: { text: string; senderName: string };
-    /** true = 这条记录来自主动发送（compose），不追加到 replies 历史 */
-    fromCompose?: boolean;
-  }>();
+  } | null>();
 
   /**
    * 已经自动回过的消息：同一条只回一次。
@@ -222,7 +228,7 @@ export class MessageService {
    * 平台原始事件入库：先由连接器 receive() 解析成统一消息，再走统一的幂等/入库通道。
    * 机器人 webhook / Stream 走这里。
    */
-  async ingest(platform: Platform, raw: unknown, ownerId?: string): Promise<IngestResult> {
+  async ingest(platform: Platform, raw: unknown, ownerId?: string, receivedMode?: DeliveryMode): Promise<IngestResult> {
     // 入参守卫（P0）：空 body / 空对象必须在 receive、写 trace、写幂等表之前拒绝。
     // 旧实现里 mock 验签会放行 `{}`，receive 兜底出 externalId='unknown'，
     // 首条空事件就会永久占住去重键，后续真实消息也进不来。
@@ -232,6 +238,8 @@ export class MessageService {
 
     const connector = this.connectors[platform];
     const incoming = connector.receive(raw);
+    if (receivedMode) incoming.receivedMode = receivedMode;
+    // 手动收录的是历史对话，不是刚到达的消息，不能因粘贴旧记录而发出自动回复或调用云端模型。
     return this.ingestUnified(platform, incoming, ownerId);
   }
 
@@ -283,6 +291,7 @@ export class MessageService {
    * 相差不超过 2 分钟。只改方向（不动内容、不删数据），改标后归到「我发出的」。
    */
   repairEchoDuplicates(): number {
+    if (accountIsolationEnabled()) return 0;
     const ECHO_WINDOW_MS = 120_000;
     const sentAt = new Map<string, number[]>();
     const add = (m: UnifiedMessage, text: string | undefined, at: string | undefined): void => {
@@ -358,10 +367,21 @@ export class MessageService {
     if (!externalId || externalId === 'unknown') {
       throw new InvalidPlatformEvent(platform, '解析后缺少消息唯一 ID（externalId），未写入任何记录');
     }
-    incoming.externalId = externalId;
+    if (accountIsolationEnabled() && !ownerId) {
+      throw new InvalidPlatformEvent(platform, '共享版不得将消息导入未指定的账号');
+    }
+    if (accountIsolationEnabled() && ownerId) {
+      incoming.ownerId = ownerId;
+      incoming.externalId = scopedExternalId(ownerId, externalId);
+    } else {
+      incoming.externalId = externalId;
+    }
     // 防止连接器把事件标成别的平台导致跨平台串数据/去重键错乱
     incoming.platform = platform;
 
+    if (incoming.importedExcerpt && (platform !== Platform.WECHAT || !incoming.body?.trim() || !incoming.conversation?.title?.trim())) {
+      throw new InvalidPlatformEvent(platform, '微信原文摘录缺少正文或归档会话名。');
+    }
     const existing = this.repo.findByExternal(platform, incoming.externalId);
     if (existing) {
       counters.deduped += 1;
@@ -373,7 +393,7 @@ export class MessageService {
      * 飞书本人轮询的「文件回推」额外兜底：
      * 发出的文件 message_id 记在 delivery.platformReply，重启内存表丢失后按它查已发送消息。
      */
-    if (platform === Platform.FEISHU && incoming.direction === 'out') {
+    if (!accountIsolationEnabled() && platform === Platform.FEISHU && incoming.direction === 'out') {
       const alreadySent = this.repo.list({ platform: Platform.FEISHU }).find((m) => {
         const replied = m.delivery?.platformReply;
         return Boolean(replied && replied.split(',').some((id) => id.trim() === incoming.externalId));
@@ -386,7 +406,8 @@ export class MessageService {
     }
 
     // 自己刚发出去的消息被平台回推：不能再存一条「收到的」（飞书两种通道都会回推）
-    const echo = this.absorbEcho(platform, incoming);
+    const echo = accountIsolationEnabled() || incoming.importedExcerpt || isPracticeMessage(incoming)
+      ? undefined : this.absorbEcho(platform, incoming);
     if (echo) {
       counters.deduped += 1;
       return { message: echo, duplicate: true };
@@ -398,9 +419,11 @@ export class MessageService {
     if (ownerId && !incoming.ownerId) incoming.ownerId = ownerId;
     else if (this.defaultOwnerId && !incoming.ownerId) incoming.ownerId = this.defaultOwnerId;
 
+    const simulated = isSimulatedMessage(incoming);
     this.repo.save(incoming);
+    this.attachDingtalkContactThread(incoming);
     counters.received += 1;
-    writeTrace(this.repo, incoming, 'received');
+    writeTrace(this.repo, incoming, 'received', simulated ? '模拟接收（本地样例）' : undefined);
 
     // 富化（OCR / 大模型）不阻塞入库与平台回调：真实 LLM 单次 2.9–9.3s，
     // 同步等待会拖住 Webhook 响应（平台超时会重推）并让收件箱迟迟不出现新消息。
@@ -408,11 +431,43 @@ export class MessageService {
     this.broadcast({ type: 'message.received', data: received });
     // 自动回复在富化之前触发：规则只看正文，不必等 3–9s 的 LLM 调用；
     // 走 reply() 的同一条链路，状态机与 trace 不会因为「自动」而缺一段。
-    this.maybeAutoReply(received);
+    if (platform === Platform.WECHAT && (incoming.importedHistory || incoming.importedExcerpt)) {
+      writeTrace(this.repo, incoming, 'wechat_import', incoming.importedExcerpt
+        ? '微信原文摘录：发送人和原消息时间未知，仅作本机只读存档。'
+        : '手动导入微信记录，不触发自动回复或自动云端分析。');
+      return { message: received, duplicate: false };
+    }
+    if (incoming.desktop) {
+      writeTrace(this.repo, incoming, incoming.direction === 'out' ? 'desktop_confirmed' : 'desktop_selected',
+        incoming.direction === 'out' ? '由用户在原客户端发送后自行确认，无平台回执。' : '用户在桌面客户端选择并确认收录。仅本机处理。');
+      return { message: received, duplicate: false };
+    }
+    if (!isPracticeMessage(incoming) && (!simulated || !identityChannelsReal(platform))) this.maybeAutoReply(received);
     void this.enrich(incoming).catch((e) => {
       writeTrace(this.repo, incoming, 'enrich_failed', e instanceof Error ? e.message : String(e));
     });
     return { message: received, duplicate: false };
+  }
+
+  /** 钉钉先按通讯录 ID 发起单聊，收到对方消息后改用平台会话 ID。 */
+  private attachDingtalkContactThread(incoming: UnifiedMessage): void {
+    const conversation = incoming.conversation;
+    if (incoming.platform !== Platform.DINGTALK || incoming.direction === 'out'
+      || conversation?.type !== 'p2p' || incoming.sender.id === 'unknown') return;
+    const recipientType = incoming.receivedAs === 'bot' ? 'userId' : 'openDingTalkId';
+    const simulated = isSimulatedMessage(incoming);
+    for (const message of this.repo.list({ platform: Platform.DINGTALK })) {
+      const prior = message.conversation;
+      if (message.direction !== 'out' || message.ownerId !== incoming.ownerId
+        || prior?.type !== 'p2p' || prior.id !== incoming.sender.id
+        || prior.dingtalkRecipient?.id !== incoming.sender.id
+        || prior.dingtalkRecipient.type !== recipientType || prior.id === conversation.id) continue;
+      if (simulated ? message.delivery?.mode !== 'mock' : message.delivery?.mode === 'mock') continue;
+      const updated = this.repo.update(message.traceId, {
+        conversation: { ...prior, id: conversation.id },
+      }, { touchUpdatedAt: false });
+      if (updated) this.broadcast({ type: 'message.updated', data: updated });
+    }
   }
 
   /** OCR + LLM 富化；全部可降级，完成后补广播 message.updated 让前端就地刷新 */
@@ -423,7 +478,7 @@ export class MessageService {
     let body = m.body;
     let needsReview = m.needsReview;
 
-    if (m.type === 'image' || m.type === 'file') {
+    if (!isPracticeMessage(m) && (m.type === 'image' || m.type === 'file')) {
       const r = await this.ocr.recognize(m);
       if (r.ok) {
         /**
@@ -458,7 +513,8 @@ export class MessageService {
     body: string,
     needsReview = m.needsReview,
   ): Promise<AnalysisOutcome | undefined> {
-    const lr = await this.llm.analyze({ ...m, body });
+    const analyzer = isPracticeMessage(m) ? new LlmService({ mode: 'mock' }) : this.llm;
+    const lr = await analyzer.analyze({ ...m, body });
     let fallbackReason: string | undefined;
     let intent: string;
     let replyDraft = m.replyDraft;
@@ -508,7 +564,7 @@ export class MessageService {
     const latest = this.repo.get(m.traceId);
     const inferred = latest?.prioritySource === 'manual'
       ? undefined
-      : inferPriority(body, { dueAt: latest?.dueAt ?? m.dueAt, intent });
+      : inferPriority(body, { dueAt: latest?.dueAt, intent });
     if (inferred && latest?.priority !== inferred.priority) {
       writeTrace(
         this.repo,
@@ -522,6 +578,7 @@ export class MessageService {
     const updated = this.repo.update(m.traceId, {
       body, needsReview, intent, replyDraft, intentSource,
       aiProvider, aiModel, aiConfidence, aiPrecision,
+      todoSuggestion: lr.ok ? lr.todoSuggestion : undefined,
       ...(inferred
         ? { priority: inferred.priority, prioritySource: 'rules' as const }
         : {}),
@@ -538,6 +595,7 @@ export class MessageService {
   async reanalyze(id: string, viewer?: Viewer): Promise<AnalysisOutcome> {
     // 归属守卫：不能对别人的消息触发「重新生成」（会消耗 LLM 额度并读到别人的正文）
     const m = this.requireVisible(id, viewer);
+    if (m.desktop) throw new Error('桌面选取消息不使用云端 AI。');
     if (this.reanalyzing.has(id)) {
       return { message: m, source: m.intentSource === 'llm' ? 'llm' : 'rules' };
     }
@@ -545,7 +603,7 @@ export class MessageService {
     try {
       writeTrace(
         this.repo, m, 'reanalyze_requested',
-        `provider=${config.llm.provider} model=${config.llm.model} mode=${config.llm.mode}`,
+        isPracticeMessage(m) ? '演练消息仅使用本地规则' : `provider=${config.llm.provider} model=${config.llm.model} mode=${config.llm.mode}`,
       );
       const outcome = await this.analyzeAndApply(m, m.body);
       if (!outcome) throw new Error('message not found');
@@ -657,11 +715,30 @@ export class MessageService {
     return m && visibleTo(m, viewer) ? m : undefined;
   }
 
-  /** 归属守卫：不可见时抛 404 文案（路由层 catch 后回 404） */
-  private requireVisible(id: string, viewer?: Viewer): UnifiedMessage {
+  /** 先校验归属，防止只读状态泄露；摘录只能浏览和标记已读，不能走回复、转发、分析或平台回执。 */
+  private requireVisible(id: string, viewer?: Viewer, readOnly = false): UnifiedMessage {
     const m = this.get(id, viewer);
     if (!m) throw new Error(NOT_FOUND);
+    if (!readOnly && m.importedExcerpt) throw new InvalidPlatformEvent(m.platform, EXCERPT_READ_ONLY);
     return m;
+  }
+
+  desktopStep(id: string, viewer: Viewer | undefined, text?: string): UnifiedMessage {
+    const current = this.requireVisible(id, viewer);
+    if (!current.desktop) throw new Error('此消息不是桌面会话。');
+    if (!text) {
+      writeTrace(this.repo, current, 'desktop_paste', '已执行粘贴，等待本人在客户端核对和发送。');
+      return current;
+    }
+    const at = new Date().toISOString();
+    const updated = this.repo.update(id, {
+      status: MsgStatus.REPLIED, reply: text, updatedAt: at,
+      desktop: { ...current.desktop, confirmedAt: at },
+      replies: [...(current.replies ?? []), { text, at, identity: 'user' }],
+    })!;
+    writeTrace(this.repo, updated, 'desktop_confirmed', '用户确认已在原客户端发送。无平台送达或已读回执。');
+    this.broadcast({ type: 'message.updated', data: updated });
+    return updated;
   }
 
   // ---------- 处理 / 回写 ----------
@@ -676,7 +753,7 @@ export class MessageService {
     id: string,
     text: string,
     attachments: OutboundAttachment[] = [],
-    identity?: IdentityRole,
+    requestedIdentity?: IdentityRole,
     viewer?: Viewer,
     /** 显式引用目标：用户右键/长按某条消息选「回复」时才传；不传 = 普通发送（不带引用条） */
     quoteTraceId?: string,
@@ -684,8 +761,12 @@ export class MessageService {
     // 归属守卫放在最前：别人的消息连状态机都不进（路由转 404，不泄露存在性）
     const cur = this.requireVisible(id, viewer);
 
+    if (cur.desktop) throw new Error('桌面会话只允许在客户端核对后手动发送。');
+    // 演练不沿用真实身份或探测真实渠道，日志和气泡均只显示模拟。
+    const practice = isPracticeMessage(cur);
+    const identity = practice ? undefined : requestedIdentity;
     // 身份校验先做：校验失败不改状态机、不写 trace
-    if (identity) {
+    if (identity && !isSimulatedMessage(cur)) {
       await ensureIdentityProbed(cur.platform);
       assertIdentityUsable(cur.platform, identity);
     }
@@ -693,11 +774,17 @@ export class MessageService {
     const info = describeAttachmentsWithPreview(attachments);
 
     // 显式引用：只有用户真的选了某条消息才走引用通道，默认发送不带引用条
-    const quoteSource = quoteTraceId ? this.repo.get(quoteTraceId) : undefined;
+    const candidate = quoteTraceId ? this.get(quoteTraceId, viewer) : undefined;
+    if (candidate?.importedExcerpt) throw new InvalidPlatformEvent(candidate.platform, EXCERPT_READ_ONLY);
+    const sameConversation = cur.conversation?.id
+      ? candidate?.conversation?.id === cur.conversation.id
+      : !candidate?.conversation?.id && candidate?.sender.id === cur.sender.id;
+    const quoteSource = candidate?.platform === cur.platform && sameConversation
+      && isSimulatedMessage(candidate) === isSimulatedMessage(cur) ? candidate : undefined;
     const quoteRef = quoteSource
       ? {
         // 钉钉的 externalId 形如 `dingtalk:<openMessageId>`
-        messageId: quoteSource.externalId.replace(/^[a-z]+:/i, ''),
+        messageId: unscopedExternalId(quoteSource.externalId).replace(/^[a-z]+:/i, ''),
         senderId: quoteSource.sender?.id ?? '',
         senderName: quoteSource.sender?.name ?? '',
         text: (quoteSource.body ?? '').slice(0, 120),
@@ -706,6 +793,9 @@ export class MessageService {
     if (quoteTraceId && !quoteRef) {
       throw new InvalidPlatformEvent(cur.platform, '要引用的消息不存在或已被删除，请重新选择');
     }
+    if (this.pendingReplies.has(id)) {
+      throw new ReplyInProgressError('这条消息正在发送，请等待当前结果。');
+    }
 
     let m = this.repo.update(id, {
       // quoteRef 只对本次发送有效：不带引用时显式清掉，避免上一次的引用粘住
@@ -713,12 +803,13 @@ export class MessageService {
       status: MsgStatus.PROCESSING,
       reply: text,
       failureReason: undefined, // 重试时清掉上一次失败原因，避免旧原因误导
+      partialDelivery: undefined,
       ...(quoteRef ? {} : { quoteRef: undefined }),
       // 无主消息（历史数据 / 首次互动的平台来信）由回复者认领；
       // **已经有主的一律不动**——旧实现在这里无条件覆盖 ownerId，
       // 结果是「B 回复 A 的消息，这条消息就从 A 的收件箱跑到了 B 那里」。
       ...(!cur.ownerId && viewer?.userId ? { ownerId: viewer.userId } : {}),
-      // 注意：这里**不写** sendIdentity。身份只对本次发送有效（见 pendingReplies），
+      // 注意：这里**不写** sendIdentity。身份只对本次发送有效，
       // 写进消息会永久粘住，下一次不带身份的回复也会沿用上次的选择。
       // 写 replyAttachments 而不是 attachments：回复的图/文件属于这次回复，
       // 写进 attachments 会挂到原消息上（别人的话旁边突然出现我的附件）
@@ -729,7 +820,6 @@ export class MessageService {
       text,
       ...(quoteRef ? { quote: { text: quoteRef.text ?? '', senderName: quoteRef.senderName ?? '' } } : {}),
       ...(info.length > 0 ? { attachments: info } : {}),
-      ...(identity ? { identity } : {}),
     });
     // 用数组 join 拼 detail，避免「指定发送身份=本人，」这类尾逗号（评审看得到 trace 文案）
     const processingParts: string[] = [];
@@ -747,8 +837,12 @@ export class MessageService {
     writeTrace(this.repo, m, 'replied');
     this.broadcast({ type: 'message.updated', data: m });
 
-    // 异步回写：不阻塞 HTTP 响应，结果经 WS 推送
-    void this.processSend(id, attachments, identity);
+    // 自动策略下优先沿用可用的收信身份，尤其是机器人私聊与本人私聊分开的平台。
+    const channel = !practice && cur.receivedAs && (cur.platform === Platform.FEISHU || cur.platform === Platform.DINGTALK)
+      ? resolveIdentity(cur.platform) : undefined;
+    const sameIdentity = channel?.policy === 'auto' && channel.effectiveSend !== 'mock'
+      && (cur.receivedAs === 'bot' ? channel.botAvailable : channel.user.linked);
+    void this.processSend(id, attachments, identity ?? (sameIdentity ? cur.receivedAs : undefined));
     return { message: m, taskId: id };
   }
 
@@ -760,12 +854,13 @@ export class MessageService {
    * 失败进死信队列。这样赛题要求的「接收 → 展示 → 处理 → 发送反馈」在
    * 入站回复与主动发起两条路径上都能被评审逐步验证。
    */
-  async compose(req: ComposeRequest): Promise<ComposeAck> {
+  async compose(req: ComposeRequest, viewer?: Viewer): Promise<ComposeAck> {
     const connector = this.connectors[req.platform];
     if (!connector) throw new Error(`unsupported platform: ${req.platform}`);
 
-    // 显式指定身份时先校验（不可用 → 中文 400，绝不悄悄换身份）
-    if (req.identity) {
+    // 练习只允许本地投递：不探测真实身份，也不将输入的身份带入练习日志。
+    const practice = req.conversationId?.startsWith('practice:') === true;
+    if (req.identity && !practice) {
       await ensureIdentityProbed(req.platform);
       assertIdentityUsable(req.platform, req.identity);
     }
@@ -773,16 +868,46 @@ export class MessageService {
     const attachments = req.attachments ?? [];
     const info = describeAttachmentsWithPreview(attachments);
 
-    // 目标会话：用户显式指定优先；否则复用该平台最近一条已知会话（可用但不是伪造）
-    let conversationId = req.conversationId;
-    let conversationType = req.conversationType;
+    // 真实身份必须有明确目标。不能因缺少机器人凭据而给本人 CLI 发送模拟会话名。
+    let conversationId = req.conversationId || req.dingtalkRecipient?.id;
+    const live = practice ? false : !accountIsolationEnabled() ? identityChannelsReal(req.platform)
+      : req.platform === Platform.MAIL ? usableIsolatedMail(viewer?.userId).length > 0
+        : req.platform === Platform.DINGTALK && dingtalkAccountReady();
+    if (accountIsolationEnabled()) {
+      if (!viewer?.userId) throw new Error('请先登录自己的 LinkHub 账号');
+      if (practice) {
+        if (!this.practiceTarget(req.platform, req.conversationId, viewer)) {
+          throw new Error('请选择自己账号下已有的演练会话。');
+        }
+      } else if (!hasScopedPlatform(req.platform) || !live) {
+        throw new Error('共享版只允许从当前 LinkHub 账号已连接的钉钉或邮箱真实发送');
+      }
+    }
+    if (live && !conversationId?.trim()) throw new Error('真实发送缺少目标会话。请在收件箱打开一条消息点「回复」，或填写会话 ID，也可从通讯录明确选择收件人。');
+    if (live && conversationId?.startsWith('mock:')) throw new Error('演示会话不可用于真实发送，请重新选择收件人。');
+    let conversationType = req.conversationType ?? (req.dingtalkRecipient ? 'p2p' : undefined);
+    let dingtalkRecipient = req.dingtalkRecipient;
     if (!conversationId) {
-      const recent = this.repo.list({ platform: req.platform }).find((m) => m.conversation?.id);
+      const recent = this.repo.list({ platform: req.platform }).find((m) =>
+        !m.importedExcerpt && !isPracticeMessage(m) && m.conversation?.id && visibleTo(m, viewer));
       conversationId = recent?.conversation?.id;
       conversationType = recent?.conversation?.type ?? conversationType;
     }
+    if (req.platform === Platform.WECHAT && (conversationId?.trim().startsWith('wechat-excerpt:') || conversationId?.trim() === 'wechat-imported-excerpt')) {
+      throw new InvalidPlatformEvent(req.platform, EXCERPT_READ_ONLY);
+    }
+    if (conversationId?.startsWith('desktop:')) throw new Error('请使用「桌面会话」在原客户端发送。');
+    if (req.platform === Platform.DINGTALK && conversationType === 'p2p' && conversationId && !dingtalkRecipient) {
+      const related = this.repo.list({ platform: req.platform }).filter(
+        (m) => m.conversation?.id === conversationId && visibleTo(m, viewer),
+      );
+      const inbound = related.find((m) => m.direction !== 'out' && m.receivedAs === 'bot');
+      dingtalkRecipient = inbound
+        ? { type: 'userId', id: inbound.sender.id }
+        : related.find((m) => m.conversation?.dingtalkRecipient)?.conversation?.dingtalkRecipient;
+    }
     if (!conversationId) {
-      if (modeOf(req.platform) === 'mock') {
+      if (!live) {
         // Mock 模式（演示/白号）：允许「新建发送」直接演示，不要求客户先拿到真实会话 ID。
         // 用固定演示会话 mock:demo，界面与回放都如实标「模拟发送」，绝不假装真实送达。
         conversationId = 'mock:demo';
@@ -798,10 +923,11 @@ export class MessageService {
     // 用户显式选择优先（必须已配置），未指定时沿用首个已配置账号（向后兼容）
     let mailKey: string | undefined;
     if (req.platform === Platform.MAIL) {
+      const accounts = accountIsolationEnabled() ? usableIsolatedMail(viewer?.userId) : config.mail.accounts;
       if (req.mailAccount) {
-        const account = config.mail.accounts.find((a) => a.key === req.mailAccount);
+        const account = accounts.find((a) => a.key === req.mailAccount);
         if (!account) {
-          const available = config.mail.accounts.map((a) => a.key);
+          const available = accounts.map((a) => a.key);
           throw new Error(
             available.length > 0
               ? `邮箱发件账号未配置：${req.mailAccount}（可用：${available.join(' / ')}）`
@@ -810,7 +936,7 @@ export class MessageService {
         }
         mailKey = account.key;
       } else {
-        mailKey = config.mail.accounts[0]?.key;
+        mailKey = accounts[0]?.key;
       }
     }
     const uid = randomUUID();
@@ -820,12 +946,16 @@ export class MessageService {
     const msg: UnifiedMessage = {
       traceId: randomUUID(),
       platform: req.platform,
-      externalId: mailKey ? `${mailKey}:compose:${uid}` : `compose:${uid}`,
+      ...(conversationId.startsWith('practice:') || conversationId.startsWith('mock:') ? { receivedMode: 'mock' as const } : {}),
+      ...(conversationId.startsWith('practice:') ? { practice: true } : {}),
+      externalId: conversationId.startsWith('practice:') ? 'practice:compose:' + uid
+        : mailKey ? `${mailKey}:compose:${uid}` : `compose:${uid}`,
       sender: { id: 'linkhub', name: 'LinkHub 统一入口' },
       conversation: {
         id: conversationId,
         type: conversationType ?? 'group',
         ...(req.conversationTitle ? { title: req.conversationTitle } : {}),
+        ...(dingtalkRecipient ? { dingtalkRecipient } : {}),
       },
       // 「同时加为待办」不是旁路：同一条消息记录就是待办本身（type=todo），
       // 标题 / 截止时间手填；发送链路仍按文本投递，connector 只看 reply/body。
@@ -842,12 +972,14 @@ export class MessageService {
       status: MsgStatus.RECEIVED,
       // 主动发送是「我们发出的」：会话列表不把它算成新来信，聊天区渲染在右侧
       direction: 'out',
+      ...(viewer?.userId ? { ownerId: viewer.userId } : {}),
       createdAt: now,
       updatedAt: now,
-      ...(req.identity ? { sendIdentity: req.identity } : {}),
+      ...(req.identity && !practice ? { sendIdentity: req.identity } : {}),
     };
 
     this.repo.save(msg);
+    this.pendingReplies.set(msg.traceId, null);
     counters.received += 1;
     writeTrace(
       this.repo,
@@ -856,7 +988,7 @@ export class MessageService {
       `统一入口主动发送 → ${req.platform} · 会话 ${conversationId}`
         + `${mailKey ? ` · 发件账号 ${mailKey}` : ''}`
         + `${info.length > 0 ? ` · 附件 ${info.length} 个` : ''}`
-        + `${req.identity ? ` · 指定身份：${req.identity === 'user' ? '本人' : '机器人'}` : ''}`,
+        + `${msg.sendIdentity ? ` · 指定身份：${msg.sendIdentity === 'user' ? '本人' : '机器人'}` : ''}`,
     );
     // 手动待办单独留一条闭环事件：回放里能分清「自动识别成待办」与「用户手动加的」
     if (req.todo) {
@@ -875,7 +1007,7 @@ export class MessageService {
     writeTrace(this.repo, m, 'replied');
     this.broadcast({ type: 'message.updated', data: m });
 
-    void this.processSend(msg.traceId, attachments, req.identity);
+    void this.processSend(msg.traceId, attachments, msg.sendIdentity);
     return { message: m, taskId: msg.traceId };
   }
 
@@ -889,8 +1021,11 @@ export class MessageService {
     identity?: IdentityRole,
   ): Promise<void> {
     const cur = this.repo.get(id);
-    if (!cur) return;
-    const connector = this.connectors[cur.platform];
+    if (!cur) {
+      this.pendingReplies.delete(id);
+      return;
+    }
+    const pendingReply = this.pendingReplies.get(id);
     // 显式赋值（可能是 undefined）：把历史数据里残留的 msg.sendIdentity 覆盖掉，
     // 否则「上次选了机器人」会永久粘在这条消息上，用户之后每次都按机器人发。
     const outgoing: UnifiedMessage = { ...cur, body: cur.reply ?? cur.body, sendIdentity: identity };
@@ -898,15 +1033,18 @@ export class MessageService {
     const inlineImageCount = attachments.filter((a) => /^image\//i.test(a.mimeType ?? '')).length;
 
     try {
-      const result = await this.limiter.send(cur.platform, () => connector.send(outgoing, attachments));
+      const result = await this.limiter.send(cur.platform, () => this.dispatch(outgoing, attachments));
       const at = new Date().toISOString();
+      const conversation = result.conversationId && cur.conversation
+        ? { ...cur.conversation, id: result.conversationId }
+        : undefined;
 
       // 登记「刚发出」的文本：钉钉个人事件会把本人发出的消息再推回来（回声），
       // 个人事件流用它做「同会话 + 同文本 + 时间窗」比对，避免同一条内容入库两次。
       if (result.mode === 'real') {
         rememberSent({
           platform: cur.platform,
-          conversationId: cur.conversation?.id,
+          conversationId: conversation?.id ?? cur.conversation?.id,
           text: normalizeEchoText(cur.reply ?? cur.body),
           // 纯附件消息没有文本，必须登记文件名，否则平台回推时认不出是自己发的
           ...(attachments.length > 0 ? { fileNames: attachments.map((a) => a.name) } : {}),
@@ -920,8 +1058,6 @@ export class MessageService {
       // 把"本次到底走了真实接口还是本地模拟、用了哪个身份"写进消息与闭环日志，绝不静默假装成功。
       // Mock 模式不写 identity（契约 §4：模拟通道不冒充本人/机器人）。
       // 回复历史在这里追加：这是「真的发出去了」的唯一点。
-      const pendingReply = this.pendingReplies.get(id);
-      this.pendingReplies.delete(id);
       const actualIdentity = result.mode === 'real' ? result.identity : undefined;
       // 状态写入同样过防倒退守卫：用户可能在回写在途时人工前跳（replied→synced），
       // 异步完成回写若无条件写 SENT 会把进度打回。delivery/replies 照写（事实不变），只跳过状态倒退。
@@ -929,10 +1065,11 @@ export class MessageService {
       const canMarkSent = checkStatusTransition(latest.status, MsgStatus.SENT).allowed;
       let m = this.repo.update(id, {
         ...(canMarkSent ? { status: MsgStatus.SENT } : {}),
-        ...(pendingReply !== undefined
+        ...(conversation ? { conversation } : {}),
+        ...(pendingReply
           ? {
             replies: [
-              ...(cur.replies ?? []),
+              ...(latest.replies ?? []),
               {
                 text: pendingReply.text,
                 at,
@@ -940,6 +1077,7 @@ export class MessageService {
                   ? { attachments: pendingReply.attachments }
                   : {}),
                 ...(pendingReply.quote ? { quote: pendingReply.quote } : {}),
+                mode: result.mode,
                 // 每条回复记自己的身份：同一条消息先后用本人/机器人回过时，气泡不能共用标签
                 ...(actualIdentity ? { identity: actualIdentity } : {}),
               },
@@ -950,6 +1088,7 @@ export class MessageService {
           mode: result.mode,
           platformReply: result.platformReply,
           at,
+          ...(result.verified !== undefined ? { verified: result.verified } : {}),
           ...(actualIdentity ? { identity: actualIdentity } : {}),
         },
       })!;
@@ -964,51 +1103,42 @@ export class MessageService {
         'sent',
         result.mode === 'mock'
           ? '模拟发送（本地演示，未调用真实平台接口）'
-          : `真实接口${identityNote}${result.platformReply ? ` · ${result.platformReply}` : ''}`,
+          : `${result.verified === true ? '本地桥已核对发往目标会话' : `真实接口已受理${identityNote}`}`
+            + (result.platformReply ? ` · ${result.platformReply}` : ''),
       );
       this.broadcast({ type: 'message.updated', data: m });
 
-      // RPA 没有平台回执：只有桥明确 verified=true 才算核对过。
-      // false 表示「已提交到桥，但没核对是否真的到了目标会话」——保持 sent，
-      // 不能写 synced，也不能让前端显示成平台状态回流。
-      if (result.mode === 'real' && result.verified === false) {
-        writeTrace(this.repo, m, 'sent_unverified', 'RPA 已提交，但未核对目标会话/消息是否真正送达');
-        counters.sent += 1;
+      counters.sent += 1;
+      if (result.mode === 'real') {
+        if (result.verified === false) {
+          writeTrace(this.repo, m, 'sent_unverified', 'RPA 已提交，等待核对目标会话');
+        }
+        await this.applyFeishuRead(m);
         return;
       }
 
-      // synced 同样过守卫：人工前跳后不再打回（detail 如实注明）
-      const afterSent = this.repo.get(id) ?? m;
-      const canMarkSynced = checkStatusTransition(afterSent.status, MsgStatus.SYNCED).allowed;
-      if (canMarkSynced) {
+      // 模拟投递也模拟回流，便于离线复现闭环。
+      if (checkStatusTransition(m.status, MsgStatus.SYNCED).allowed) {
         m = this.repo.update(id, { status: MsgStatus.SYNCED })!;
-        writeTrace(
-          this.repo,
-          m,
-          'synced',
-          result.mode === 'mock' ? '模拟状态回流（本地演示）' : '平台状态回流',
-        );
-      } else {
-        writeTrace(this.repo, m, 'synced', '发送已完成；状态已被人工前跳，不再回写 synced');
+        writeTrace(this.repo, m, 'synced', '模拟状态回流（本地演示）');
+        this.broadcast({ type: 'message.updated', data: m });
       }
-      this.broadcast({ type: 'message.updated', data: m });
-      counters.sent += 1;
-      if (result.mode === 'mock') counters.sentMock += 1;
+      counters.sentMock += 1;
     } catch (e) {
       // 失败也要在对话框里留痕：把这次回复按 failed=true 写进历史。
       // 之前失败就丢弃，界面上的「发送中」气泡永远等不到结果 —— 用户以为一直在发。
-      const pendingReply = this.pendingReplies.get(id);
-      this.pendingReplies.delete(id);
       const reason = e instanceof Error ? e.message : String(e);
       // 失败原因上浮到消息本身（P1-2）：前端详情页与 toast 直接可读，不用去回放深处翻。
       // 只截断写入消息；完整原因仍进闭环日志与死信队列。
       const failureReason = reason.length > MessageService.FAILURE_REASON_MAX
         ? `${reason.slice(0, MessageService.FAILURE_REASON_MAX)}…`
         : reason;
+      const partialDelivery = e instanceof PartialSendError ? { accepted: e.accepted, total: e.total } : undefined;
       const m = this.repo.update(id, {
         status: MsgStatus.FAILED,
         failureReason,
-        ...(pendingReply !== undefined
+        ...(partialDelivery ? { partialDelivery } : {}),
+        ...(pendingReply
           ? {
             replies: [
               ...(cur.replies ?? []),
@@ -1017,6 +1147,7 @@ export class MessageService {
                 at: new Date().toISOString(),
                 failed: true,
                 failureReason,
+                ...(partialDelivery ? { partialDelivery } : {}),
                 ...(pendingReply.attachments && pendingReply.attachments.length > 0
                   ? { attachments: pendingReply.attachments }
                   : {}),
@@ -1031,7 +1162,24 @@ export class MessageService {
       this.repo.pushDlq({ platform: cur.platform, payload: outgoing, reason, at: new Date().toISOString() });
       this.broadcast({ type: 'message.failed', data: m });
       counters.failed += 1;
+    } finally {
+      this.pendingReplies.delete(id);
     }
+  }
+
+  private async dispatch(outgoing: UnifiedMessage, attachments: OutboundAttachment[]): Promise<SendResult> {
+    // 演练记录已经在所属账号的收件箱里，不把正文或附件再写到进程级 mock 发件箱。
+    if (isPracticeMessage(outgoing)) return { ok: true, mode: 'mock' };
+    if (isSimulatedMessage(outgoing) || outgoing.conversation?.id.startsWith('mock:') ||
+        (outgoing.delivery?.mode === 'mock' && outgoing.direction === 'out' && identityChannelsReal(outgoing.platform))) {
+      const payload = this.connectors[outgoing.platform].convert(outgoing);
+      return mockSend(outgoing.platform, { payload, attachments: describeAttachmentsWithPreview(attachments) });
+    }
+    if (!accountIsolationEnabled()) return this.connectors[outgoing.platform].send(outgoing, attachments);
+    const ownerId = outgoing.ownerId;
+    if (!ownerId || !hasScopedPlatform(outgoing.platform)) throw new Error('共享版拒绝使用整机的发送身份');
+    const isolated = { ...outgoing, externalId: unscopedExternalId(outgoing.externalId) };
+    return dingtalkAccountScope(ownerId, () => this.connectors[outgoing.platform].send(isolated, attachments));
   }
 
   async markDone(id: string, viewer?: Viewer): Promise<void> {
@@ -1073,6 +1221,7 @@ export class MessageService {
     viewer?: Viewer,
   ): Promise<StatusChangeResult> {
     const cur = this.requireVisible(id, viewer);
+    if (cur.desktop && req.notify) throw new Error('桌面会话不支持平台状态通知。');
     const allowed = Object.values(MsgStatus) as string[];
     if (!allowed.includes(req.status)) {
       throw new Error(`未知状态：${String(req.status)}（可用：${allowed.join(' / ')}）`);
@@ -1124,7 +1273,6 @@ export class MessageService {
    * 但不改消息状态、不追加 replies —— 它是一条旁路通知，不是对用户的回复。
    */
   private async sendStatusNote(m: UnifiedMessage, text: string): Promise<SendResult> {
-    const connector = this.connectors[m.platform];
     // 显式清掉引用与本次发送身份：回执是系统通知，不该带上次回复的引用条
     const outgoing: UnifiedMessage = {
       ...m,
@@ -1135,7 +1283,7 @@ export class MessageService {
     };
     // 回执是尽力而为的旁路通知：单次尝试（限流仍生效），不走业务回写的退避重试——
     // 否则 PATCH /status 在最坏情况（限流等待 + 1/2/4s 退避 + 平台超时）下可挂 20s+
-    const result = await this.limiter.sendOnce(m.platform, () => connector.send(outgoing, []));
+    const result = await this.limiter.sendOnce(m.platform, () => this.dispatch(outgoing, []));
     // 真实回执也会被平台回推：登记到回声表，避免收件箱里多出一条「收到的」系统消息
     if (result.mode === 'real') {
       rememberSent({
@@ -1149,6 +1297,20 @@ export class MessageService {
     return result;
   }
 
+  /** 只匹配当前账号实际拥有的演练目标，不能凭一个前缀跨账号或选中真会话。 */
+  private practiceTarget(platform: Platform, conversationId?: string, viewer?: Viewer) {
+    if (!conversationId?.startsWith('practice:')) return undefined;
+    return this.repo.list({ platform }).find(m =>
+      m.conversation?.id === conversationId && visibleTo(m, viewer) && isPracticeMessage(m))?.conversation;
+  }
+
+  /** 本机非机主只能转发自己已有的演练消息到自己的演练会话。 */
+  canForwardPractice(id: string, platform: Platform, conversationId: string, viewer: Viewer): boolean {
+    const src = this.get(id, viewer);
+    return Boolean(viewer.userId && src && isPracticeMessage(src)
+      && this.practiceTarget(platform, conversationId, viewer));
+  }
+
   /**
    * 跨平台转发：把 A 平台的消息推到 B 平台的指定会话。
    *
@@ -1157,8 +1319,24 @@ export class MessageService {
    */
   async forward(id: string, req: ForwardRequest, viewer?: Viewer): Promise<ComposeAck> {
     const src = this.requireVisible(id, viewer);
+    if (src.desktop) throw new Error('桌面收录消息仅在本机处理，不能用平台接口转发。');
     if (!(Object.values(Platform) as string[]).includes(req.platform)) {
       throw new Error(`未知平台：${String(req.platform)}（可用：${Object.values(Platform).join(' / ')}）`);
+    }
+    if (isPracticeMessage(src)) {
+      const target = this.practiceTarget(req.platform, req.conversationId, viewer);
+      if (!target) throw new Error('演示消息不能转发到真实联系人。请选择自己账号已有的演练会话。');
+      // 只传已验证的模拟会话，不接受覆盖后的身份、发件账号或自填会话标题。
+      req = { platform: req.platform, conversationId: target.id, conversationType: target.type,
+        conversationTitle: target.title, note: req.note };
+    } else {
+      if (identityChannelsReal(req.platform) && !req.conversationId?.trim()) {
+        throw new Error('向真实平台转发前请明确选择目标会话。');
+      }
+      if ((isSimulatedMessage(src) || src.delivery?.mode === 'mock')
+        && (accountIsolationEnabled() || identityChannelsReal(req.platform)) && !req.conversationId?.startsWith('practice:')) {
+        throw new Error('演示消息不能转发到真实联系人。请选用演练会话。');
+      }
     }
     const origin = `[转发自 ${src.platform}] ${src.sender?.name || src.sender?.id || '对方'}：${src.body}`;
     const text = req.note?.trim() ? `${req.note.trim()}\n\n${origin}` : origin;
@@ -1171,10 +1349,7 @@ export class MessageService {
       mailAccount: req.mailAccount,
       identity: req.identity,
       text,
-    });
-
-    // 登录用户转发出去的这条出站消息归他所有，否则会跑到别人的收件箱 / 变成无主
-    if (viewer?.userId) this.repo.update(ack.message.traceId, { ownerId: viewer.userId });
+    }, viewer);
     writeTrace(
       this.repo,
       src,
@@ -1250,15 +1425,32 @@ export class MessageService {
     });
   }
 
-  /**
-   * 把任意消息手动加入待办：只改消息类型与完成态，不改闭环状态、不触发平台回写。
-   * 已完成的待办再次加入时重新打开（done=false），便于用户继续跟进。
-   */
-  async markTodo(id: string, viewer?: Viewer): Promise<UnifiedMessage> {
-    this.requireVisible(id, viewer);
-    const m = this.repo.update(id, { type: 'todo', done: false });
+  /** 空请求可重新加入待办。带草稿的请求保存字段，保留已有待办的完成态。 */
+  async markTodo(id: string, viewer?: Viewer, draft?: TodoDraft): Promise<UnifiedMessage> {
+    const current = this.requireVisible(id, viewer);
+    const editing = Boolean(draft && current.type === 'todo');
+    const done = editing ? (current.done ?? false) : false;
+    if (current.type === 'todo' && done === current.done &&
+        (!draft || (current.todoTitle === draft.title && current.dueAt === draft.dueAt))) {
+      return current;
+    }
+
+    const inferred = draft && current.prioritySource !== 'manual'
+      ? inferPriority(current.body, { dueAt: draft.dueAt, intent: current.intent })
+      : undefined;
+    const m = this.repo.update(id, {
+      type: 'todo',
+      done,
+      ...(draft ? { todoTitle: draft.title, dueAt: draft.dueAt } : {}),
+      ...(draft && current.prioritySource !== 'manual'
+        ? { priority: inferred?.priority, prioritySource: inferred ? 'rules' : undefined }
+        : {}),
+    });
     if (!m) throw new Error(NOT_FOUND);
-    writeTrace(this.repo, m, 'todo_added', '用户手动加入待办');
+    const detail = draft
+      ? `用户确认待办「${m.todoTitle ?? '使用原消息'}」，${m.dueAt ? `截止时间 ${m.dueAt}` : '未设置截止时间'}`
+      : '用户手动加入待办';
+    writeTrace(this.repo, m, editing ? 'todo_updated' : 'todo_added', detail);
     this.broadcast({ type: 'message.updated', data: m });
     return m;
   }
@@ -1270,13 +1462,14 @@ export class MessageService {
    * 首次已读写入时间戳（而不是布尔），既方便「最近已读」排序，也能在回放里看清时序。
    */
   async markRead(id: string, read = true, viewer?: Viewer): Promise<UnifiedMessage> {
-    const cur = this.requireVisible(id, viewer);
+    const cur = this.requireVisible(id, viewer, true);
     // 已读时间只记第一次：重复标记不刷新时间戳
     const readAt = read ? (cur.readAt ?? new Date().toISOString()) : undefined;
-    const m = this.repo.update(id, { readAt });
+    if (cur.readAt === readAt) return cur;
+    const m = this.repo.update(id, { readAt }, { touchUpdatedAt: false });
     if (!m) throw new Error(NOT_FOUND);
     // 阅读是高频轻操作，不写闭环日志；只在状态真正变化时广播
-    if (cur.readAt !== readAt) this.broadcast({ type: 'message.updated', data: m });
+    this.broadcast({ type: 'message.updated', data: m });
     return m;
   }
 
@@ -1307,7 +1500,7 @@ export class MessageService {
     let changed = 0;
     for (const cur of targets) {
       if (cur.readAt) continue;
-      const m = this.repo.update(cur.traceId, { readAt: now });
+      const m = this.repo.update(cur.traceId, { readAt: now }, { touchUpdatedAt: false });
       if (m) {
         changed += 1;
         this.broadcast({ type: 'message.updated', data: m });
@@ -1328,8 +1521,9 @@ export class MessageService {
     id: string,
     index: number,
     field: AttachmentField = 'attachments',
+    viewer?: Viewer,
   ): Promise<DownloadedAttachment> {
-    const m = this.repo.get(id);
+    const m = this.get(id, viewer);
     if (!m) throw new AttachmentDownloadError('消息不存在', 404);
     const list = field === 'replyAttachments' ? m.replyAttachments : m.attachments;
     if (!Array.isArray(list) || index < 0 || index >= list.length) {
@@ -1343,36 +1537,71 @@ export class MessageService {
    * 平台状态回流。接口永远成功返回（路由照常 200），但只有「前进」才改状态：
    * 倒退/重复请求写 trace `sync_ignored` 并保留原状态，避免旧回调把已完成的消息打回 received。
    */
-  async syncStatus(traceId: string, platformStatus: string): Promise<SyncStatusResult> {
+  async syncStatus(traceId: string, platformStatus: string, source = '模拟平台回调'): Promise<SyncStatusResult> {
     const m = this.repo.get(traceId);
     if (!m) return { applied: false, reason: '消息不存在，忽略回流' };
+    if (m.importedExcerpt) return { applied: false, reason: EXCERPT_READ_ONLY };
 
     const valid = Object.values(MsgStatus) as string[];
-    // 未知平台状态沿用旧行为兜底为 synced（平台回调字段不稳定，不算畸形事件）
-    const status = (valid.includes(platformStatus) ? platformStatus : MsgStatus.SYNCED) as MsgStatus;
-
-    const decision = checkStatusTransition(m.status, status);
+    const status = platformStatus as MsgStatus;
+    const decision = valid.includes(status)
+      ? checkStatusTransition(m.status, status)
+      : { allowed: false, reason: '未识别或缺少平台状态' };
     if (!decision.allowed) {
       writeTrace(
         this.repo,
         m,
         'sync_ignored',
-        `platformStatus=${platformStatus}，当前状态=${m.status}，${decision.reason}`,
+        `${source}，当前状态=${m.status}，${decision.reason}`,
       );
       return { applied: false, message: m, reason: decision.reason };
     }
 
     const u = this.repo.update(traceId, { status })!;
-    writeTrace(this.repo, u, 'sync', `platformStatus=${platformStatus}`);
+    writeTrace(this.repo, u, 'sync', `${source} → ${platformStatus}`);
     this.broadcast({ type: 'message.updated', data: u });
     return { applied: true, message: u };
+  }
+
+  private async applyFeishuRead(message: UnifiedMessage): Promise<boolean> {
+    const { delivery } = message;
+    // 多段发送返回逗号分隔的编号。单个已读回执无法确认整笔投递。
+    if (message.platform !== Platform.FEISHU || message.status !== MsgStatus.SENT ||
+        message.conversation?.type === 'group' || delivery?.mode !== 'real' ||
+        delivery.identity !== 'bot' || !delivery.platformReply) return false;
+    const expiresAt = this.pendingFeishuReads.get(delivery.platformReply);
+    if (expiresAt === undefined) return false;
+    this.pendingFeishuReads.delete(delivery.platformReply);
+    if (expiresAt <= Date.now()) return false;
+    return (await this.syncStatus(message.traceId, MsgStatus.SYNCED, '飞书机器人单聊已读回执')).applied;
   }
 
   async onPlatformEvent(
     platform: Platform,
     raw: unknown,
-    opts: { ownerId?: string } = {},
+    opts: { ownerId?: string; receivedMode?: DeliveryMode } = {},
   ): Promise<{ applied: boolean; message?: UnifiedMessage; duplicate?: boolean }> {
+    const readIds = platform === Platform.FEISHU ? feishuReadMessageIds(raw) : undefined;
+    if (readIds !== undefined) {
+      if (modeOf(platform) !== 'real' || readIds.length === 0) return { applied: false };
+      const now = Date.now();
+      for (const [id, expiresAt] of this.pendingFeishuReads) {
+        if (expiresAt <= now) this.pendingFeishuReads.delete(id);
+      }
+      for (const id of readIds) {
+        this.pendingFeishuReads.delete(id);
+        this.pendingFeishuReads.set(id, now + FEISHU_READ_CACHE_TTL_MS);
+        if (this.pendingFeishuReads.size > FEISHU_READ_CACHE_MAX) {
+          const oldest = this.pendingFeishuReads.keys().next().value;
+          if (oldest !== undefined) this.pendingFeishuReads.delete(oldest);
+        }
+      }
+      let applied = false;
+      for (const message of this.repo.list({ platform, status: MsgStatus.SENT })) {
+        if (await this.applyFeishuRead(message)) applied = true;
+      }
+      return { applied };
+    }
     // 用户身份发出的消息可能被机器人原样收回（飞书单聊必现）：
     // 在写 trace / 幂等表之前丢弃，避免自己给自己造一条新消息。
     if (this.connectors[platform]?.isSelfEcho?.(raw)) {
@@ -1381,13 +1610,14 @@ export class MessageService {
     }
     const d = decidePlatformEvent(raw);
     if (d.kind === 'status') {
-      let target = d.traceId ? this.repo.get(d.traceId) : undefined;
-      if (!target && d.externalId) target = this.repo.findByExternal(platform, d.externalId);
-      if (!target) return { applied: false };
+      if (modeOf(platform) !== 'mock') return { applied: false };
+      const target = d.traceId ? this.repo.get(d.traceId)
+        : d.externalId ? this.repo.findByExternal(platform, d.externalId) : undefined;
+      if (!target || target.platform !== platform || target.delivery?.mode === 'real') return { applied: false };
       const r = await this.syncStatus(target.traceId, d.platformStatus);
       return { applied: r.applied, message: r.message ?? this.repo.get(target.traceId) };
     }
-    const r = await this.ingest(platform, raw, opts.ownerId);
+    const r = await this.ingest(platform, raw, opts.ownerId, opts.receivedMode);
     return { applied: true, message: r.message, duplicate: r.duplicate };
   }
 

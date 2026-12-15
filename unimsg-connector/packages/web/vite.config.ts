@@ -25,10 +25,12 @@ export default defineConfig({
   cacheDir: process.env.WEB_CACHE_DIR || 'node_modules/.vite',
   build: {
     outDir: process.env.WEB_OUT_DIR || 'dist',
+    ...(process.env.VITE_REVIEW === 'true' ? { emptyOutDir: false } : {}),
     // antd 全量组件库体积固有偏大（gzip 后约 160KB），已通过 tree-shaking 最小化；
     // 阈值按实际产物设定，避免把已知权衡误报为构建告警。
     chunkSizeWarningLimit: 900,
     rollupOptions: {
+      ...(process.env.VITE_REVIEW === 'true' ? { input: fileURLToPath(new URL('./review.html', import.meta.url)) } : {}),
       output: {
         // 三层单向拆分：业务 → antd（含 rc-* 底层组件）→ vendor → react-vendor。
         // 之前 antd 与杂项全挤在 vendor 里，单文件 938 kB（gzip 297 kB），

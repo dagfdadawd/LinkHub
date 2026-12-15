@@ -24,15 +24,22 @@ data/
 
 # 内置工具（pnpm run fetch:dws 下载的 dws 可执行文件，约 25MB，不进仓库）
 tools/
+# 独立评审账号的口令只由部署者生成，禁止打包
+review-secrets/
 # 本地导入的邮箱账号（含授权码！personal 版「连接账号」页保存，绝不进仓库）
 .linkhub-mail-accounts.json
 # 本地账号库（注册的账号 + 会话令牌，含口令哈希；无 DATA_DIR 时落在仓库根，绝不进仓库）
 .linkhub-users.json
 # 同上，含手工改动前的备份副本（.bak/.old/时间戳等），避免口令哈希被误提交
 .linkhub-users.json.*
-.linkhub-users.*.json# 自动回复规则（DATA_DIR 下的运行期产物；DATA_DIR 未设时纯内存不落盘）
+.linkhub-users.*.json
+# 自动回复规则（DATA_DIR 下的运行期产物；DATA_DIR 未设时纯内存不落盘）
 auto-rules.json
 # 消息快照（DATA_FILE 默认名，运行期产物）
 linkhub-state.json
 # 本地应用配置（GUI 填写的平台凭据/模式，含 App Secret，绝不进仓库；有 DATA_DIR 时在 DATA_DIR 下）
 .linkhub-config.json
+
+*.db
+*.db-wal
+*.db-shm

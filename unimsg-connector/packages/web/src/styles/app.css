@@ -121,7 +121,7 @@
   --shadow-md: var(--shadow-card);
 
   --header-h: 64px;
-  /* 左栏放得下「全链路回放」「连接账号」这类 5 字标签，76px 图标轨会逼人 hover */
+  /* 左栏留出空间显示「连接账号」等导航名称 */
   --side-w: 210px;
   /* 中间消息列表宽度：参考图为 430px；1366 以下由响应式收窄 */
   --list-w: 430px;
@@ -970,7 +970,7 @@ button {
   display: grid;
   /* 详情模式左栏宽度：要能放下 5 个渠道 Tab，360px 会把「微信/邮箱」挤出视野 */
 
-  /* 详情模式左栏宽度：要能放下 5 个渠道 Tab，360px 会把「企微/邮箱」挤出视野 */
+  /* 详情模式左栏宽度：要能放下 5 个渠道 Tab，360px 会把「微信/邮箱」挤出视野 */
   grid-template-columns: 440px minmax(0, 1fr);
   /* 关键：固定为一行并允许收缩，否则列表内容会把整行撑高、挤掉详情底部 */
   grid-template-rows: minmax(0, 1fr);
@@ -1066,12 +1066,7 @@ button {
   flex-direction: column;
   gap: 4px;
   padding: 12px 22px 24px;
-  background: var(--surface-2);
   overflow-y: auto;
-}
-
-[data-theme='dark'] .list-scroll--grouped {
-  background: var(--bg);
 }
 
 .msg-group {
@@ -2161,9 +2156,7 @@ button {
   margin: 0;
   font-size: 0.8125rem;
   color: var(--text-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 /* 群聊会话提示：回复会发回群里 */
@@ -3259,6 +3252,7 @@ button {
   padding: 0;
   list-style: none;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
 }
 
@@ -3334,19 +3328,23 @@ button {
 
 /* ---------------- 全链路回放 ---------------- */
 
+.trace-replay,
+.trace-replay__head,
 .trace-layout {
   display: grid;
-  grid-template-columns: 360px minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
 }
 
-.trace-side {
-  position: sticky;
-  top: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+.trace-replay {
+  max-height: min(560px, 65dvh);
+  overflow-y: auto;
+  padding-inline-end: 4px;
+}
+
+.trace-replay__title {
+  margin: 0;
+  font-size: 1rem;
 }
 
 .trace-summary {
@@ -3484,10 +3482,6 @@ button {
   line-height: 1.55;
   color: var(--text-2);
   word-break: break-word;
-}
-
-.trace-picker {
-  min-width: 280px;
 }
 
 /* ---------------- AntD 控件接管：统一圆角 / 马卡龙 / 全按钮动效 ---------------- */
@@ -3743,7 +3737,7 @@ button {
   min-height: 258px;
 }
 
-.settings-tabs .ant-tabs-nav {
+.settings-tabs.ant-tabs-left .ant-tabs-nav {
   width: 124px;
   flex: 0 0 124px;
 }
@@ -3777,7 +3771,7 @@ button {
   display: none;
 }
 
-.settings-tabs .ant-tabs-content-holder {
+.settings-tabs.ant-tabs-left .ant-tabs-content-holder {
   padding-left: 20px;
 }
 
@@ -4034,14 +4028,14 @@ html.vt-morph .detail {
   }
 }
 
-@keyframes panel-in {
+@keyframes conversation-in {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.995);
+    transform: translateX(-32px);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: none;
   }
 }
 
@@ -4075,9 +4069,11 @@ html.vt-morph .detail {
   animation-delay: 140ms;
 }
 
-/* 详情面板切换时轻轻上浮（配合 key 重挂载） */
-.detail {
-  animation: panel-in var(--dur-slow) var(--ease-out) both;
+/* 按会话重新挂载时，聊天区从列表方向滑入。 */
+@media (prefers-reduced-motion: no-preference) {
+  :where(:root:not([data-motion='reduced'])) .detail--workbench {
+    animation: conversation-in var(--dur-slow) var(--ease-out);
+  }
 }
 
 /* 主题切换：只过渡颜色，不动布局 */
@@ -4506,13 +4502,6 @@ html.vt-morph .detail {
     font-size: 1.125rem;
   }
 
-  .trace-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .trace-side {
-    position: static;
-  }
 }
 
 @media (max-width: 900px) {
@@ -4581,7 +4570,7 @@ html.vt-morph .detail {
 
 @media (max-width: 640px) {
   /* 窄屏设置弹窗：导航压窄、控件换行堆叠 */
-  .settings-tabs .ant-tabs-nav {
+  .settings-tabs.ant-tabs-left .ant-tabs-nav {
     width: 96px;
     flex: 0 0 96px;
   }
@@ -4595,8 +4584,27 @@ html.vt-morph .detail {
     margin-right: 6px;
   }
 
-  .settings-tabs .ant-tabs-content-holder {
+  .settings-tabs.ant-tabs-left .ant-tabs-content-holder {
     padding-left: 12px;
+  }
+
+  .settings-tabs.ant-tabs-top > .ant-tabs-nav {
+    margin-bottom: 12px;
+  }
+
+  .settings-tabs .ant-tabs-content-holder,
+  .settings-tabs .set-row__control {
+    min-width: 0;
+  }
+
+  .settings-tabs .settings__avatar-actions {
+    min-width: 0;
+  }
+
+  .settings-tabs .settings__avatar-btns,
+  .settings-tabs .settings__inline-actions {
+    max-width: 100%;
+    flex-wrap: wrap;
   }
 
   .set-row {
@@ -4670,7 +4678,11 @@ html.vt-morph .detail {
     font-size: 0.6563rem;
     color: var(--text-3);
     text-decoration: none;
+    border: 0;
     border-radius: var(--radius-sm);
+    background: transparent;
+    font-family: inherit;
+    cursor: pointer;
     transition: color var(--dur-fast) var(--ease-out),
       background-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
   }
@@ -5697,21 +5709,6 @@ html.vt-morph .detail {
   color: var(--text-3);
 }
 
-.connect-progress__dws {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 0.7188rem;
-  color: var(--text-3);
-}
-
-.connect-progress__meta {
-  margin-top: 6px;
-  font-size: 0.7188rem;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-3);
-}
-
 .connect-progress .ant-progress {
   line-height: 1;
 }
@@ -5735,7 +5732,7 @@ html.vt-morph .detail {
 
 .connect-card__head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 12px;
   padding: 16px 18px;
 }
@@ -5809,7 +5806,7 @@ html.vt-morph .detail {
 .connect-card__tools {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 8px;
   flex: none;
   flex-wrap: wrap;
 }
@@ -5819,6 +5816,35 @@ html.vt-morph .detail {
   flex-direction: column;
   gap: 10px;
   padding: 0 18px 16px;
+}
+
+.connect-card__instruction {
+  margin: 0;
+  padding: 12px;
+  border-radius: var(--r-8);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.8125rem;
+  line-height: 1.65;
+}
+
+/* 凭据只有管理员能拿到的平台：编号步骤要比说明文字更显眼，用户照着做就行 */
+.connect-card__steps {
+  margin: 0;
+  padding: 12px 12px 12px 2rem;
+  display: grid;
+  gap: 6px;
+  border-radius: var(--r-8);
+  border: 1px solid var(--border);
+  font-size: 0.8125rem;
+  line-height: 1.65;
+  color: var(--text);
+}
+
+.connect-card__advanced-content {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
 }
 
 .connect-card__owner {
@@ -6239,9 +6265,9 @@ html.vt-morph .detail {
 .app-config-wechat-rpa {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
   margin-top: 12px;
-  padding: 10px 12px;
+  padding: 14px 16px;
   border: 1px solid var(--brand-line);
   border-radius: var(--r-10);
   background: var(--brand-soft);
@@ -6258,10 +6284,48 @@ html.vt-morph .detail {
 }
 
 .app-config-wechat-rpa__head strong {
+  font-size: 0.875rem;
+}
+
+.app-config-wechat-rpa__guidance {
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+/* 微信主路径：3 步可点动作，盖过「连不上辅助程序」的报错 */
+.app-config-wechat-rpa__steps {
+  margin: 0;
+  padding: 12px 12px 12px 2rem;
+  display: grid;
+  gap: 6px;
+  border-radius: var(--r-8);
+  border: 1px solid var(--border);
+  font-size: 0.8125rem;
+  line-height: 1.65;
+  color: var(--text);
+}
+
+.app-config-wechat-rpa__advanced,
+.wechat-pull-modal__options {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.app-config-wechat-rpa__advanced summary,
+.wechat-pull-modal__options summary {
+  cursor: pointer;
+  color: var(--text-2);
   font-size: 0.8125rem;
 }
 
+.app-config-wechat-rpa__advanced .app-config-fields {
+  margin-top: 12px;
+}
+
 .app-config-wechat-rpa__status {
+  margin: 0;
   font-size: 0.7188rem;
   line-height: 1.55;
   color: var(--text-2);
@@ -6801,31 +6865,7 @@ html.vt-morph .detail {
   flex-wrap: wrap;
 }
 
-/* 更多信息 */
-.detail__more {
-  max-width: 760px;
-  margin-top: 14px;
-  padding: 12px 24px;
-  border-radius: var(--r-12);
-  border: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
-  background: var(--surface);
-}
-
-.detail__more > summary {
-  cursor: pointer;
-  font-size: 0.75rem;
-  color: var(--text-3);
-  list-style: none;
-}
-
-.detail__more > summary::-webkit-details-marker {
-  display: none;
-}
-
-.detail__more[open] {
-  padding-bottom: 14px;
-}
-
+/* 消息信息弹窗 */
 .detail__more-flow {
   margin-top: 14px;
   padding-top: 12px;
@@ -7153,7 +7193,8 @@ html.vt-morph .detail {
 
 .list-header__title-row {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -7331,11 +7372,10 @@ html.vt-morph .detail {
   padding: 10px 10px 16px;
 }
 
-/* 分组列表：与列表栏同底色（白），行本身不描边，只靠 hover / 选中底色区分 */
+/* 分组列表沿用会话面板底色。 */
 .list-scroll--grouped {
   gap: 2px;
   padding: 8px 10px 20px;
-  background: var(--surface);
 }
 
 /* 列表行：白底，选中浅蓝，未读只看蓝点 */
@@ -7464,16 +7504,18 @@ html.vt-morph .detail {
 /* ---------------- 右侧：聊天 + AI ---------------- */
 .detail--workbench {
   background: var(--bg);
+  container: conversation / inline-size;
 }
 
 .wb {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   height: 100%;
   min-height: 0;
 }
 
-.wb:has(> .ai-panel) {
+.wb:has(> .wb__ai) {
   grid-template-columns: minmax(0, 1fr) var(--ai-w);
 }
 
@@ -7485,14 +7527,23 @@ html.vt-morph .detail {
   background: var(--surface);
 }
 
-/* 顶部信息栏：紧凑一行，不抢聊天空间 */
-.chat-head {
-  flex: 0 0 auto;
+.wb__ai {
   display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+.wb__ai > .ai-panel {
+  flex: 1;
+}
+
+.chat-head {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 10px;
-  min-height: 60px;
-  padding: 10px 16px;
+  gap: 8px 14px;
+  padding: 12px 16px 10px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
 }
@@ -7502,10 +7553,10 @@ html.vt-morph .detail {
   align-items: center;
   gap: 10px;
   min-width: 0;
-  flex: 1 1 auto;
 }
 
 .chat-head__who {
+  flex: 1;
   min-width: 0;
 }
 
@@ -7514,7 +7565,8 @@ html.vt-morph .detail {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  font-size: 0.9375rem;
+  margin: 0;
+  font-size: 1.0625rem;
   font-weight: 600;
   color: var(--text);
 }
@@ -7549,19 +7601,74 @@ html.vt-morph .detail {
 }
 
 .chat-head__tags {
+  grid-column: 1 / -1;
   display: flex;
   align-items: center;
   gap: 6px;
-  flex: 0 1 auto;
   flex-wrap: wrap;
-  justify-content: flex-end;
 }
 
 .chat-head__actions {
+  grid-area: 1 / 2;
   display: flex;
   align-items: center;
   gap: 2px;
-  flex: 0 0 auto;
+}
+
+.chat-head__ai-toggle.ant-btn {
+  display: none;
+}
+
+@container conversation (max-width: 719px) {
+  .wb:has(> .wb__ai) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .wb__ai {
+    display: none;
+    grid-area: 2 / 1;
+  }
+
+  .wb--ai-view .wb__ai {
+    display: flex;
+  }
+
+  .wb--ai-view .wb__chat {
+    grid-area: 2 / 1;
+    visibility: hidden;
+    opacity: 0;
+  }
+
+  .chat-head__ai-toggle.ant-btn {
+    display: inline-flex;
+  }
+}
+
+@container conversation (max-width: 440px) {
+  .chat-head {
+    padding-inline: 12px;
+    column-gap: 8px;
+  }
+
+  .chat-head__shortcut.ant-btn {
+    display: none;
+  }
+
+  .chat-head__lead {
+    gap: 6px;
+  }
+
+  .chat-head__meta {
+    min-width: 0;
+    flex-wrap: wrap;
+    gap: 0 5px;
+    white-space: normal;
+  }
+
+  .chat-foot .composer__bar {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
 }
 
 .chat-head__icon,
@@ -8395,23 +8502,14 @@ html.vt-morph .detail {
   :root {
     --list-w: 300px;
   }
-
-  /* 窄屏优先保聊天阅读区：AI 面板默认隐藏，用列表/详情切换保留全部功能 */
-  .wb:has(> .ai-panel) {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .ai-panel {
-    display: none;
-  }
-
-  .chat-head__tags .identity-tag {
-    display: none;
-  }
 }
 
 /* 窄屏收尾：左侧导航在 ≤640px 收起（底部导航接管），列表铺满时去掉右边线 */
 @media (max-width: 900px) {
+  .chat-head__icon.ant-btn {
+    display: none;
+  }
+
   .list-pane {
     border-right: 0;
   }
@@ -8509,6 +8607,49 @@ html.vt-morph .detail {
   flex: 0 0 auto;
   font-size: 0.6875rem;
   color: var(--text-3);
+}
+
+.compose-contact-results {
+  display: grid;
+  gap: 4px;
+  max-height: 176px;
+  overflow-y: auto;
+  margin-top: 6px;
+  padding: 2px;
+}
+
+.compose-contact-results .compose-contact-result {
+  min-width: 0;
+  height: auto;
+  padding: 4px 8px;
+}
+
+.compose-contact-result > .compose-target__option {
+  width: 100%;
+  min-width: 0;
+}
+
+.compose-contact-results .compose-contact-result[aria-pressed='true'] {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.compose-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.compose-footer__recipient {
+  min-width: 0;
+  color: var(--text-2);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.compose-footer__recipient strong {
+  color: var(--text);
 }
 
 /* =====================================================================
@@ -8844,7 +8985,6 @@ html.vt-morph .detail {
 
 /* ---------- 卡片模式：去掉页面级分割线，用留白分层 ---------- */
 .inbox-page,
-.trace-page,
 .page {
   background: transparent;
 }
@@ -8854,53 +8994,18 @@ html.vt-morph .detail {
   background: transparent;
 }
 
-.list-pane {
-  border-right: 0;
-  border-radius: var(--r-18);
-  background: var(--panel-card);
-  box-shadow: var(--shadow-card);
-  overflow: hidden;
-}
-
 .list-header {
   border-bottom: 0;
 }
 
-.detail-pane,
 .detail--workbench {
   background: transparent;
 }
 
-/* 未选中会话时右栏是一张空卡，而不是一块裸露的背景 */
 .detail-pane > .empty-state {
   flex: 1;
   display: grid;
   place-items: center;
-  border-radius: var(--r-18);
-  background: var(--panel-card);
-  box-shadow: var(--shadow-card);
-}
-
-.wb {
-  gap: var(--card-gap);
-}
-
-.wb__chat {
-  border-radius: var(--r-18);
-  background: var(--panel-card);
-  box-shadow: var(--shadow-card);
-  overflow: hidden;
-}
-
-.chat-head {
-  border-bottom: 0;
-}
-
-/* AI 助手独立成卡，与聊天区之间留缝（原来靠 1px 竖线分隔） */
-.ai-panel {
-  border-left: 0;
-  border-radius: var(--r-18);
-  box-shadow: var(--shadow-card);
 }
 
 /* 待办 / 回放 / 账号 / 连接这类整页视图：整页就是一张卡片 */
@@ -8933,9 +9038,7 @@ html.vt-morph .detail {
 
 /* =====================================================================
    背景与卡片分层
-   浅色：整页纯白（不再铺天光渐变），卡片靠「柔和投影 + 顶沿细高光」浮起来；
-        白底白卡必须有投影，否则卡片边界会消失成一整片白。
-   深色：保留极淡的品牌光，纯黑底上卡片已有色差，不需要额外处理。
+   普通页面使用实色卡片，收件箱工作台使用带高光的半透明玻璃面板。
    ===================================================================== */
 
 :root {
@@ -8955,7 +9058,7 @@ html.vt-morph .detail {
 
 /* 浅色整页纯白：只在默认（非 dark）主题生效 */
 :root:not([data-theme='dark']) .app-shell {
-  background: #fff;
+  background: var(--app-backdrop);
 }
 
 
@@ -8974,30 +9077,13 @@ html.vt-morph .detail {
     var(--bg);
 }
 
-/* 卡片顶沿的细高光：不是描边，是纸被光压住的那一点厚度 */
 .side,
-.list-pane,
-.wb__chat,
-.page,
-.ai-panel,
-.detail-pane > .empty-state {
+.page {
   box-shadow: var(--shadow-card), inset 0 1px 0 var(--card-edge);
 }
 
-/**
- * 浅色纯白底：白卡片叠白底，只靠单一阴影会显得又平又糊。
- * 这里用「微渐变 + 五层阴影」做出立体卡片：
- *  · 顶亮底暗的极淡渐变给出受光面，像一块浮起的纸板；
- *  · 1px 外沿定轮廓（4%，不是可见描边）；
- *  · 贴地阴影 + 扩散阴影分两层，模拟「近处实、远处虚」的落影；
- *  · 内顶高光 + 内底暗边，补足厚度。
- */
 :root:not([data-theme='dark']) .side,
-:root:not([data-theme='dark']) .list-pane,
-:root:not([data-theme='dark']) .wb__chat,
-:root:not([data-theme='dark']) .page,
-:root:not([data-theme='dark']) .ai-panel,
-:root:not([data-theme='dark']) .detail-pane > .empty-state {
+:root:not([data-theme='dark']) .page {
   background: linear-gradient(180deg, #ffffff 0%, #fdfdfe 55%, #f9f9fb 100%);
   box-shadow:
     0 0 0 1px rgba(17, 17, 19, 0.055),
@@ -9006,6 +9092,88 @@ html.vt-morph .detail {
     0 18px 34px -22px rgba(17, 17, 19, 0.35),
     inset 0 1px 0 rgba(255, 255, 255, 0.95),
     inset 0 -2px 5px -3px rgba(17, 17, 19, 0.06);
+}
+
+/* 收件箱玻璃：冷色底光透过面板，实体边框和内侧反光勾出圆角。 */
+:root {
+  --app-backdrop:
+    radial-gradient(ellipse at 12% 0%, rgb(177 205 246 / 56%), transparent 50%),
+    radial-gradient(ellipse at 95% 100%, rgb(202 207 246 / 55%), transparent 54%),
+    rgb(234 240 248);
+  --inbox-glass: linear-gradient(152deg, rgb(255 255 255 / 86%), rgb(247 251 255 / 49%));
+  --inbox-glass-rim: rgb(92 115 152 / 29%);
+  --inbox-glass-highlight: inset 0 1px 1px rgb(255 255 255 / 95%);
+  --inbox-glass-shadow: 0 2px 4px rgb(52 76 115 / 9%), 0 14px 32px -16px rgb(52 76 115 / 38%);
+  --inbox-glass-fill: rgb(255 255 255 / 58%);
+  --inbox-ai-glass: linear-gradient(152deg, rgb(248 251 255 / 87%), rgb(224 235 255 / 66%));
+}
+
+:root[data-theme='dark'] {
+  --app-backdrop:
+    radial-gradient(ellipse at 12% 0%, rgb(45 80 132 / 46%), transparent 50%),
+    radial-gradient(ellipse at 95% 100%, rgb(66 55 112 / 40%), transparent 54%),
+    rgb(11 16 26);
+  --inbox-glass: linear-gradient(152deg, rgb(42 54 76 / 82%), rgb(21 28 43 / 61%));
+  --inbox-glass-rim: rgb(163 188 231 / 31%);
+  --inbox-glass-highlight: inset 0 1px 1px rgb(221 235 255 / 20%);
+  --inbox-glass-shadow: 0 2px 4px rgb(0 0 0 / 22%), 0 14px 32px -16px rgb(0 0 0 / 58%);
+  --inbox-glass-fill: rgb(35 46 64 / 76%);
+  --inbox-ai-glass: linear-gradient(152deg, rgb(47 63 91 / 70%), rgb(24 35 58 / 76%));
+}
+
+:root[data-theme='dark'] .app-shell:has(.inbox-page) {
+  background: var(--app-backdrop);
+}
+
+.app-content:has(> .inbox-page) {
+  overflow: clip;
+  overflow-clip-margin: var(--card-gap);
+}
+
+:root .app-shell:has(.inbox-page) .side,
+.inbox > :is(.list-pane, .detail-pane) {
+  border: 1px solid var(--inbox-glass-rim);
+  border-radius: var(--r-18);
+  background: var(--inbox-glass);
+  box-shadow: var(--inbox-glass-highlight), var(--inbox-glass-shadow);
+  backdrop-filter: blur(14px) saturate(145%);
+  -webkit-backdrop-filter: blur(14px) saturate(145%);
+}
+
+.inbox .list-pane {
+  overflow: hidden;
+}
+
+.inbox :where(.wb__chat, .chat-scroll) {
+  background: transparent;
+}
+
+.inbox :where(.chat-head, .chat-foot) {
+  border-color: color-mix(in srgb, var(--inbox-glass-rim) 72%, transparent);
+  background: var(--inbox-glass-fill);
+}
+
+.inbox .wb__ai > .ai-panel {
+  margin: 10px;
+  border: 1px solid var(--inbox-glass-rim);
+  border-radius: var(--r-16);
+  background: var(--inbox-ai-glass);
+  box-shadow: var(--inbox-glass-highlight), var(--shadow-sm);
+}
+
+.inbox :where(.composer, .ai-block) {
+  border-color: var(--inbox-glass-rim);
+  background: var(--inbox-glass-fill);
+  box-shadow: var(--inbox-glass-highlight), var(--shadow-sm);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root .app-shell:has(.inbox-page) .side,
+  .inbox > :is(.list-pane, .detail-pane) {
+    background-color: var(--panel-card);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
 }
 
 /* 弹窗沿用同一套卡片语言 */
@@ -9277,24 +9445,6 @@ html.vt-morph .detail {
   place-items: center;
 }
 
-/* ---------------------------------------------------------------------------
-   微信「按需拉取」：微信 4.x 无可访问控件树，只能靠选中复制读取。
-   样式保持克制：一行按钮 + 一行灰字说明，不做强调色块。
---------------------------------------------------------------------------- */
-.wechat-pull {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-top: 8px;
-}
-
-.wechat-pull__hint {
-  font-size: 0.75rem;
-  line-height: 1.5;
-  color: var(--text-2);
-}
-
 .wechat-pull-modal__lead {
   margin: 0 0 16px;
   font-size: 0.8125rem;
@@ -9315,10 +9465,14 @@ html.vt-morph .detail {
 }
 
 .wechat-pull-modal__note {
-  margin: 14px 0 0;
+  margin: 6px 0 0;
   font-size: 0.75rem;
   line-height: 1.6;
   color: var(--text-3);
+}
+
+.wechat-pull-modal__options {
+  margin-top: 16px;
 }
 
 /* ============================================================

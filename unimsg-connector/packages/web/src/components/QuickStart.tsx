@@ -12,6 +12,7 @@ import { useState } from 'react';
 import { InboxOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { INJECT_PLATFORMS, type InjectPlatform } from '../services/demoSamples';
 import { PLATFORM_META } from '../utils/format';
+import { SEARCH_SHORTCUT_LABEL } from '../hooks/useHotkeys';
 
 /** 键位提示：与 useHotkeys 绑定的一致 */
 const KEYS: Array<[string, string]> = [
@@ -19,7 +20,7 @@ const KEYS: Array<[string, string]> = [
   ['Enter', '打开'],
   ['R', '回复'],
   ['E', '完成'],
-  ['⌘K', '搜索'],
+  [SEARCH_SHORTCUT_LABEL, '搜索'],
 ];
 
 export function QuickStart({
@@ -28,7 +29,7 @@ export function QuickStart({
 }: {
   demoMode: boolean;
   /** 注入一条样例；抛错由调用方提示。resolve 后按钮恢复可点 */
-  onInject: (platform?: InjectPlatform) => Promise<void>;
+  onInject: (platform?: InjectPlatform) => Promise<unknown>;
 }) {
   const [busy, setBusy] = useState<InjectPlatform | 'demo' | null>(null);
 

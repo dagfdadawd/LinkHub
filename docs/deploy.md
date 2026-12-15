@@ -27,9 +27,8 @@
 docker --version
 docker compose version
 
-# 1) 拿到源码
-git clone https://github.com/lebin2025/LinkHub.git
-cd LinkHub/unimsg-connector
+# 1) 解压决赛提交的源码包，在解压目录打开终端
+cd unimsg-connector
 
 # 2) 可选：复制环境变量模板（不复制也能启动，默认全平台 Mock）
 cp .env.example .env
@@ -42,27 +41,28 @@ docker compose ps
 docker compose logs -f app
 
 # 5) 打开统一入口
-#    http://<服务器IP>:3001
+#    http://127.0.0.1:3001（宿主机）
+#    第一次访问时注册 LinkHub 账号，已有账号直接登录。
 ```
 
-冒烟自检（把 `<IP>` 换成服务器地址；本机用 `127.0.0.1`）：
+在宿主机检查服务健康状态：
 
 ```bash
 # 健康检查（公共接口）
 curl http://127.0.0.1:3001/api/health
 
-# 带令牌读取消息列表（默认令牌见下）
-curl -H "Authorization: Bearer linkhub-local-demo-2026-change-me" \
-     http://127.0.0.1:3001/api/messages
-
-# 发送能力（含文件上限）
-curl -H "Authorization: Bearer linkhub-local-demo-2026-change-me" \
-     http://127.0.0.1:3001/api/capabilities
 ```
 
-浏览器里验证闭环：顶栏 **新建发送** → 选平台 + 填目标会话（邮箱平台可选发件账号）+ 文本/附件 → 发送，
-消息立刻进入收件箱，状态经 WebSocket 从 `replied` 推进到 `sent` / `synced`，
-在「全链路回放」里可逐条查看 `composed → processing → replied → sent → synced`。
+在全 Mock 的新部署上，注册并进入收件箱，点击「注入示例」分别导入飞书和钉钉消息。
+在详情页确认待办、回复一个小文件并标记完成。打开「全链路」核对接收、待办确认、模拟受理与回流、完成记录。
+CI 使用同一 Compose 配置检查登录限制、网页资源和两条模拟闭环。容器重建后复核账号、待办标题、截止时间、完成态、回复文件元数据和回放。
+本地可在全 Mock、全新数据卷上运行同一检查：
+
+```bash
+docker compose exec -T app node scripts/deployment-smoke.mjs http://127.0.0.1:3001 write
+docker compose up --force-recreate --wait --wait-timeout 120
+docker compose exec -T app node scripts/deployment-smoke.mjs http://127.0.0.1:3001 verify
+```
 
 **账号自检（只读，判断"填对了没有 / 平台连不连得通"）**——账号页的「已配置 / 真实接口」只代表变量填齐，**以 doctor 的 PASS/FAIL 为准**：
 
@@ -77,26 +77,20 @@ docker compose exec app pnpm --filter @unimsg/server run doctor --platform=feish
 
 ---
 
-## 3. 入密码牌（必读）
+## 3. 登录与远程访问
 
-生产模式下项目自带安全闸门会**拒绝使用默认 `dev-token` 启动**。
-因此 compose 单独使用 `LINKHUB_DEPLOY_TOKEN`（默认 `linkhub-local-demo-2026-change-me`）：
+Docker 部署要求登录。浏览器通过登录接口获取会话令牌，该令牌同时用于业务 API 和 WebSocket。
+端口默认只发布到宿主机的 `127.0.0.1`。如果通过 SSH 管理远程服务器，可在自己的电脑上打开隧道：
 
 ```bash
-# 生成强随机令牌（Linux/macOS）
-openssl rand -hex 24
-
-# 在 unimsg-connector/.env 里写入，然后必须重新构建
-LINKHUB_DEPLOY_TOKEN=<上一步结果>
-docker compose up -d --build
+ssh -N -L 3001:127.0.0.1:3001 用户名@服务器
 ```
 
-> ⚠️ 该令牌在**前端构建期**被注入 bundle，同时是**后端运行期**的 Bearer 令牌，
-> 两者必须一致。修改后一定要 `--build`，否则前端会持续 401。
-> 这是演示级方案；正式系统应改为登录后签发的短期凭证（见 [reference.md](reference.md)「已知限制」）。
+然后打开 `http://127.0.0.1:3001`。需要让评委直接访问时，在宿主机配置支持 WebSocket 的 HTTPS 反向代理，
+代理到 `127.0.0.1:3001`。开放代理前先完成管理员注册，并在 `.env` 配置
+`AUTH_REGISTRATION=closed`。如需允许其他人注册，可保留注册入口并配置 `AUTH_SIGNUP_CODE`。
 
-`.env` 中的 `API_TOKEN=dev-token` 会被 compose 的 `environment` 覆盖，不会导致启动失败。
-其余 `FEISHU_*` / `DINGTALK_*` / `WECHAT_*` / `MAIL_*` / `LLM_*` 变量通过 `env_file` 注入容器，
+`FEISHU_*` / `DINGTALK_*` / `WECHAT_*` / `MAIL_*` / `LLM_*` 等变量通过 `env_file` 注入容器，
 换账号只改 `.env` 后 `docker compose up -d`（无需重新构建）。
 本人身份变量（`FEISHU_IDENTITY` / `FEISHU_USER_RECEIVE` / `DINGTALK_IDENTITY` / `DWS_*` 等）同样走 `env_file`；
 改 `FEISHU_REDIRECT_URI` 后重启容器即可生效（无需重建镜像）。容器内本人身份的额外步骤与限制见第 5 节。
@@ -105,16 +99,18 @@ docker compose up -d --build
 
 ## 4. 数据与回放持久化
 
-`DATA_DIR=/app/data` 时，仓储把消息、闭环日志、幂等表、DLQ 原子写入
-`/app/data/linkhub-state.json`（先写 `.tmp` 再 rename，容器被强杀也不会写坏）。
-该文件挂在 `linkhub-data` 卷上：
+SQLite 将消息、闭环日志和死信写入 `/app/data/linkhub.db`。同一数据卷也保存注册账号和本地连接配置。
+空库可以在启动时从旧版 `linkhub-state.json` 迁移。迁移以事务写入，并将旧快照保留为 `.migrated`。
+库里已有数据时保留原快照供核对。
 
 ```bash
 # 查看数据卷
 docker volume inspect linkhub_linkhub-data
 
-# 备份
-docker compose exec app cat /app/data/linkhub-state.json > linkhub-backup.json
+# 备份完整数据卷（停写后打包）
+docker compose stop app
+docker compose run --rm --no-deps app tar -C /app/data -czf - . > linkhub-backup.tar.gz
+docker compose start app
 
 # 彻底重置演示数据（会清空收件箱与回放）
 docker compose down
@@ -136,7 +132,7 @@ docker compose up -d
 
 1. **回调地址要与浏览器实际访问的地址一致**：OAuth 授权在浏览器里完成，飞书会跳回 `FEISHU_REDIRECT_URI`。
    - 浏览器在宿主机、容器端口映射为 `HOST_PORT`（默认 3001）：设 `FEISHU_REDIRECT_URI=http://localhost:<HOST_PORT>/api/feishu/oauth/callback`；
-   - 直接访问服务器 IP：用 `http://<服务器IP>:<端口>/api/feishu/oauth/callback`（或反向代理域名），并保证该地址从浏览器可达；
+   - 使用 HTTPS 反向代理时，设为公开域名上的 `https://<域名>/api/feishu/oauth/callback`；
    - **先把同一个值填进飞书后台「安全设置 → 重定向 URL」，再重启容器**（协议 / 域名 / 端口 / 路径 / 斜杠逐字符一致）。
 2. **令牌持久化**：飞书令牌文件默认落在 `DATA_DIR`（容器为 `/app/data/feishu-user-token.json`），已挂 `linkhub-data` 卷——容器重建后授权不丢，除非删除数据卷。
 3. **接收水位**：建议显式把水位文件放到数据卷，例如 `FEISHU_USER_STATE_FILE=/app/data/.feishu-user-receive.json`（默认路径以 `.env.example` 注释为准），避免容器重建后重新立基线。
@@ -199,7 +195,7 @@ docker compose up -d          # 不要加 --build
 | 重启 | `docker compose restart app` |
 | 停止并保留数据 | `docker compose down` |
 | 重新构建 | `docker compose up -d --build` |
-| 调整附件上限 | `MAX_UPLOAD_MB`（请求体，默认 32）；单文件/总数上限在 `packages/shared/src/message.ts` 的 `FILE_LIMITS` |
+| 调整附件上限 | Compose 将 `MAX_UPLOAD_MB` 设为 64 MB，覆盖总计 40 MiB 附件的 Base64 编码开销。使用反向代理时同步检查代理的请求体上限 |
 
 ---
 
@@ -216,8 +212,8 @@ docker compose up -d          # 不要加 --build
 
 ## 9. 如实说明的边界
 
-- **未使用 PostgreSQL / Redis**：当前为单实例 + 文件快照，多实例水平扩展时限流、token 缓存、消息不共享（`001_init.sql` 与仓储接口已预留切换点）。
+- **单实例部署**使用挂载在 `/app/data` 的 SQLite。消息、账号和链路记录随命名卷保留，适合单副本运行。
 - **高可用未实现**：没有负载均衡 / 容灾，附加分项不申领。
 - **真实平台文件通道未端到端验证**：飞书 / 邮箱的媒体上传与 MIME 附件已按官方接口实现并有单测，但受租户策略限制，现场演示默认走 Mock 通道（界面会明确标注「模拟发送」）。
 - **本人身份不是容器开箱能力**：飞书需管理员开用户身份权限 + 重定向 URL 与容器访问地址一致；钉钉 dws 需自建 glibc 镜像安装并在容器内 device-flow 登录，**默认镜像不包含 dws**——不配置时自动回退机器人，不会假成功（详见第 5 节）。
-- 前端令牌进 bundle 是演示级取舍，见 [reference.md](reference.md)「已知限制」。
+- Docker 部署的前端从用户登录接口取得会话令牌，业务接口只接受已登录会话。

@@ -6,6 +6,9 @@
  */
 import { Platform, type DeliveryMode, type PlatformIdentityView } from '@unimsg/shared';
 import { config } from '../config';
+import { accountIsolationEnabled, platformAccountOwner } from './platformAccountIsolation';
+import { usableIsolatedMail } from './isolatedMailAccounts';
+import { dingtalkAccountReady, dingtalkReceiveStatus, type DingtalkReceiveStatus } from './dingtalkAccounts';
 import { mailAccountSummary } from '../config/runtime';
 import { peekMailAccounts } from './mailAccounts';
 import { resolveIdentity } from './identity';
@@ -37,6 +40,8 @@ export interface AccountView {
   /** 本次实际通道 real / mock */
   mode: DeliveryMode;
   canReceive: boolean;
+  /** 仅独立钉钉账号有订阅生命周期，不能从发送授权反推。 */
+  receiveState?: DingtalkReceiveStatus['state'];
   canSend: boolean;
   /** 缺失的环境变量名（不含值） */
   missing: string[];
@@ -65,6 +70,21 @@ export function maskAddress(address: string): string {
 }
 
 export function listAccounts(): AccountView[] {
+  if (accountIsolationEnabled()) {
+    const accounts = usableIsolatedMail(platformAccountOwner());
+    const mail = accounts.length > 0;
+    const dingtalk = dingtalkAccountReady();
+    const receiver = dingtalkReceiveStatus();
+    return [
+      { platform: Platform.DINGTALK, label: '钉钉', configured: dingtalk, policy: 'user', mode: dingtalk ? 'real' : 'mock',
+        canReceive: receiver.canReceive, receiveState: receiver.state, canSend: dingtalk, missing: [],
+        warnings: dingtalk && !receiver.canReceive ? [receiver.hint] : [], reason: receiver.hint,
+        identity: { ...resolveIdentity(Platform.DINGTALK), receiveHint: receiver.hint } },
+      { platform: Platform.MAIL, label: '邮箱', configured: mail, policy: 'auto', mode: mail ? 'real' : 'mock',
+        canReceive: mail, canSend: mail, missing: [], warnings: [], reason: mail ? '本账号的邮箱已连接' : '请先连接并验证自己的邮箱',
+        accounts: accounts.map((a) => ({ ...mailAccountSummary(a), address: maskAddress(a.address), mode: 'real' as const })) },
+    ];
+  }
   return Object.values(Platform).map((platform) => {
     const r = config.runtime[platform];
     const view: AccountView = {
@@ -116,7 +136,7 @@ export function listAccounts(): AccountView[] {
           bridge.canReceive
             ? `RPA 桥已确认：${bridge.receiveReason}`
             : bridge.receiveMode === 'pull'
-              ? '微信 4.x 自动接收不可用；在收件箱选微信渠道后点「从微信拉取当前会话」即可按需接收'
+              ? '当前仅按需收取：在微信打开目标聊天，到收件箱点「导入微信聊天」。'
               : `RPA 桥不可用：${bridge.receiveReason}`,
         );
       }

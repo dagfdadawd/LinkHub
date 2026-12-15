@@ -10,8 +10,9 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Dayjs } from 'dayjs';
-import { Alert, App as AntApp, Button, Checkbox, DatePicker, Input, Modal, Radio, Select, Space, Tag } from 'antd';
-import { CheckSquareOutlined, PaperClipOutlined, SendOutlined, UploadOutlined } from '@ant-design/icons';
+import { isSimulatedMessage } from '@unimsg/shared';
+import { Alert, App as AntApp, Button, Checkbox, Input, Modal, Radio, Select, Space, Tag } from 'antd';
+import { CheckSquareOutlined, PaperClipOutlined, SearchOutlined, SendOutlined, UploadOutlined } from '@ant-design/icons';
 import { FILE_LIMITS, Platform, TODO_TITLE_MAX } from '../../types';
 import type { ComposeRequest, IdentityRole, SendCapabilities } from '../../types';
 import type { AccountInfo, ContactDirectory, MailAccountInfo } from '../../services/api';
@@ -23,6 +24,7 @@ import { IdentityTag } from '../../components/IdentityTag';
 import { filesToAttachments, formatBytes, validateFiles } from '../../utils/attachments';
 import { formatSendError } from '../../utils/sendError';
 import { services, store } from '../../store';
+import { TodoDueInput } from '../todos/TodoDueInput';
 
 const { TextArea } = Input;
 
@@ -71,14 +73,6 @@ export function pickTargetLabel(
   return tail ? `${kind} · …${tail}` : `未命名${kind}`;
 }
 
-/** 目标会话输入框的提示：不同平台的目标 ID 语义不同，直接告诉用户填什么 */
-const CONVERSATION_HINT: Record<Platform, string> = {
-  [Platform.FEISHU]: '飞书 chat_id（oc_…）或单聊 open_id',
-  [Platform.DINGTALK]: '钉钉 openConversationId（cid…）或单聊 userId',
-  [Platform.MAIL]: '收件邮箱地址',
-  [Platform.WECHAT]: '微信好友昵称 / 群名（RPA 按名称定位）',
-};
-
 export function ComposeModal({
   open,
   onClose,
@@ -93,10 +87,9 @@ export function ComposeModal({
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [platform, setPlatform] = useState<Platform>(Platform.FEISHU);
   /** 选中的会话（内部存会话键，对用户只展示名字）；邮箱平台用下面的地址输入框 */
-  const [targetKey, setTargetKey] = useState<string>();
+  const [targetKey, setTargetKey] = useState<string | null>();
   const [conversationId, setConversationId] = useState('');
-  /** 微信 RPA 没有通讯录，允许直接填好友昵称/群名；手动填写优先于下拉选择 */
-  const [wechatConversationType, setWechatConversationType] = useState<'p2p' | 'group'>('p2p');
+  const [recipientType, setRecipientType] = useState<'p2p' | 'group'>('p2p');
   const [accounts, setAccounts] = useState<AccountInfo[]>([]);
   const [mailAccount, setMailAccount] = useState<string>();
   /** 本次发送身份：仅飞书/钉钉且后端身份视图可用时可指定；默认跟随后端 effectiveSend */
@@ -109,8 +102,12 @@ export function ComposeModal({
   const [todoDue, setTodoDue] = useState<Dayjs>();
   const [caps, setCaps] = useState<SendCapabilities[]>([]);
   const [sending, setSending] = useState(false);
-  /** 平台会话名录（飞书可用）：补齐「还没聊过的人 / 群」 */
+  /** 平台会话名录与按姓名查询的人员 */
   const [directory, setDirectory] = useState<ContactDirectory>();
+  const [contactInput, setContactInput] = useState('');
+  const [composingContact, setComposingContact] = useState(false);
+  const [contactSearch, setContactSearch] = useState<{ query: string }>();
+  const [contactResult, setContactResult] = useState<ContactDirectory>();
 
   // 拉一次该平台的会话名录（只读、后端有缓存）；旧后端没有该接口时保持 undefined
   useEffect(() => {
@@ -168,29 +165,56 @@ export function ComposeModal({
     );
   }, [open, platform, mailAccounts]);
 
-  /**
- * 可选目标 = 「已有会话」 ∪ 「平台会话名录」。
- *
- * 已有会话保证任何平台都能用；名录（飞书）能补上「还没聊过的人/群」，
- * 解决「为什么只能选三个」——只要这个人/群在本人账号的会话列表里就能选到。
- */
+  const cap = caps.find((c) => c.platform === platform);
+  const accountMode = accounts.find((a) => a.platform === platform)?.mode;
+  // 仅本人登录时，机器人通道可能仍是 mock。优先使用当前账号的实际发送身份。
+  const mockChannel = effectiveSend ? effectiveSend === 'mock' : (cap?.mode ?? accountMode) === 'mock';
+  const isolated = state.health?.accountIsolation === true;
+  const linkedForSend = !isolated || (platform === Platform.DINGTALK && userAvailable)
+    || (platform === Platform.MAIL && mailAccounts.length > 0);
+  useEffect(() => {
+    if (isolated && platform !== Platform.DINGTALK && platform !== Platform.MAIL) setPlatform(Platform.DINGTALK);
+  }, [isolated, platform]);
+  const requiresWechatConfirmation = platform === Platform.WECHAT && !mockChannel;
+  const isGroup = recipientType === 'group';
+  const allowContactSearch = !isGroup && !mockChannel && (platform === Platform.FEISHU || platform === Platform.DINGTALK);
+  const contactQuery = allowContactSearch ? contactInput.trim() : '';
+  const platformDirectory = directory?.platform === platform ? directory : undefined;
+
+  useEffect(() => {
+    if (!open || !contactQuery || composingContact) return;
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      services.api.contacts(platform, contactQuery)
+        .then((result) => { if (alive) setContactResult(result); })
+        .catch(() => {
+          if (alive) setContactResult({ platform, available: false, items: [], reason: '查询通讯录失败，请稍后重试。' });
+        });
+    }, contactSearch?.query === contactQuery ? 0 : 350);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [open, platform, contactQuery, contactSearch, composingContact]);
+
   const targetOptions = useMemo(() => {
-    // 平台会话名录（飞书）里的名字最可读：同一个会话 id 优先用它
-    const dirById = new Map(
-      (directory?.platform === platform ? directory.items : []).map((it) => [it.id, it]),
-    );
+    const searched = contactQuery && contactResult?.platform === platform ? contactResult.items : [];
+    const dirById = new Map(platformDirectory?.items.map((it) => [it.id, it]));
+    for (const item of searched) dirById.set(item.id, item);
 
     const fromMessages = buildConversations(state.messages)
-      .filter((c) => c.platform === platform)
+      .filter((c) => c.platform === platform && !c.messages.some(m => m.desktop || m.importedExcerpt ||
+        (!mockChannel && (isSimulatedMessage(m) || m.delivery?.mode === 'mock' ||
+          m.conversation?.id.startsWith('practice:') || m.conversation?.id.startsWith('mock:')))))
       .map((c) => {
         const withConv = c.messages.find((m) => m.conversation?.id);
         const conversationId = withConv?.conversation?.id ?? '';
-        const conversationType = withConv?.conversation?.type ?? c.conversationType;
-        // 名字候选：名录名 → 会话名 → 消息里的真实发信人名（跳过统一入口自己的假名字）
-        const readableSender = c.messages
+        const directoryItem = dirById.get(conversationId);
+        const conversationType = directoryItem?.type ?? withConv?.conversation?.type ?? c.conversationType ?? 'p2p';
+        const readableSender = conversationType === 'p2p' ? c.messages
           .map((m) => m.sender?.name)
-          .find((n): n is string => Boolean(n && !looksLikePlatformId(n) && n !== LINKHUB_SENDER));
-        const name = [dirById.get(conversationId)?.name, c.title, readableSender]
+          .find((n): n is string => Boolean(n && !looksLikePlatformId(n) && n !== LINKHUB_SENDER)) : undefined;
+        const name = [directoryItem?.name, c.title === '群聊' ? undefined : c.title, readableSender]
           .find((n): n is string => Boolean(n && !looksLikePlatformId(n)));
         return {
           value: c.key,
@@ -199,15 +223,17 @@ export function ComposeModal({
           rawTitle: [c.title, conversationId].filter(Boolean).join(' · '),
           conversationId,
           conversationType,
+          dingtalkRecipient: directoryItem?.dingtalkRecipient
+            ?? withConv?.conversation?.dingtalkRecipient,
           lastAt: c.lastAt as string | undefined,
           group: conversationType === 'group',
           fromDirectory: false,
         };
       })
-      .filter((o) => Boolean(o.conversationId));
+      .filter((o) => o.conversationId);
 
     const known = new Set(fromMessages.map((o) => o.conversationId));
-    const extra = (directory?.platform === platform ? directory.items : [])
+    const extra = [...dirById.values()]
       .filter((it) => it.id && !known.has(it.id))
       .map((it) => ({
         value: `${platform}:${it.id}`,
@@ -215,27 +241,33 @@ export function ComposeModal({
         rawTitle: [it.name, it.id].filter(Boolean).join(' · '),
         conversationId: it.id,
         conversationType: it.type,
+        dingtalkRecipient: it.dingtalkRecipient,
         lastAt: undefined as string | undefined,
         group: it.type === 'group',
         fromDirectory: true,
       }))
       .sort((a, b) => a.label.localeCompare(b.label, 'zh-Hans-CN'));
 
-    return [...fromMessages, ...extra];
-  }, [state.messages, platform, directory]);
+    const options = [...fromMessages, ...extra].filter((item) => item.conversationType === recipientType);
+    if (!contactQuery) return options;
+    if (!contactResult) return [];
+    const matches = new Set(searched.map((item) => item.id));
+    const keyword = contactQuery.toLowerCase();
+    return options.filter((item) => matches.has(item.conversationId) || item.label.toLowerCase().includes(keyword));
+  }, [state.messages, platform, platformDirectory, contactResult, contactQuery, recipientType, mockChannel]);
 
   const selectedTarget = targetOptions.find((o) => o.value === targetKey);
 
-  // 选目标：默认该平台最近的会话；用户已选的不会被新消息打断
+  // 默认选中该平台最近的个人会话；切换类型或搜索后由用户重新选择
   useEffect(() => {
-    if (!open || platform === Platform.MAIL) return;
+    if (!open || platform === Platform.MAIL || isGroup || contactQuery) return;
     setTargetKey((prev) => {
+      if (prev !== undefined) return prev;
       // 微信手动填了目标时，不被「自动选第一个会话」覆盖
       if (platform === Platform.WECHAT && conversationId.trim()) return prev;
-      if (prev && targetOptions.some((o) => o.value === prev)) return prev;
       return targetOptions[0]?.value;
     });
-  }, [open, platform, targetOptions, conversationId]);
+  }, [open, platform, targetOptions, conversationId, contactQuery, isGroup]);
 
   // 邮箱：目标是收件地址，仍用输入框；预填该平台最近一条会话（历史上用过的地址）
   useEffect(() => {
@@ -246,22 +278,22 @@ export function ComposeModal({
     setConversationId(recent?.conversation?.id ?? '');
   }, [platform, open]);
 
-  const cap = caps.find((c) => c.platform === platform);
-  const accountMode = accounts.find((a) => a.platform === platform)?.mode;
-  /** 演示模式：Mock 通道发送按钮可直接发（后端会用演示会话 mock:demo 生成模拟消息） */
-  const mockChannel = cap?.mode === 'mock' || accountMode === 'mock' || effectiveSend === 'mock';
-  /** 本次真正的目标：IM 取选中会话的 conversation.id + type，邮箱取输入的地址 */
   const manualWechatTarget = platform === Platform.WECHAT ? conversationId.trim() : '';
+  // 显式指定模拟目标，避免服务端复用不同类型的最近会话。
+  const useDemoTarget = !isolated && platform !== Platform.MAIL && mockChannel && !isGroup
+    && targetKey === undefined && targetOptions.length === 0 && !manualWechatTarget;
   const resolvedConversationId = platform === Platform.MAIL
     ? conversationId.trim()
-    : manualWechatTarget || (selectedTarget?.conversationId ?? '');
-  const resolvedConversationType = platform === Platform.MAIL
-    ? ('p2p' as const)
-    : manualWechatTarget
-      ? wechatConversationType
-      : selectedTarget?.conversationType;
-  const hasTarget = mockChannel || Boolean(resolvedConversationId);
+    : manualWechatTarget || selectedTarget?.conversationId || (useDemoTarget ? 'mock:demo' : '');
+  const recipientLabel = platform === Platform.MAIL
+    ? resolvedConversationId
+    : manualWechatTarget || selectedTarget?.label || (useDemoTarget ? '演示会话' : '');
+  const selectedRecipient = isGroup ? undefined : selectedTarget?.dingtalkRecipient;
+  const needsDingtalkPersonal = selectedRecipient?.type === 'openDingTalkId' && !mockChannel;
+  const hasTarget = (Boolean(resolvedConversationId) || (platform === Platform.MAIL && mockChannel))
+    && (!needsDingtalkPersonal || userAvailable);
   const canSend = !sending
+    && linkedForSend
     && hasTarget
     && (text.trim().length > 0 || files.length > 0)
     && (files.length === 0 || cap?.file !== false);
@@ -276,6 +308,29 @@ export function ComposeModal({
     setFiles(next);
   }
 
+  function clearContactSearch(): void {
+    setContactInput('');
+    setComposingContact(false);
+    setContactSearch(undefined);
+    setContactResult(undefined);
+  }
+
+  function renderTargetOption(item: (typeof targetOptions)[number]) {
+    return (
+      <span className="compose-target__option" title={item.rawTitle}>
+        <span className={`compose-target__avatar${item.group ? ' is-group' : ''}`} aria-hidden="true">
+          {item.group ? '群' : <UserOutlined />}
+        </span>
+        <span className="compose-target__name">{item.label}</span>
+        <span className="compose-target__meta">
+          {item.group ? '群聊' : '单聊'}
+          {item.lastAt ? ` · ${formatRelative(item.lastAt)}` : ''}
+          {item.fromDirectory ? ' · 通讯录' : ''}
+        </span>
+      </span>
+    );
+  }
+
   async function handleSend(): Promise<void> {
     if (!canSend) return;
     setSending(true);
@@ -284,16 +339,16 @@ export function ComposeModal({
       const req: ComposeRequest = {
         platform,
         ...(resolvedConversationId ? { conversationId: resolvedConversationId } : {}),
-        // 会话类型从选中的会话带过来：以前不传，群会被后端当成单聊
-        ...(resolvedConversationType ? { conversationType: resolvedConversationType } : {}),
+        conversationType: platform === Platform.MAIL ? 'p2p' : recipientType,
+        ...(selectedRecipient ? { dingtalkRecipient: selectedRecipient } : {}),
         // 会话名一起带上：不带的话这条发送会在收件箱里形成一个没有名字的会话
-        ...(selectedTarget?.label || manualWechatTarget
-          ? { conversationTitle: selectedTarget?.label ?? manualWechatTarget }
+        ...(platform !== Platform.MAIL && recipientLabel
+          ? { conversationTitle: recipientLabel }
           : {}),
         ...(platform === Platform.MAIL && mailAccount ? { mailAccount } : {}),
         // 身份显式下发：两种身份都可用时尊重用户选择；只有一种时等同 effectiveSend。
         // Mock 通道不传（服务端整体模拟，不接受身份覆盖）。
-        ...(sendIdentity ? { identity: sendIdentity } : {}),
+        ...(needsDingtalkPersonal ? { identity: 'user' } : sendIdentity ? { identity: sendIdentity } : {}),
         text: text.trim(),
         ...(attachments.length > 0 ? { attachments } : {}),
         // 勾选「同时加为待办」才带 todo：传 {} 也代表建待办（标题回退消息内容）
@@ -307,8 +362,9 @@ export function ComposeModal({
           : {}),
       };
       const taskId = await store.compose(req);
-      // 成功不再弹 toast：弹窗关闭 + 新消息出现在会话里，本身就是反馈；
-      // 失败才提示，避免每次发送都被一层浮层挡一下。
+      if (requiresWechatConfirmation) {
+        toast.info('正在微信里搜索收件人。请在确认窗口核对聊天后点击「确认并发送」。');
+      }
       setText('');
       setFiles([]);
       setTodoEnabled(false);
@@ -334,6 +390,10 @@ export function ComposeModal({
     <Modal
       open={open}
       onCancel={onClose}
+      afterClose={() => {
+        if (targetKey === null || contactQuery) setTargetKey(undefined);
+        clearContactSearch();
+      }}
       title="新建发送 · 向指定平台发送消息或文件"
       destroyOnHidden
       width={560}
@@ -342,19 +402,24 @@ export function ComposeModal({
       /* 内容区自己滚，footer 的「发送」永远可见，不用一路翻到底 */
       styles={{ body: { maxHeight: 'min(62vh, 640px)', overflowY: 'auto', paddingRight: 6 } }}
       footer={
-        <Space>
-          <Button onClick={onClose}>取消</Button>
-          <Button
-            type="primary"
-            icon={<SendOutlined />}
-            disabled={!canSend}
-            loading={sending}
-            onClick={() => void handleSend()}
-            data-testid="compose-send"
-          >
-            发送
-          </Button>
-        </Space>
+        <div className="compose-footer">
+          <span className="compose-footer__recipient" role="status">
+            {!linkedForSend ? '请先到「连接账号」授权此平台' : recipientLabel ? <>收件人 <strong>{recipientLabel}</strong></> : '请选择收件人'}
+          </span>
+          <Space>
+            <Button onClick={onClose}>取消</Button>
+            <Button
+              type="primary"
+              icon={requiresWechatConfirmation ? <SearchOutlined aria-hidden="true" /> : <SendOutlined aria-hidden="true" />}
+              disabled={!canSend}
+              loading={sending}
+              onClick={() => void handleSend()}
+              data-testid="compose-send"
+            >
+              {requiresWechatConfirmation ? '搜索收件人' : '发送'}
+            </Button>
+          </Space>
+        </div>
       }
     >
       <Space direction="vertical" size={14} style={{ width: '100%' }}>
@@ -362,8 +427,16 @@ export function ComposeModal({
           <div className="compose-field__label">目标平台</div>
           <Select
             value={platform}
-            options={PLATFORM_OPTIONS}
-            onChange={(v) => setPlatform(v as Platform)}
+            options={state.health?.accountIsolation
+              ? PLATFORM_OPTIONS.filter(({ value }) => value === Platform.DINGTALK || value === Platform.MAIL)
+              : PLATFORM_OPTIONS}
+            onChange={(v) => {
+              setPlatform(v as Platform);
+              setConversationId('');
+              setTargetKey(undefined);
+              setRecipientType('p2p');
+              clearContactSearch();
+            }}
             style={{ width: '100%' }}
             aria-label="目标平台"
           />
@@ -400,7 +473,7 @@ export function ComposeModal({
               <Input
                 value={conversationId}
                 onChange={(e) => setConversationId(e.target.value)}
-                placeholder={CONVERSATION_HINT[platform]}
+                placeholder="收件邮箱地址"
                 aria-label="目标会话"
               />
               <div className="compose-field__hint">
@@ -410,73 +483,126 @@ export function ComposeModal({
           ) : (
             <>
               <div className="compose-field__label">发送给</div>
-              <Select
-                className="compose-target"
-                showSearch
-                value={targetKey}
-                options={targetOptions}
-                onChange={setTargetKey}
-                optionFilterProp="label"
-                placeholder={
-                  targetOptions.length === 0 ? '该平台还没有会话' : '选择联系人或群'
-                }
-                disabled={targetOptions.length === 0}
-                style={{ width: '100%' }}
-                aria-label="发送给"
-                data-testid="compose-target"
-                optionRender={(option) => {
-                  const item = option.data as (typeof targetOptions)[number];
-                  return (
-                    <div className="compose-target__option" title={item.rawTitle}>
-                      <span className={`compose-target__avatar${item.group ? ' is-group' : ''}`}>
-                        {item.group ? '群' : <UserOutlined />}
-                      </span>
-                      <span className="compose-target__name">{item.label}</span>
-                      <span className="compose-target__meta">
-                        {item.group ? '群聊' : '单聊'}
-                        {item.lastAt ? ` · ${formatRelative(item.lastAt)}` : ''}
-                        {item.fromDirectory ? ' · 通讯录' : ''}
-                      </span>
-                    </div>
-                  );
+              <Radio.Group
+                aria-label="收件人类型"
+                value={recipientType}
+                optionType="button"
+                buttonStyle="solid"
+                onChange={(e) => {
+                  setRecipientType(e.target.value);
+                  setTargetKey(null);
+                  setConversationId('');
+                  clearContactSearch();
                 }}
+                options={[
+                  { value: 'p2p', label: '个人' },
+                  { value: 'group', label: '群聊' },
+                ]}
+                style={{ marginBottom: 8 }}
               />
-              <div className="compose-field__hint">
-                {targetOptions.length === 0
-                  ? directory?.reason
-                    || '该平台还没有可发送的会话：先在收件箱收到一条消息，再回到这里发送。'
-                  : directory && !directory.available
-                    ? `可发送给已有会话；${directory.reason ?? '当前平台不提供通讯录。'}`
-                    : directory?.available
-                      ? `已包含飞书本人账号可见的全部会话（${directory.items.length} 个），可直接搜索人名或群名。`
-                      : '列表来自真实的收件箱会话；选中后按该会话的类型（单聊 / 群聊）发送。'}
-              </div>
+              {allowContactSearch && (
+                <Input.Search
+                  value={contactInput}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    setContactInput(value);
+                    if (value.trim() === contactQuery) return;
+                    setTargetKey(null);
+                    setContactSearch(undefined);
+                    setContactResult(undefined);
+                  }}
+                  onCompositionStart={() => setComposingContact(true)}
+                  onCompositionEnd={() => setComposingContact(false)}
+                  onSearch={(value) => {
+                    const query = value.trim();
+                    if (!query || composingContact) return;
+                    setTargetKey(null);
+                    setContactResult(undefined);
+                    setContactSearch({ query });
+                  }}
+                  maxLength={50}
+                  allowClear
+                  enterButton="查通讯录"
+                  aria-label="通讯录关键词"
+                  placeholder="输入联系人姓名"
+                />
+              )}
+              {contactQuery ? (
+                <>
+                  <div className="compose-field__hint" role="status">
+                    {contactResult?.reason
+                      || (!contactResult ? '正在查询通讯录…' : targetOptions.length
+                        ? `找到 ${targetOptions.length} 个结果${selectedTarget ? '。' : '，请点击选择收件人。'}`
+                        : '未找到符合条件的联系人。')}
+                    {targetOptions.length > 0 && contactResult?.source && ` · ${contactResult.source}`}
+                  </div>
+                  {targetOptions.length > 0 && (
+                    <div className="compose-contact-results" role="group" aria-label="联系人搜索结果">
+                      {targetOptions.map((item) => (
+                        <Button
+                          key={item.value}
+                          block
+                          className="compose-contact-result"
+                          aria-pressed={item.value === selectedTarget?.value}
+                          onClick={() => setTargetKey(item.value)}
+                        >
+                          {renderTargetOption(item)}
+                        </Button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              ) : (platform !== Platform.WECHAT || targetOptions.length > 0) && (
+                <>
+                  <Select
+                    className="compose-target"
+                    showSearch
+                    value={selectedTarget?.value ?? null}
+                    options={targetOptions}
+                    onChange={(value) => {
+                      setTargetKey(value);
+                      if (platform === Platform.WECHAT) setConversationId('');
+                    }}
+                    optionFilterProp="label"
+                    placeholder={targetOptions.length === 0
+                      ? (isGroup ? '暂无可选群聊' : '暂无可选联系人')
+                      : (isGroup ? '选择群聊' : '选择联系人')}
+                    disabled={targetOptions.length === 0}
+                    style={{ width: '100%' }}
+                    aria-label="发送给"
+                    data-testid="compose-target"
+                    optionRender={(option) => renderTargetOption(option.data)}
+                  />
+                  {platform !== Platform.WECHAT && (
+                    <div className="compose-field__hint">
+                      {targetOptions.length === 0
+                        ? platformDirectory?.reason
+                          || `该平台还没有可发送的${isGroup ? '群聊' : '个人会话'}。收到${isGroup ? '群' : '个人'}消息后，相应会话会出现在这里。`
+                        : platformDirectory?.reason || '可从收件箱会话和平台名录中选择。'}
+                    </div>
+                  )}
+                </>
+              )}
               {platform === Platform.WECHAT && (
                 <div className="compose-wechat-target" data-testid="compose-wechat-target">
-                  <div className="compose-field__label">或直接填写微信好友 / 群名</div>
+                  <label className="compose-field__label" htmlFor="compose-wechat-name">
+                    {targetOptions.length > 0 ? '或填写' : '填写'}{isGroup ? '微信群名' : '微信好友备注名'}
+                  </label>
                   <Input
+                    id="compose-wechat-name"
                     value={conversationId}
                     onChange={(e) => {
                       setConversationId(e.target.value);
-                      // 手动输入优先：清掉下拉选择，避免用户以为选中的旧会话仍生效
-                      if (e.target.value.trim()) setTargetKey(undefined);
+                      setTargetKey(null);
                     }}
-                    placeholder="例如：张三 / 项目群（RPA 按名称定位）"
+                    placeholder={isGroup ? '例如：项目群' : '例如：张三'}
                     aria-label="微信目标会话"
                   />
-                  <Select
-                    value={wechatConversationType}
-                    onChange={(v) => setWechatConversationType(v)}
-                    style={{ width: 160, marginTop: 8 }}
-                    aria-label="微信会话类型"
-                    options={[
-                      { value: 'p2p', label: '单聊' },
-                      { value: 'group', label: '群聊' },
-                    ]}
-                  />
-                  <div className="compose-field__hint">
-                    微信没有通讯录，可直接填昵称/群名；已有会话也可以从上面选。手动填写时优先用这里的目标和类型。
-                  </div>
+                  {requiresWechatConfirmation && (
+                    <div className="compose-field__hint">
+                      搜索会打开微信。核对聊天名称并点击「确认并发送」后，LinkHub 才会粘贴正文或附件。
+                    </div>
+                  )}
                 </div>
               )}
             </>
@@ -487,7 +613,11 @@ export function ComposeModal({
         {identity && (
           <div className="compose-identity" data-testid="compose-identity">
             <div className="compose-field__label">发送身份</div>
-            {bothIdentitiesAvailable ? (
+            {needsDingtalkPersonal ? (
+              <div className="compose-field__hint">
+                {userAvailable ? '这位联系人通过钉钉本人账号发送。' : '请先连接钉钉本人账号，再向这位联系人发送。'}
+              </div>
+            ) : bothIdentitiesAvailable ? (
               <>
                 <Radio.Group
                   value={sendIdentity}
@@ -613,14 +743,11 @@ export function ComposeModal({
               </div>
               <div>
                 <div className="compose-field__label">截止时间（选填）</div>
-                <DatePicker
+                <TodoDueInput
                   value={todoDue ?? null}
                   onChange={(value) => setTodoDue(value ?? undefined)}
-                  showTime={{ format: 'HH:mm' }}
-                  format="YYYY-MM-DD HH:mm"
                   placeholder="不设置则不显示截止提醒"
-                  style={{ width: '100%' }}
-                  aria-label="待办截止时间"
+                  label="待办截止时间"
                 />
               </div>
             </div>
@@ -629,9 +756,10 @@ export function ComposeModal({
 
         {cap && (
           <Alert
-            type={cap.mode === 'mock' ? 'info' : 'success'}
+            type={mockChannel ? 'info' : 'success'}
             showIcon
-            message={`当前 ${platformMeta(platform).name} 通道：${cap.mode === 'mock' ? '演示模式（模拟发送，不会真的调用平台）' : '真实平台接口'}`}
+            message={`当前 ${platformMeta(platform).name} 通道：${mockChannel ? '演示模式（模拟发送，不会真的调用平台）' :
+              effectiveSend === 'user' && !userAvailable ? '本人身份需先授权' : '真实平台接口'}`}
             description={cap.note ?? '文本与文件都按统一消息格式转换后发送，状态会回流到全链路回放'}
           />
         )}

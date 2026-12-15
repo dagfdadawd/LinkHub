@@ -142,7 +142,7 @@ test('拉取成功：解析/转发/去重数字原样带回，并附能力边界
         assert.equal(json.duplicates, 1);
         assert.deepEqual(json.scope, ['只覆盖当前打开的会话']);
         // 请求体要按桥的约定传过去（selfName 用于把自己发的消息标成 out）
-        assert.deepEqual(seen[0], { conversation: '项目群', conversationType: 'p2p', selfName: '阿彬' });
+        assert.deepEqual(seen[0], { conversation: '项目群', conversationType: 'p2p', selfName: '阿彬', allowImportedExcerpt: true });
       });
     },
   );

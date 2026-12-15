@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { App as AntApp, Button, Input, Modal, Popconfirm, Segmented, Switch, Tabs } from 'antd';
+import { App as AntApp, Button, Grid, Input, Modal, Popconfirm, Segmented, Select, Switch, Tabs } from 'antd';
 import {
   BgColorsOutlined,
   CommentOutlined,
   DeleteOutlined,
+  HistoryOutlined,
   InfoCircleOutlined,
   LockOutlined,
   LogoutOutlined,
@@ -16,7 +17,7 @@ import type { ReactNode } from 'react';
 import { useAppState } from '../../hooks/useAppState';
 import { services, store } from '../../store';
 import { clearSession, listSessions, useSession } from '../../services/session';
-import { resetOnboardingTips } from '../../utils/onboarding';
+import { onboardingStorageFor, ONBOARDING_RESET_EVENT, resetOnboardingTips } from '../../utils/onboarding';
 import { useTheme, type ThemePreference } from '../../app/ThemeProvider';
 import {
   AVATAR_TONES,
@@ -43,6 +44,8 @@ import {
 import { addTemplate, removeTemplate, resetTemplates, useTemplates } from './templates';
 import { platformMeta } from '../../utils/format';
 import { Platform } from '../../types';
+import { TraceReplay } from '../trace/TraceReplay';
+import { useSettingsNavigation } from './useSettingsNavigation';
 
 const MAX_AVATAR_BYTES = 300 * 1024;
 const APP_VERSION = '1.1.0';
@@ -74,7 +77,10 @@ function Row({ title, description, children }: { title: string; description?: st
   );
 }
 
-export function SettingsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function SettingsModal() {
+  const { tab, traceId, setSettings } = useSettingsNavigation();
+  const open = tab !== null;
+  const onClose = () => setSettings(null);
   const profile = useProfile();
   const prefs = usePreferences();
   const state = useAppState();
@@ -266,8 +272,9 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
           ? '重连中'
           : '未连接';
   const progress = state.onboarding?.overall;
+  const screens = Grid.useBreakpoint();
   // 措辞用「平台」而不是「账号」：这里数的是平台连接的就绪数，与登录账号无关（评审 D3）
-  const accountsReadyText = `平台 ${progress?.ready ?? 0}/${progress?.total ?? 4} 已就绪（不代表已连真实平台）`;
+  const accountsReadyText = `平台 ${progress?.ready ?? 0}/${progress?.total ?? (state.health?.accountIsolation ? 2 : Object.values(Platform).length)} 已就绪（不代表已连真实平台）`;
 
   return (
     <Modal
@@ -281,7 +288,9 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     >
       <Tabs
         className="settings-tabs"
-        tabPosition="left"
+        tabPosition={screens.sm === false ? 'top' : 'left'}
+        activeKey={tab ?? 'profile'}
+        onChange={setSettings}
         items={[
           {
             key: 'profile',
@@ -331,7 +340,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                   <Input
                     value={name}
                     maxLength={24}
-                    style={{ width: 220 }}
+                    style={{ width: 220, maxWidth: '100%' }}
                     placeholder="例如：张三"
                     onChange={(e) => setName(e.target.value)}
                     onBlur={commitName}
@@ -492,7 +501,9 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                       onChange={(checked) => patchPreferences({ todoReminder: checked })}
                       aria-label="待办到期提醒"
                     />
-                    <Segmented
+                    <Select
+                      aria-label="到期提醒提前量"
+                      style={{ width: 140 }}
                       value={String(prefs.todoReminderLeadMin)}
                       onChange={(value) => patchPreferences({ todoReminderLeadMin: Number(value) })}
                       disabled={!prefs.todoReminder}
@@ -515,23 +526,25 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                       onChange={(checked) => patchPreferences({ dndEnabled: checked })}
                       aria-label="免打扰时段"
                     />
-                    <Input
-                      type="time"
-                      value={prefs.dndFrom}
-                      onChange={(e) => patchPreferences({ dndFrom: e.target.value })}
-                      disabled={!prefs.dndEnabled}
-                      style={{ width: 96 }}
-                      aria-label="免打扰开始"
-                    />
-                    <span className="set-note">→</span>
-                    <Input
-                      type="time"
-                      value={prefs.dndTo}
-                      onChange={(e) => patchPreferences({ dndTo: e.target.value })}
-                      disabled={!prefs.dndEnabled}
-                      style={{ width: 96 }}
-                      aria-label="免打扰结束"
-                    />
+                    <div className="settings__inline-actions">
+                      <Input
+                        type="time"
+                        value={prefs.dndFrom}
+                        onChange={(e) => patchPreferences({ dndFrom: e.target.value })}
+                        disabled={!prefs.dndEnabled}
+                        style={{ width: 96 }}
+                        aria-label="免打扰开始"
+                      />
+                      <span className="set-note">→</span>
+                      <Input
+                        type="time"
+                        value={prefs.dndTo}
+                        onChange={(e) => patchPreferences({ dndTo: e.target.value })}
+                        disabled={!prefs.dndEnabled}
+                        style={{ width: 96 }}
+                        aria-label="免打扰结束"
+                      />
+                    </div>
                   </div>
                 </Row>
               </div>
@@ -706,6 +719,17 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             ),
           },
           {
+            key: 'trace',
+            label: (
+              <span>
+                <HistoryOutlined aria-hidden="true" /> 链路回放
+              </span>
+            ),
+            children: tab === 'trace' && (
+              <TraceReplay traceId={traceId} onTraceChange={(id) => setSettings('trace', id)} />
+            ),
+          },
+          {
             key: 'about',
             label: (
               <span>
@@ -756,17 +780,28 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                   >
                     <Button danger>清除本地数据</Button>
                   </Popconfirm>
-                  <Button onClick={handleResetAll}>恢复默认设置</Button>
-                  <Button
-                    onClick={() => {
-                      resetOnboardingTips();
-                      onClose();
-                      navigate('/inbox');
-                      message.success('已重新打开首次使用引导');
-                    }}
+                  <Popconfirm
+                    title="恢复默认设置"
+                    description="会把个人资料与偏好恢复成默认，消息、待办与自动回复规则不受影响。"
+                    okText="恢复"
+                    cancelText="取消"
+                    onConfirm={handleResetAll}
                   >
-                    重新显示首次使用引导
-                  </Button>
+                    <Button>恢复默认设置</Button>
+                  </Popconfirm>
+                  {!state.demoMode && (
+                    <Button
+                      onClick={() => {
+                        resetOnboardingTips(onboardingStorageFor(session?.user.id));
+                        window.dispatchEvent(new Event(ONBOARDING_RESET_EVENT));
+                        onClose();
+                        navigate('/inbox');
+                        message.success('已重新打开首次使用引导');
+                      }}
+                    >
+                      重新显示首次使用引导
+                    </Button>
+                  )}
                 </div>
               </div>
             ),

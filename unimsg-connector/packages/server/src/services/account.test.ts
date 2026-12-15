@@ -212,7 +212,7 @@ test('微信 4.x：账号页把「按需拉取」算作可接收，且发送可�
     const view = listAccounts().find((a) => a.platform === Platform.WECHAT)!;
     assert.equal(view.canSend, true);
     assert.equal(view.canReceive, true, '按需拉取也是接收能力，不能显示不可接收');
-    assert.ok(view.warnings.some((w) => w.includes('从微信拉取当前会话')));
+    assert.ok(view.warnings.some((w) => w.includes('导入微信聊天')));
   } finally {
     globalThis.fetch = origFetch;
     resetWechatBridgeCache();

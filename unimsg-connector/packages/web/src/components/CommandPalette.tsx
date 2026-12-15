@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  ApiOutlined,
   BgColorsOutlined,
   CheckSquareOutlined,
   ClearOutlined,
-  HistoryOutlined,
   InboxOutlined,
   LinkOutlined,
   MessageOutlined,
@@ -25,7 +23,6 @@ interface PaletteItem {
   label: string;
   hint?: string;
   icon: ReactNode;
-  kbd?: string;
   run: () => void;
 }
 
@@ -68,8 +65,6 @@ export function CommandPalette({
       { id: 'nav-inbox', group: '跳转', label: '收件箱', icon: <InboxOutlined />, run: () => go('/inbox') },
       { id: 'nav-connect', group: '跳转', label: '连接账号', icon: <LinkOutlined />, run: () => go('/connect') },
       { id: 'nav-todos', group: '跳转', label: '待办', icon: <CheckSquareOutlined />, run: () => go('/todos') },
-      { id: 'nav-trace', group: '跳转', label: '全链路回放', icon: <HistoryOutlined />, run: () => go('/trace') },
-      { id: 'nav-accounts', group: '跳转', label: '平台账号', icon: <ApiOutlined />, run: () => go('/accounts') },
       {
         id: 'settings',
         group: '跳转',
@@ -85,7 +80,6 @@ export function CommandPalette({
         group: '动作',
         label: mode === 'dark' ? '切换到明色' : '切换到暗色',
         icon: <BgColorsOutlined />,
-        kbd: 'T',
         run: () => {
           toggle();
           onClose();
@@ -118,7 +112,7 @@ export function CommandPalette({
         {
           id: 'demo-fail',
           group: '演示',
-          label: '让下一次回复失败（DLQ）',
+          label: '让下一次回复失败（演示）',
           icon: <ThunderboltOutlined />,
           run: () => {
             store.armFailure();
@@ -287,7 +281,6 @@ export function CommandPalette({
                     <span className="cmdk__label">{item.label}</span>
                     {item.hint && <span className="cmdk__hint">{item.hint}</span>}
                   </span>
-                  {item.kbd && <kbd className="kbd">{item.kbd}</kbd>}
                 </button>
               </div>
             );
@@ -296,17 +289,11 @@ export function CommandPalette({
 
         <div className="cmdk__foot">
           <span>
-            <kbd className="kbd">j</kbd>
-            <kbd className="kbd">k</kbd> 切换
+            <kbd className="kbd">↑</kbd>
+            <kbd className="kbd">↓</kbd> 切换
           </span>
           <span>
             <kbd className="kbd">Enter</kbd> 打开
-          </span>
-          <span>
-            <kbd className="kbd">R</kbd> 回复
-          </span>
-          <span>
-            <kbd className="kbd">E</kbd> 完成
           </span>
           <span>
             <kbd className="kbd">Esc</kbd> 收起

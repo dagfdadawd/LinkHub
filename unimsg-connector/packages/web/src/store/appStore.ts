@@ -8,7 +8,7 @@ import { MsgStatus } from '../types';
 import type {
   AutoRule, AutoRuleInput, ComposeAck, ComposeRequest, ForwardRequest, IdentityRole, MsgType,
   OutboundAttachment, Platform, Priority, PriorityChangeResult, StatsOverview, StatusChangeRequest,
-  StatusChangeResult, UnifiedMessage,
+  StatusChangeResult, TodoDraft, UnifiedMessage,
 } from '../types';
 import type {
   AccountInfo, AppConfigSaveResult, AppConfigUpdate, AppConfigView,
@@ -19,7 +19,7 @@ import type {
 } from '../services/api';
 import { isDemoApi } from '../services/api';
 import type { InjectPlatform } from '../services/demoSamples';
-import { getSession } from '../services/session';
+import { getSession, sessionRevision, subscribeSession } from '../services/session';
 import type { RealtimeClient, RealtimeStatus } from '../services/realtime';
 import { sortMessages } from '../utils/format';
 
@@ -145,6 +145,8 @@ export class AppStore {
   private listeners = new Set<() => void>();
   private offRealtime?: () => void;
   private offStatus?: () => void;
+  private offSession?: () => void;
+  private loadingRevision?: number;
 
   constructor(
     private api: MessageApi,
@@ -166,7 +168,21 @@ export class AppStore {
   getSnapshot = (): AppState => this.state;
 
   async init(): Promise<void> {
-    if (this.state.initialized) return;
+    if (this.state.initialized) {
+      // 会话过期时自动切到仍在登录的账号，未必经过侧栏的显式 refresh。
+      if (this.state.loading && this.loadingRevision !== sessionRevision()) await this.reload();
+      return;
+    }
+    let active = sessionRevision();
+    this.offSession = subscribeSession(() => {
+      if (active === sessionRevision()) return;
+      active = sessionRevision();
+      // 切换登录态时同步清空上一人的数据，而非等待下一次刷新覆盖。保留服务连接本身。
+      this.set({
+        messages: [], accounts: [], onboarding: null, appConfig: null, health: null, sendFailure: null,
+        filters: { ...DEFAULT_FILTERS }, hasOlder: false, loadingOlder: false, error: null, loading: true,
+      });
+    });
     this.offStatus = this.realtime.subscribeStatus((connection) => {
       const prev = this.state.connection;
       this.set({ connection });
@@ -178,25 +194,18 @@ export class AppStore {
     this.offRealtime = this.realtime.subscribe((event) => this.onRealtime(event));
     this.set({ initialized: true });
 
-    try {
-      const { messages, accounts, health, hasOlder } = await this.fetchAll();
-      this.set({ messages, accounts, health, hasOlder, loading: false, error: null });
-      // 授权中心是首启锦上添花：旧后端没有该接口时不阻塞主流程
-      void this.refreshOnboarding();
-      // 平台应用凭据（白号配置入口）：旧后端没有该接口时同样静默
-      void this.refreshAppConfig();
-    } catch (e) {
-      this.set({ loading: false, error: e instanceof Error ? e.message : '加载失败' });
-    }
+    await this.reload();
   }
 
   dispose(): void {
     this.offRealtime?.();
     this.offStatus?.();
+    this.offSession?.();
     this.realtime.close();
     // 可重入：卸载后若再次 init，能重新订阅（配合 init 的 initialized 守卫）
     this.offRealtime = undefined;
     this.offStatus = undefined;
+    this.offSession = undefined;
     this.set({ initialized: false });
   }
 
@@ -261,8 +270,8 @@ export class AppStore {
   }
 
   /** 手动把任意消息加入待办；返回更新后的消息供页面即时反馈 */
-  async markTodo(id: string): Promise<UnifiedMessage> {
-    const updated = await this.api.markTodo(id);
+  async markTodo(id: string, draft?: TodoDraft): Promise<UnifiedMessage> {
+    const updated = await this.api.markTodo(id, draft);
     this.upsert(updated);
     return updated;
   }
@@ -384,7 +393,9 @@ export class AppStore {
   /** 飞书 OAuth 回来只更新账号页，不重拉消息（避免打扰当前收件箱视图） */
   async refreshAccounts(): Promise<void> {
     try {
-      this.set({ accounts: await this.api.accounts() });
+      const revision = sessionRevision();
+      const accounts = await this.api.accounts();
+      if (revision === sessionRevision()) this.set({ accounts });
     } catch {
       // 授权页刚关闭时后端可能正忙；保持现状，下一次操作会再拉
     }
@@ -416,7 +427,9 @@ export class AppStore {
 
   async refreshHealth(): Promise<void> {
     try {
-      this.set({ health: await this.api.health() });
+      const revision = sessionRevision();
+      const health = await this.api.health();
+      if (revision === sessionRevision()) this.set({ health });
     } catch {
       // 健康指标失败不影响主流程
     }
@@ -428,7 +441,9 @@ export class AppStore {
    */
   async refreshOnboarding(): Promise<OnboardingView | null> {
     try {
+      const revision = sessionRevision();
       const onboarding = await this.api.onboarding();
+      if (revision !== sessionRevision()) return null;
       this.set({ onboarding });
       return onboarding;
     } catch {
@@ -468,7 +483,9 @@ export class AppStore {
   /** 刷新平台应用凭据 / 运行配置；失败返回 null，不阻塞页面 */
   async refreshAppConfig(): Promise<AppConfigView | null> {
     try {
+      const revision = sessionRevision();
       const appConfig = await this.api.getAppConfig();
+      if (revision !== sessionRevision()) return null;
       this.set({ appConfig });
       return appConfig;
     } catch {
@@ -478,7 +495,9 @@ export class AppStore {
 
   /** 读取配置（配置弹窗需要失败时给出中文错误，因此不吞异常） */
   async loadAppConfig(): Promise<AppConfigView> {
+    const revision = sessionRevision();
     const appConfig = await this.api.getAppConfig();
+    if (revision !== sessionRevision()) throw new Error('账号已切换，请重试');
     this.set({ appConfig });
     return appConfig;
   }
@@ -507,14 +526,21 @@ export class AppStore {
 
   /** 静默重拉第一页（断线重连 / 注入后的状态兜底；失败则保持现有数据） */
   private async reload(): Promise<void> {
+    const revision = sessionRevision();
+    this.loadingRevision = revision;
     try {
       const { messages, accounts, health, hasOlder } = await this.fetchAll();
+      if (revision !== sessionRevision()) return;
       // reload 回到第一页：hasOlder 由第一页是否被截断重新计算
-      this.set({ messages, accounts, health, hasOlder, loadingOlder: false, error: null });
+      this.set({ messages, accounts, health, hasOlder, loading: false, loadingOlder: false, error: null });
       void this.refreshOnboarding();
-      void this.refreshAppConfig();
-    } catch {
-      // 静默失败：保持现有数据，等待下一次实时推送
+      // 登录状态下仅在连接页确认是机主后加载机器配置；成员/独立账号无需请求它。
+      if (!getSession() && !health.accountIsolation && !health.reviewServer) void this.refreshAppConfig();
+    } catch (e) {
+      if (revision === sessionRevision() && this.state.loading) {
+        this.set({ loading: false, error: e instanceof Error ? e.message : '加载失败' });
+      }
+      // 已有同账号数据时静默保留，等待下一次实时推送。
     }
   }
 
@@ -529,9 +555,11 @@ export class AppStore {
     if (this.state.loadingOlder || !this.state.hasOlder) return;
     const oldest = this.state.messages[this.state.messages.length - 1];
     if (!oldest) return;
+    const revision = sessionRevision();
     this.set({ loadingOlder: true });
     try {
       const page = await this.api.list({ before: oldest.createdAt, limit: PAGE_SIZE + 1 });
+      if (revision !== sessionRevision()) return;
       const { messages: older, hasOlder } = slicePage(page);
       const seen = new Set(this.state.messages.map((m) => m.traceId));
       const merged = sortMessages([
@@ -540,6 +568,7 @@ export class AppStore {
       ]);
       this.set({ messages: merged, hasOlder, loadingOlder: false, error: null });
     } catch (e) {
+      if (revision !== sessionRevision()) return;
       this.set({
         loadingOlder: false,
         error: e instanceof Error ? e.message : '加载更早的消息失败，请稍后重试',

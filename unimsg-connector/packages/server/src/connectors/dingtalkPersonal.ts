@@ -46,6 +46,10 @@ import {
 } from '@unimsg/shared';
 import { config } from '../config';
 import { genTraceId } from './base';
+import {
+  currentDingtalkOwner, dingtalkAccountsEnabled, dingtalkAccountAvailable,
+  privateDwsHome, requireDingtalkOwner, type DwsAccountHome,
+} from '../services/dingtalkAccountContext';
 
 // ---------------------------------------------------------------------------
 // 常量与类型
@@ -223,6 +227,7 @@ export interface DwsSendOutcome {
   ok: boolean;
   /** 平台回执（openTaskId / openMessageId 等） */
   platformReply?: string;
+  simulated?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -309,6 +314,9 @@ export function resolveDwsBinToken(token: string): string {
 
 /** 解析 DWS_BIN → 可执行文件 + 前置参数（空/非法时回退默认 `dws`） */
 export function parseDwsBin(bin: string | undefined): { file: string; prefixArgs: string[] } {
+  // 便携版可以解压到含空格的目录。完整的 Windows 可执行文件路径按一个参数处理。
+  const raw = (bin ?? '').trim();
+  if (/^[a-z]:[\\/][^"<>|?*\r\n]*\.exe$/i.test(raw)) return { file:raw, prefixArgs:[] };
   const parts = splitCommandLine((bin ?? '').trim() || 'dws');
   if (parts.length === 0) return { file: 'dws', prefixArgs: [] };
   return { file: resolveDwsBinToken(parts[0]), prefixArgs: parts.slice(1).map(resolveDwsBinToken) };
@@ -383,7 +391,7 @@ export function classifyDwsFailure(result: DwsRunResult, commandLabel = 'dws'): 
     return {
       kind: 'not-logged-in',
       message: '钉钉本人身份未登录：请先在终端执行 `dws auth login` 完成授权'
-        + '（或到 LinkHub「平台账号」页点「连接本人账号」）。'
+        + '（或到 LinkHub「连接账号」页点「连接本人账号」）。'
         + '登录会打开浏览器/给出设备码，需要你本人确认一次。',
       ...(raw ? { raw } : {}),
     };
@@ -906,7 +914,9 @@ export function mapPersonalEventToMessage(
     type: media?.type ?? 'text',
     body: media?.body ?? evt.content,
     ...(media?.attachment ? { attachments: [media.attachment] } : {}),
-    receivedAs: 'user',
+    ...(evt.raw.simulated === true || evt.messageId.startsWith('fake-open-message-')
+      ? { receivedMode: 'mock' as const }
+      : { receivedAs: 'user' as const }),
     status: MsgStatus.RECEIVED,
     createdAt,
     updatedAt: createdAt,
@@ -1026,7 +1036,7 @@ export function mapSendResultJson(result: DwsRunResult, commandLabel = 'chat mes
   }
   const data = json?.data ?? json;
   const receipt = findReceipt(data);
-  return { ok: true, ...(receipt ? { platformReply: receipt } : {}) };
+  return { ok: true, ...(receipt ? { platformReply: receipt } : {}), ...(data?.simulated === true ? { simulated: true } : {}) };
 }
 
 /** 在深层 JSON 里找平台回执（openTaskId / openMessageId / taskId / processQueryKey） */
@@ -1058,7 +1068,7 @@ const MAX_OUTPUT_BYTES = 1024 * 1024;
  * 超时：先 SIGTERM，2s 后 SIGKILL；Windows 上 SIGTERM 等价 TerminateProcess，够用。
  * 绝不把子进程输出写进日志（可能含敏感信息），只有调用方显式格式化日志时才用。
  */
-export function createSpawnRunner(bin?: string): DwsRunner {
+export function createSpawnRunner(bin?: string, home?: DwsAccountHome): DwsRunner {
   const { file, prefixArgs } = parseDwsBin(bin);
   return (args, opts = {}) => new Promise<DwsRunResult>((resolve) => {
     const timeoutMs = opts.timeoutMs ?? 30_000;
@@ -1072,8 +1082,8 @@ export function createSpawnRunner(bin?: string): DwsRunner {
     let child;
     try {
       child = spawn(file, [...prefixArgs, ...args], {
-        cwd: MONOREPO_ROOT,
-        env: process.env,
+        cwd: home?.cwd ?? MONOREPO_ROOT,
+        env: home?.env ?? process.env,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -1140,6 +1150,8 @@ export function createSpawnRunner(bin?: string): DwsRunner {
 // ---------------------------------------------------------------------------
 
 export interface DingtalkPersonalClientOptions {
+  /** 同一服务内的独立用户目录；不与机器默认配置混用。 */
+  home?: DwsAccountHome;
   /** DWS_BIN 原样（可带参数）；默认取 config.identity.dingtalk.bin */
   bin?: string;
   /** DWS_PROFILE；空则不追加 --profile */
@@ -1162,6 +1174,8 @@ export interface DingtalkPersonalClientOptions {
 
 export class DingtalkPersonalClient {
   private readonly bin: string;
+  private readonly home?: DwsAccountHome;
+  private authGeneration = 0;
   private readonly profile: string;
   private readonly authTimeoutMs: number;
   private readonly sendTimeoutMs: number;
@@ -1196,7 +1210,8 @@ export class DingtalkPersonalClient {
     this.profile = (opts.profile ?? '').trim();
     this.authTimeoutMs = opts.authTimeoutMs ?? 15_000;
     this.sendTimeoutMs = opts.sendTimeoutMs ?? 30_000;
-    this.runner = opts.runner ?? createSpawnRunner(this.bin);
+    this.home = opts.home;
+    this.runner = opts.runner ?? createSpawnRunner(this.bin, this.home);
     this.spawnImpl = opts.spawnImpl;
     this.now = opts.now ?? Date.now;
     this.statusCacheMs = opts.statusCacheMs ?? DEFAULT_STATUS_CACHE_MS;
@@ -1231,7 +1246,18 @@ export class DingtalkPersonalClient {
 
   /** 执行一次 dws（自动补 --profile；超时由调用方给；串行执行避免抢 token 存档） */
   async run(args: string[], opts: DwsRunOptions = {}): Promise<DwsRunResult> {
-    return this.enqueue(() => this.runner(this.withGlobal(args), opts));
+    return this.enqueue(() => {
+      if (this.home && !this.isBoundToCurrentOwner()) {
+        throw new DingtalkPersonalError('请先在当前 LinkHub 账号完成钉钉授权。', 'not-logged-in');
+      }
+      return this.runner(this.withGlobal(args), opts);
+    });
+  }
+
+  /** 不把机器的默认凭据当成当前用户的授权。 */
+  isBoundToCurrentOwner(): boolean {
+    return !this.home || (currentDingtalkOwner() === this.home.ownerId
+      && dingtalkAccountAvailable() && this.home.bound() && !this.loginInProgress());
   }
 
   /** 串行执行：前一个失败不能阻塞后续任务 */
@@ -1261,8 +1287,14 @@ export class DingtalkPersonalClient {
   }
 
   private async runStatic(args: string[], timeoutMs: number): Promise<DwsRunResult> {
-    // 同样走队列：auth status / version 也是真实子进程，会和发送抢同一份 token 存档
-    return this.enqueue(() => this.runner(this.withGlobal(args), { timeoutMs }));
+    // 同样走队列：auth status / version 也是真实子进程，会和发送抢同一份 token 存档。
+    return this.enqueue(() => {
+      if (this.home && (currentDingtalkOwner() !== this.home.ownerId
+        || (args[0] !== 'version' && !(args[0] === 'auth' && args[1] === 'logout') && !this.isBoundToCurrentOwner()))) {
+        throw new DingtalkPersonalError('请先在当前账号授权钉钉。', 'permission');
+      }
+      return this.runner(this.withGlobal(args), { timeoutMs });
+    });
   }
 
   /**
@@ -1270,13 +1302,25 @@ export class DingtalkPersonalClient {
    * 单飞 + 30s 缓存：账号页/健康检查并发请求只触发一次真实调用。
    */
   async authStatus(opts: { force?: boolean } = {}): Promise<DwsAuthStatus> {
+    if (this.home && currentDingtalkOwner() !== this.home.ownerId) {
+      throw new DingtalkPersonalError('钉钉授权只属于当前 LinkHub 账号。', 'permission');
+    }
     const cached = this.statusCache;
-    if (!opts.force && cached && this.now() - cached.checkedAt < this.statusCacheMs) return cached;
+    if (!opts.force && cached && this.now() - cached.checkedAt < this.statusCacheMs
+      && (!cached.authenticated || this.isBoundToCurrentOwner())) return cached;
     if (this.statusInflight) return this.statusInflight;
-    this.statusInflight = this.probeAuthStatus().finally(() => {
-      this.statusInflight = undefined;
+    const generation = this.authGeneration;
+    const task = this.probeAuthStatus().then((status) => {
+      // 登录进程退出/注销可能与状态探测交错。作废旧结果，加入当前代的探测，
+      // 不能把刚完成的登录误报为未登录，也不能把已注销的身份写回缓存。
+      if (generation !== this.authGeneration) return this.authStatus();
+      this.statusCache = status;
+      return status;
+    }).finally(() => {
+      if (this.statusInflight === task) this.statusInflight = undefined;
     });
-    return this.statusInflight;
+    this.statusInflight = task;
+    return task;
   }
 
   /**
@@ -1284,6 +1328,7 @@ export class DingtalkPersonalClient {
    * 无缓存时返回 undefined，由调用方按「探测中/unavailable」展示并触发 warm()。
    */
   lastKnownStatus(): DwsAuthStatus | undefined {
+    if (this.home && currentDingtalkOwner() !== this.home.ownerId) return undefined;
     return this.statusCache;
   }
 
@@ -1319,6 +1364,7 @@ export class DingtalkPersonalClient {
     command: string;
     inProgress: boolean;
   } | undefined {
+    if (this.home && currentDingtalkOwner() !== this.home.ownerId) return undefined;
     const session = this.rawLoginSession();
     if (!session) return undefined;
     return {
@@ -1374,6 +1420,11 @@ export class DingtalkPersonalClient {
     if (this.loginSession === session) this.loginSession = undefined;
     // 登录进程结束后登录态一定变了：清缓存，下一次 /status 会重新探测
     this.invalidateStatus();
+    // 已有缓存或不兼容的 CLI 可能不显示设备码就直接 exit 0。不能把这当成
+    // 当前 LinkHub 用户完成了独立授权；必须先看到本次官方设备码和授权入口。
+    if (this.home && session.exitCode === 0 && session.mode === 'device' && session.code && session.url) {
+      try { this.home.bind(); } catch { console.warn('[dingtalk-login] 无法保存授权标记，请检查账号目录权限'); }
+    }
     console.log(`[dingtalk-login] 登录会话已清理（${reason}）`);
     try {
       this.loginFinishedHandler?.({ mode: session.mode, loginId: session.loginId, exitCode: session.exitCode });
@@ -1397,6 +1448,13 @@ export class DingtalkPersonalClient {
    * 模式不同或 force=true → 杀掉旧会话再起新的。
    */
   async startLogin(mode: LoginMode = 'auto', opts: { force?: boolean } = {}): Promise<DwsLoginStart> {
+    if (this.home) {
+      if (currentDingtalkOwner() !== this.home.ownerId || !dingtalkAccountAvailable()) {
+        throw new DingtalkPersonalError('请使用自己的 LinkHub 账号授权钉钉。', 'permission');
+      }
+      // 浏览器 loopback 会打开服务端而非评委的浏览器。共享地址只能走本人设备码授权。
+      mode = 'device';
+    }
     const version = await this.version();
     if (version.error && !version.version) {
       throw new DingtalkPersonalError(version.error, 'not-installed');
@@ -1407,6 +1465,7 @@ export class DingtalkPersonalClient {
       const sameMode = mode === 'auto' || existing.mode === mode;
       if (sameMode && this.sessionAlive(existing)) return this.toStartResult(existing);
     }
+    this.home?.unbind();
     this.killLoginSession(opts.force ? '用户强制重新发起登录' : '切换登录方式');
     this.invalidateStatus();
 
@@ -1455,11 +1514,12 @@ export class DingtalkPersonalClient {
     const { file, prefixArgs } = this.command();
     const fullArgs = this.withGlobal([...prefixArgs, ...this.loginArgs(mode)]);
     const spawnImpl = this.spawnImpl ?? spawn;
+    const home = this.home;
     let child: any;
     try {
       child = spawnImpl(file, fullArgs, {
-        cwd: MONOREPO_ROOT,
-        env: process.env,
+        cwd: home?.cwd ?? MONOREPO_ROOT,
+        env: home?.env ?? process.env,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -1484,8 +1544,15 @@ export class DingtalkPersonalClient {
       session.output[which] = (session.output[which] + text).slice(-12000);
       const hint = extractLoginHint(session.output.out, session.output.err);
       if (hint) {
-        if (hint.url && !session.url) session.url = hint.url;
-        if (hint.code && !session.code) session.code = hint.code;
+        if (home) {
+          // dws 可能分多块打印 URL 和设备码；只向共享页面提供官方的 HTTPS 链接。
+          if (hint.url && isDingtalkDevicePage(hint.url)) session.url = hint.url;
+          if (hint.code && /^[A-Za-z0-9][A-Za-z0-9-]{3,63}$/.test(hint.code)) session.code = hint.code;
+          if (!session.url || !session.code) return;
+        } else {
+          if (hint.url && !session.url) session.url = hint.url;
+          if (hint.code && !session.code) session.code = hint.code;
+        }
         if (hint.expiresInSec && !session.expiresInSec) session.expiresInSec = hint.expiresInSec;
         session.hintResolve?.();
       }
@@ -1520,6 +1587,12 @@ export class DingtalkPersonalClient {
 
     const alive = this.sessionAlive(session);
     const exited = session.exitCode;
+    if (home && !alive && exited === 0 && !home.bound()) {
+      return {
+        started: false, mode: 'device', command: '', loginId: session.loginId,
+        instructions: '未收到本次钉钉设备授权码，已拒绝复用旧登录。请重新发起授权。',
+      };
+    }
 
     // 启动失败：整理中文指引并清理会话（auto 会据此回退 device）
     if (!alive && exited !== undefined && exited !== 0) {
@@ -1627,6 +1700,14 @@ export class DingtalkPersonalClient {
 
   private async probeAuthStatus(): Promise<DwsAuthStatus> {
     const checkedAt = this.now();
+    if (this.home && !this.isBoundToCurrentOwner()) {
+      if (!dingtalkAccountAvailable()) return { available: false, authenticated: false, checkedAt };
+      const probe = await this.version();
+      return {
+        available: Boolean(probe.version), authenticated: false, checkedAt,
+        ...(probe.version ? { version: probe.version } : { error: '当前服务未安装可用的钉钉官方工具。' }),
+      };
+    }
     // 先判可执行文件存在性：ENOENT 时不显示「未登录」，而是「未安装」，提示完全不同
     const r = await this.runStatic(['auth', 'status', '--readonly', '--format', 'json'], this.authTimeoutMs);
     if (r.spawnError === 'ENOENT') {
@@ -1636,7 +1717,6 @@ export class DingtalkPersonalClient {
         checkedAt,
         error: classifyDwsFailure(r, this.commandLabel()).message,
       };
-      this.statusCache = status;
       return status;
     }
     if (r.timedOut || r.spawnError) {
@@ -1646,7 +1726,6 @@ export class DingtalkPersonalClient {
         checkedAt,
         error: classifyDwsFailure(r, `${this.commandLabel()} auth status`).message,
       };
-      this.statusCache = status;
       return status;
     }
     const parsed = parseAuthStatusJson(r.stdout, r.stderr);
@@ -1660,7 +1739,6 @@ export class DingtalkPersonalClient {
         ...(parsed.message ? { message: parsed.message } : {}),
         error: info.message,
       };
-      this.statusCache = status;
       return status;
     }
     const version = parsed.version ?? (await this.version()).version;
@@ -1677,12 +1755,13 @@ export class DingtalkPersonalClient {
       ...(parsed.tokenValid !== undefined ? { tokenValid: parsed.tokenValid } : {}),
       ...(parsed.refreshTokenValid !== undefined ? { refreshTokenValid: parsed.refreshTokenValid } : {}),
     };
-    this.statusCache = status;
     return status;
   }
 
   /** 清缓存（login/logout 后调用，让账号页立刻反映新状态） */
   invalidateStatus(): void {
+    this.authGeneration += 1;
+    this.statusInflight = undefined;
     this.statusCache = undefined;
     this.selfIdCache = undefined;
   }
@@ -1696,9 +1775,19 @@ export class DingtalkPersonalClient {
 
   /** 注销：dws auth logout；随后清缓存，账号页立刻显示未连接 */
   async logout(): Promise<void> {
+    if (this.home) {
+      if (currentDingtalkOwner() !== this.home.ownerId) {
+        throw new DingtalkPersonalError('请使用自己的 LinkHub 账号管理钉钉。', 'permission');
+      }
+      this.home.unbind();
+      this.invalidateStatus();
+    }
     this.killLoginSession('用户注销，取消进行中的登录');
     const r = await this.runStatic(['auth', 'logout'], this.authTimeoutMs);
     this.invalidateStatus();
+    if (this.home && (r.spawnError || r.timedOut)) {
+      throw new DingtalkPersonalError('已暂停此账号收发，但未能确认钉钉端退出成功，请重试。', 'unknown');
+    }
     if (r.code !== 0 && r.spawnError !== 'ENOENT' && !r.timedOut) {
       const info = classifyDwsFailure(r, `${this.commandLabel()} auth logout`);
       // 未登录时注销按成功处理（幂等语义），其余错误如实报
@@ -1810,6 +1899,7 @@ export class DingtalkPersonalClient {
    * 取不到返回 undefined（不阻断订阅，只是无法过滤自己发出的消息）。
    */
   async getSelfOpenDingtalkId(force = false): Promise<string | undefined> {
+    if (!this.isBoundToCurrentOwner()) return undefined;
     const cached = this.selfIdCache;
     if (!force && cached && this.now() - cached.at < 10 * 60_000) return cached.id;
     const r = await this.runStatic(['contact', 'user', 'get-self', '-f', 'json'], this.authTimeoutMs);
@@ -1820,6 +1910,7 @@ export class DingtalkPersonalClient {
 
   /** 同步读取本人 openDingTalkId 缓存（事件子进程启动时用，不阻塞） */
   peekSelfOpenDingtalkId(): string | undefined {
+    if (!this.isBoundToCurrentOwner()) return undefined;
     return this.selfIdCache?.id;
   }
 
@@ -1892,6 +1983,17 @@ export function parseLoginExpirySec(text: string): number | undefined {
   return undefined;
 }
 
+function isDingtalkDevicePage(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'https:' && !url.username && !url.password
+      && (url.hostname === 'dingtalk.com' || url.hostname.endsWith('.dingtalk.com'))
+      && !url.searchParams.has('redirect_uri') && !url.searchParams.has('access_token');
+  } catch {
+    return false;
+  }
+}
+
 /** 从登录子进程输出里尽力提取设备码/授权 URL/有效期（dws 各版本输出格式不完全一致） */
 export function extractLoginHint(stdout: string, stderr = ''): DwsLoginHint | undefined {
   const text = `${stdout}\n${stderr}`;
@@ -1913,10 +2015,35 @@ export function extractLoginHint(stdout: string, stderr = ''): DwsLoginHint | un
 // ---------------------------------------------------------------------------
 
 let cached: { key: string; client: DingtalkPersonalClient } | undefined;
+const scopedClients = new Map<string, DingtalkPersonalClient>();
+
+export function disposeDingtalkAccounts(): void {
+  for (const client of scopedClients.values()) client.dispose();
+  scopedClients.clear();
+}
+
+export function scopedDingtalkReady(): boolean {
+  const owner = currentDingtalkOwner();
+  if (!owner || !dingtalkAccountAvailable()) return false;
+  const client = scopedClients.get(owner);
+  return Boolean(client?.lastKnownStatus()?.authenticated && client.isBoundToCurrentOwner());
+}
 
 /** 生产单例：配置变化（单测直接改 config.identity）时自动重建 */
 export function dingtalkPersonalClient(): DingtalkPersonalClient {
   const conf = config.identity.dingtalk;
+  if (dingtalkAccountsEnabled()) {
+    const ownerId = requireDingtalkOwner();
+    let client = scopedClients.get(ownerId);
+    if (!client) {
+      client = new DingtalkPersonalClient({
+        home: privateDwsHome(ownerId), bin: conf.bin, profile: '',
+        authTimeoutMs: conf.authTimeoutMs, sendTimeoutMs: conf.sendTimeoutMs,
+      });
+      scopedClients.set(ownerId, client);
+    }
+    return client;
+  }
   const key = JSON.stringify([conf.bin, conf.profile, conf.authTimeoutMs, conf.sendTimeoutMs]);
   if (!cached || cached.key !== key) {
     cached?.client.dispose();
@@ -1935,6 +2062,7 @@ export function dingtalkPersonalClient(): DingtalkPersonalClient {
 
 /** 单测/热更新用：清掉单例缓存（下次调用重建） */
 export function resetDingtalkPersonalClientCache(): void {
+  disposeDingtalkAccounts();
   cached?.client.dispose();
   cached = undefined;
 }

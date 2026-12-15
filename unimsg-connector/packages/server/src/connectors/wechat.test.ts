@@ -11,13 +11,14 @@ import { config, forceMode } from '../config';
 import { sentBox } from './base';
 import { convert, receive, send, verify, WECHAT_EVENT_KINDS } from './wechat';
 
-/** 起一个假的 RPA 桥（只回 /send），用例结束立刻关闭，不联网 */
+/** 起一个假的 RPA 桥，用例结束立刻关闭，不访问外部网络 */
 async function withFakeBridge(
   reply: Record<string, unknown>,
   run: (baseUrl: string) => Promise<void>,
+  path = '/send/confirm-recipient',
 ): Promise<void> {
   const server: Server = createServer((req, res) => {
-    if (req.method === 'POST' && req.url?.startsWith('/send')) {
+    if (req.method === 'POST' && req.url === path) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(reply));
       return;
@@ -191,6 +192,17 @@ test('send：桥不可达时抛错，绝不返回成功', async () => {
   config.platforms.wechat.bridgeUrl = 'http://127.0.0.1:1';  // 必定连不上
   await assert.rejects(() => send(baseMsg({ reply: 'x' })), /微信 RPA 发送失败/);
   forceMode(Platform.WECHAT, 'mock');
+});
+
+test('send：旧辅助程序绕过 3.x 确认的入口不会再被调用', async () => {
+  forceMode(Platform.WECHAT, 'real');
+  try {
+    await withFakeBridge({ ok: true, mode: 'rpa' }, async () => {
+      await assert.rejects(() => send(baseMsg()), /微信辅助程序版本过旧/);
+    }, '/send/confirmed');
+  } finally {
+    forceMode(Platform.WECHAT, 'mock');
+  }
 });
 
 test('P0：桥自报 mock 模式时抛错，绝不把"没碰微信"写成 real', async () => {

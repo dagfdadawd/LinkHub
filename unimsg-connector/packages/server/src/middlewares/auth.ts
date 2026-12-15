@@ -10,6 +10,7 @@ import { config } from '../config';
 import { userStore } from '../services/users';
 import type { PublicUser } from '../services/users';
 import type { MessageService } from '../services/message';
+import { accountIsolationEnabled, platformAccountScope } from '../services/platformAccountIsolation';
 
 /** 通过会话令牌登录后的身份；用 API_TOKEN 直连时为 undefined */
 export interface AuthedRequest extends Request {
@@ -51,8 +52,11 @@ export function apiTokenWarning(raw: string | undefined): string | null {
  * 生产环境安全闸门：NODE_ENV=production 且令牌为空/仍是默认 dev-token 时拒绝启动。
  * 返回 null 表示可以启动；返回字符串 = 拒绝启动的原因。
  */
-export function productionTokenBlocker(raw: string | undefined, nodeEnv: string | undefined): string | null {
+export function productionTokenBlocker(
+  raw: string | undefined, nodeEnv: string | undefined, sessionOnly = false,
+): string | null {
   if (nodeEnv !== 'production') return null;
+  if (sessionOnly) return null;
   if (resolveApiToken(raw) !== DEFAULT_DEV_TOKEN) return null;
   const why = (raw ?? '').trim() ? '，仍在使用默认 dev-token' : '，API_TOKEN 为空（等于未配置）';
   return `拒绝启动：NODE_ENV=production 时${why}。`
@@ -66,6 +70,7 @@ export function productionTokenBlocker(raw: string | undefined, nodeEnv: string 
  * 没账号时仍然零配置可演示。单测的纯内存账号库（usersFile 为空）不参与判定。
  */
 export function loginRequired(): boolean {
+  if (accountIsolationEnabled()) return true;
   if (config.authRequireLoginMode === 'on') return true;
   if (config.authRequireLoginMode === 'off') return false;
   if (!config.usersFile) return false;
@@ -140,7 +145,7 @@ export const apiAuth: RequestHandler = (req, res, next) => {
     const user = userStore().resolveSession(provided);
     if (user) {
       (req as AuthedRequest).user = user;
-      next();
+      platformAccountScope(user.id, next);
       return;
     }
   }

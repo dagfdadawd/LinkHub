@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # ============================================================================
 # LinkHub 独立部署镜像（赛题 A「独立部署包」）
 #
@@ -19,15 +18,14 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/shared/package.json packages/shared/package.json
 COPY packages/server/package.json packages/server/package.json
 COPY packages/web/package.json packages/web/package.json
-RUN pnpm install --frozen-lockfile
+COPY desktop/package.json desktop/package.json
+RUN pnpm --filter @unimsg/web... --filter @unimsg/server... install --frozen-lockfile
 
 COPY . .
 
-# 同源部署：前端用相对 /api 路径访问后端；令牌必须与运行期 API_TOKEN 一致
-ARG VITE_API_BASE=/
-ARG VITE_API_TOKEN=linkhub-local-demo-2026-change-me
-ENV VITE_API_BASE=$VITE_API_BASE \
-    VITE_API_TOKEN=$VITE_API_TOKEN
+# 同源部署由浏览器登录后获得会话令牌。
+ENV VITE_API_BASE=/ \
+    VITE_SESSION_ONLY=true
 RUN pnpm --filter @unimsg/web build
 
 # ---------------------------------------------------------------------------
@@ -39,7 +37,8 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/shared/package.json packages/shared/package.json
 COPY packages/server/package.json packages/server/package.json
 COPY packages/web/package.json packages/web/package.json
-RUN pnpm install --frozen-lockfile --prod
+COPY desktop/package.json desktop/package.json
+RUN pnpm --filter @unimsg/server... install --frozen-lockfile --prod
 
 COPY packages/shared packages/shared
 COPY packages/server packages/server
@@ -57,11 +56,13 @@ RUN mkdir -p /app/data
 VOLUME ["/app/data"]
 
 ENV NODE_ENV=production \
+    COREPACK_ENABLE_NETWORK=0 \
+    AUTH_REQUIRE_LOGIN=true \
     SERVER_PORT=3001 \
     SERVER_HOST=0.0.0.0 \
     WEB_DIST=/app/packages/web/dist \
     DATA_DIR=/app/data \
-    MAX_UPLOAD_MB=32
+    MAX_UPLOAD_MB=64
 
 EXPOSE 3001
 

@@ -69,13 +69,13 @@ export function describeFeishuError(code: number | undefined, message?: string):
     return {
       kind: 'permission',
       hint: `飞书用户身份缺少「读消息」权限（错误码 ${code}）：请在飞书开放平台「权限管理 → 用户身份权限」开通 `
-        + `${FEISHU_USER_RECEIVE_SCOPES.join('、')}，发布应用版本后到 LinkHub「平台账号」页点「重新授权」。`,
+        + `${FEISHU_USER_RECEIVE_SCOPES.join('、')}，发布应用版本后到 LinkHub「连接账号」页点「重新授权」。`,
     };
   }
   if (code !== undefined && (FEISHU_AUTH_CODES as readonly number[]).includes(code)) {
     return {
       kind: 'auth',
-      hint: `飞书用户授权已失效（错误码 ${code}）：请在 LinkHub「平台账号」页点「重新连接」重新连接飞书本人身份。`,
+      hint: `飞书用户授权已失效（错误码 ${code}）：请在 LinkHub「连接账号」页点「重新连接」重新连接飞书本人身份。`,
     };
   }
   if (/permission|权限|forbidden|no permission/i.test(text)) {
@@ -88,7 +88,7 @@ export function describeFeishuError(code: number | undefined, message?: string):
   if (/invalid.*token|token.*invalid|expired|过期|未授权|unauthorized/i.test(text)) {
     return {
       kind: 'auth',
-      hint: '飞书用户授权已失效或过期：请在 LinkHub「平台账号」页点「重新连接」。',
+      hint: '飞书用户授权已失效或过期：请在 LinkHub「连接账号」页点「重新连接」。',
     };
   }
   return {

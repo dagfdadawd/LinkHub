@@ -40,7 +40,21 @@ jobs:
       - name: Web build
         run: pnpm --filter @unimsg/web build
 
-      # e2e 会强制四个平台走 mock（不依赖任何真实账号、不触网），
+      # e2e 会强制所有平台走 mock（不依赖真实账号），
       # 覆盖接收 → 幂等 → 回复 → 回写标注 → synced → trace 回放全链路。
       - name: End-to-end smoke（纯 Mock，无凭据可跑）
         run: pnpm e2e:sh 3121
+
+      - name: Production deployment smoke
+        run: |
+          set -euo pipefail
+          export HOST_PORT=3122
+          cleanup() {
+            docker compose logs --tail=80 app || true
+            docker compose down -v || true
+          }
+          trap cleanup EXIT
+          docker compose up --build --wait --wait-timeout 120
+          node scripts/deployment-smoke.mjs http://127.0.0.1:3122 write
+          docker compose up --force-recreate --wait --wait-timeout 120
+          node scripts/deployment-smoke.mjs http://127.0.0.1:3122 verify

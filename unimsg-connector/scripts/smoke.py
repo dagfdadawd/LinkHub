@@ -90,8 +90,8 @@ check("messages 需鉴权(401)", s == 401, s)
 s, h = req("GET", "/api/accounts", token=TOKEN)
 accounts = h.get("data", []) if isinstance(h, dict) else []
 check(
-    "/api/accounts 返回四类数据源且带模式字段",
-    s == 200 and len(accounts) == 4
+    "/api/accounts 返回全部数据源且带模式字段",
+    s == 200 and sorted(a.get("platform") for a in accounts) == sorted(PLATFORMS)
     and all(a.get("mode") == "mock" and a.get("policy") for a in accounts),
     [f"{a.get('platform')}:{a.get('mode')}/{a.get('policy')}" for a in accounts],
 )
@@ -204,13 +204,82 @@ check("通用接入 202 且首推非重复", s == 202 and h["data"]["duplicate"]
 s, h = req("POST", "/api/ingest", ingest_body, token=TOKEN)
 check("通用接入同 externalId 幂等", h["data"]["duplicate"] is True, h.get("data"))
 
+# ---------------- 单聊机器人 / 群聊 / 主动联系人的会话闭环 ----------------
+def find_message(external_id):
+    status, response = req("GET", "/api/messages", token=TOKEN)
+    if status != 200:
+        return {}
+    return next((row for row in response["data"] if row["externalId"] == external_id), {})
+
+
+def wait_for_mock_delivery(trace_id):
+    until = time.monotonic() + 5
+    while time.monotonic() < until:
+        status, response = req("GET", f"/api/messages/{trace_id}", token=TOKEN)
+        row = response.get("data") or {}
+        if status == 200 and row.get("status") == "synced":
+            return row if row.get("delivery", {}).get("mode") == "mock" else {}
+        time.sleep(0.05)
+    return {}
+
+
+def inbound(platform, external_id, conversation_id, conversation_type, peer_id):
+    text = "模拟对话回合"
+    if platform == "feishu":
+        body = {"schema": "2.0", "event": {
+            "sender": {"sender_id": {"open_id": peer_id}},
+            "message": {"message_id": external_id, "message_type": "text",
+                        "chat_id": conversation_id, "chat_type": conversation_type,
+                        "content": json.dumps({"text": text})},
+        }}
+    elif platform == "dingtalk":
+        body = {"msgtype": "text", "text": {"content": text}, "msgId": external_id,
+                "senderStaffId": peer_id, "conversationId": conversation_id,
+                "conversationType": "2" if conversation_type == "group" else "1"}
+    else:
+        body = {"externalId": external_id, "senderId": peer_id, "from": peer_id,
+                "conversation": conversation_id, "conversationType": conversation_type,
+                "type": "text", "text": text}
+    return req("POST", f"/api/webhook/{platform}", body, sig="dev-smoke" if platform == "wechat" else None)
+
+
+for platform in ("feishu", "dingtalk", "wechat"):
+    for conversation_type in ("p2p", "group"):
+        scope = f"{platform}-{conversation_type}"
+        conversation_id = f"smoke-{scope}-chat"
+        external_id = f"dialog-{scope}"
+        s, h = inbound(platform, external_id, conversation_id, conversation_type, f"peer-{scope}")
+        row = find_message(external_id)
+        check(f"{scope} 接收并识别会话", s == 200 and row.get("conversation", {}).get("type") == conversation_type)
+        s, _ = req("POST", f"/api/messages/{row['traceId']}/reply", {"text": "回复到原会话"}, token=TOKEN)
+        delivered = wait_for_mock_delivery(row["traceId"])
+        check(f"{scope} 回到原会话并同步", s == 202 and delivered.get("conversation", {}).get("id") == conversation_id)
+
+    peer = f"contact-{platform}"
+    destination = f"dialog-{peer}" if platform == "dingtalk" else peer
+    compose = {"platform": platform, "conversationId": peer, "conversationType": "p2p",
+               "text": "主动发给通讯录人员"}
+    if platform == "dingtalk":
+        compose["dingtalkRecipient"] = {"id": peer, "type": "openDingTalkId"}
+    s, h = req("POST", "/api/messages/compose", compose, token=TOKEN)
+    check(f"{platform} 主动联系人发送入队", s == 202 and bool(h.get("taskId")))
+    trace_id = h["taskId"]
+    check(f"{platform} 主动联系人发送同步", bool(wait_for_mock_delivery(trace_id)))
+    external_id = f"reply-{peer}"
+    s, _ = inbound(platform, external_id, destination, "p2p", peer)
+    sent = wait_for_mock_delivery(trace_id)
+    incoming = find_message(external_id)
+    check(f"{platform} 对方回复归入同一会话", s == 200
+          and sent.get("conversation", {}).get("id") == destination
+          and incoming.get("conversation", {}).get("id") == destination)
+
 # ---------------- 统计看板 / 只读诊断 ----------------
 s, h = req("GET", "/api/stats/overview", token=TOKEN)
 data = h.get("data") or {}
 check(
-    "看板：总数与四平台分布",
+    "看板：总数与平台分布",
     s == 200 and data.get("totals", {}).get("messages", 0) >= 4
-    and len(data.get("byPlatform", [])) == 4,
+    and sorted(row.get("platform") for row in data.get("byPlatform", [])) == sorted(PLATFORMS),
     data.get("totals"),
 )
 check(
@@ -221,8 +290,8 @@ check(
 
 s, h = req("GET", "/api/doctor/summary", token=TOKEN)
 check(
-    "只读诊断摘要：四平台通道齐全",
-    s == 200 and len(h.get("data", {}).get("platforms", [])) == 4,
+    "只读诊断摘要：平台通道齐全",
+    s == 200 and sorted(row.get("platform") for row in h.get("data", {}).get("platforms", [])) == sorted(PLATFORMS),
     h.get("data", {}).get("platforms"),
 )
 

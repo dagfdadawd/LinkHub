@@ -109,6 +109,23 @@ test('changeStatus：回执失败时如实返回原因，状态不回滚', async
   assert.ok(events.includes('status_notify_failed'));
 });
 
+test('标记已读和未读保留原消息的更新时间', async () => {
+  const { svc, repo } = makeSvc();
+  const updatedAt = '2026-01-01T00:00:00.000Z';
+  repo.save({
+    ...connectors[Platform.FEISHU].receive(feishuSample),
+    traceId: 'read-fixture',
+    readAt: undefined,
+    updatedAt,
+  });
+  const read = await svc.markRead('read-fixture');
+  assert.ok(read.readAt);
+  assert.equal(read.updatedAt, updatedAt);
+  assert.equal((await svc.markRead('read-fixture', false)).updatedAt, updatedAt);
+  assert.equal(await svc.markAllRead(['read-fixture']), 1);
+  assert.equal(repo.get('read-fixture')?.updatedAt, updatedAt);
+});
+
 test('forward：跨平台转发创建出站消息，并在源消息留 forwarded 追溯', async () => {
   const { svc, repo } = makeSvc();
   const { message } = await svc.ingest(Platform.FEISHU, feishuSample);
@@ -139,7 +156,12 @@ test('forward：目标平台非法时拒绝', async () => {
 
 test('setPriority：人工修改写 old→new，并标记 source=manual', async () => {
   const { svc, repo } = makeSvc();
-  const { message } = await svc.ingest(Platform.FEISHU, feishuSample);
+  const { message } = await svc.ingestUnified(Platform.FEISHU, {
+    ...connectors[Platform.FEISHU].receive(feishuSample),
+    type: 'text',
+    body: '这是本周的会议纪要，供查阅。',
+    dueAt: undefined,
+  });
 
   const result = await svc.setPriority(message.traceId, 'urgent');
   assert.equal(result.old, 'normal');

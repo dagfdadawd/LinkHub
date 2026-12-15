@@ -9,12 +9,14 @@ import { Button } from 'antd';
 import { PlayCircleOutlined, RocketOutlined } from '@ant-design/icons';
 
 export function OnboardingBanner({
+  isolated = false,
   onOpen,
   onDemo,
   onDismiss,
   adminCount = 0,
   selfServiceCount = 0,
 }: {
+  isolated?: boolean;
   onOpen: () => void;
   /** 先体验演示：注入一条示例消息（不连接真实平台） */
   onDemo?: () => void;
@@ -43,7 +45,7 @@ export function OnboardingBanner({
       <div className="onboard-banner__body">
         <strong className="onboard-banner__title">首次使用：先连接你自己的账号</strong>
         <span className="onboard-banner__text">
-          邮箱、钉钉、飞书、微信逐项连接；不用把机器人拉进群。
+          {isolated ? '可连接本账号的邮箱和钉钉，其他账号看不到你的消息。' : '按需选择邮箱、钉钉、飞书或微信，不必全部连接。'}
           {dynamicDetail}
         </span>
       </div>

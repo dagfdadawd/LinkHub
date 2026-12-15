@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { App as AntApp } from 'antd';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { useSettingsNavigation } from '../settings/useSettingsNavigation';
 
 const hoisted = vi.hoisted(() => ({
   state: { messages: [] as unknown[], loading: false, demoMode: false, accounts: [], error: null },
@@ -11,17 +12,16 @@ const hoisted = vi.hoisted(() => ({
 vi.mock('../../hooks/useAppState', () => ({ useAppState: () => hoisted.state }));
 vi.mock('../../store', () => ({ store: hoisted.store }));
 
-import { TracePage, customerTraceDetail } from './TracePage';
+import { TraceReplay, customerTraceDetail } from './TraceReplay';
 
 afterEach(() => vi.restoreAllMocks());
 
 function renderTrace() {
   render(
-    <MemoryRouter initialEntries={['/trace']}>
+    <MemoryRouter initialEntries={['/inbox?settings=trace']}>
       <AntApp>
         <Routes>
-          <Route path="/trace" element={<TracePage />} />
-          <Route path="/inbox" element={<div>收件箱占位</div>} />
+          <Route path="/inbox" element={<TraceHarness />} />
           <Route path="/connect" element={<div>连接账号占位</div>} />
         </Routes>
       </AntApp>
@@ -29,7 +29,13 @@ function renderTrace() {
   );
 }
 
-describe('TracePage 空态下一步（白号 P2-2）', () => {
+function TraceHarness() {
+  const { tab, traceId, setSettings } = useSettingsNavigation();
+  if (tab !== 'trace') return <div>收件箱占位</div>;
+  return <TraceReplay traceId={traceId} onTraceChange={(id) => setSettings('trace', id)} />;
+}
+
+describe('TraceReplay 空态下一步（白号 P2-2）', () => {
   it('没有消息时给出「去收件箱选一条 / 连接账号」，不再是一句死文案', () => {
     renderTrace();
     expect(screen.getAllByText('选择一条消息').length).toBeGreaterThan(0);

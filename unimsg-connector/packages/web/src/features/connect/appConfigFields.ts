@@ -39,6 +39,10 @@ export const APP_CONFIG_GROUPS: AppConfigGroupDef[] = [
     fields: [
       { key: 'appId', label: 'App ID', placeholder: 'cli_xxxxxxxxxxxx', envKey: 'FEISHU_APP_ID' },
       { key: 'appSecret', label: 'App Secret', secret: true, envKey: 'FEISHU_APP_SECRET' },
+      { key: 'contactSearch', type: 'switch', label: '允许按姓名查通讯录', optional: true,
+        envKey: 'FEISHU_CONTACT_SEARCH', note: '先在飞书开通 contact:user:search 并发布。重启服务后重新授权本人账号。' },
+      { key: 'watchGroups', label: '接收普通发言的群', optional: true, placeholder: 'oc_…，多个群用逗号分隔',
+        envKey: 'FEISHU_WATCH_GROUPS', note: '仅限你有权处理的群。到下方「飞书接入检查」复制群 ID。其他群仍只收 @我 的消息。' },
       {
         key: 'verifyToken',
         label: 'Verification Token',
@@ -72,6 +76,8 @@ export const APP_CONFIG_GROUPS: AppConfigGroupDef[] = [
       { key: 'clientId', label: 'Client ID', placeholder: 'dingxxxxxxxx', envKey: 'DINGTALK_CLIENT_ID' },
       { key: 'clientSecret', label: 'Client Secret', secret: true, envKey: 'DINGTALK_CLIENT_SECRET' },
       { key: 'robotCode', label: 'Robot Code', optional: true, envKey: 'DINGTALK_ROBOT_CODE' },
+      { key: 'watchGroups', label: '接收普通发言的群', optional: true, envKey: 'DINGTALK_WATCH_GROUPS',
+        note: '本人账号可指定最多 5 个获准接收的群。未指定的群只按原订阅范围接收。可在下方选群。' },
       {
         key: 'aesToken',
         label: 'AES Token',
@@ -99,12 +105,12 @@ export const APP_CONFIG_GROUPS: AppConfigGroupDef[] = [
   },
   {
     id: 'wechat',
-    label: '微信（RPA）',
-    hint: '微信个人版无官方收发 API，通过本机 RPA 桥（scripts/wechat-rpa）接入。A 形态下（后端与微信同机）这里可以切真实模式、检测/启动/停止本机桥；仍需本机已安装 Python 并登录微信。',
+    label: '微信',
+    hint: '在运行 LinkHub 的 Windows 电脑上登录个人微信。',
     fields: [
       {
         key: 'bridgeUrl',
-        label: 'RPA 桥地址',
+        label: '辅助程序地址',
         placeholder: 'http://127.0.0.1:8787',
         optional: true,
         envKey: 'WECHAT_BRIDGE_URL',
@@ -175,6 +181,9 @@ export const MISSING_KEY_LABELS: Record<string, string> = {
   DINGTALK_STREAM: '钉钉长连接',
   WECHAT_BRIDGE_URL: '微信 RPA 桥地址',
   WECHAT_MODE: '微信运行模式',
+  FEISHU_CONTACT_SEARCH: '飞书通讯录搜索',
+  FEISHU_WATCH_GROUPS: '飞书指定接收群',
+  DINGTALK_WATCH_GROUPS: '钉钉指定接收群',
   MAIL_ADDRESS: '邮箱地址',
   MAIL_AUTH_CODE: '邮箱授权码',
   OPENAI_API_KEY: 'AI API Key',
@@ -197,6 +206,7 @@ export function maxLengthOf(field: string): number {
   if (field === 'appId' || field === 'clientId' || field === 'corpId') return 128;
   if (field === 'agentId' || field === 'model') return 128;
   if (field === 'robotCode') return 128;
+  if (field === 'watchGroups') return 2048;
   if (field === 'provider') return 64;
   if (field === 'verifyToken') return 512;
   if (field === 'baseUrl') return 512;

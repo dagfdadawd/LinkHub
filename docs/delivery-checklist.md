@@ -39,16 +39,17 @@ cd unimsg-connector
 pnpm typecheck        # shared / server / web 全部 Done
 pnpm test             # 服务端单测全部通过（条数以实际输出为准）
 pnpm test:web         # 前端单测全部通过（条数以实际输出为准）
-pnpm e2e              # 20 项 PASS + SMOKE OK；macOS / Linux / Git Bash 用 pnpm e2e:sh
+pnpm e2e              # 成功时输出 SMOKE OK；macOS / Linux / Git Bash 用 pnpm e2e:sh
 pnpm run doctor       # 全 PASS 最好；若出现飞书 21001，属租户策略，按外部限制如实说明（退出码 1）
 ```
 
-契约自检（必须用 **Mock 后端**，否则回复会走真实通道导致断言失败）：
+在全新解压的源码包中做契约自检。Windows 可在仓库根目录运行 `start.bat mock`，然后将下方命令的端口换为 3101。macOS 或 Linux 可在 `unimsg-connector` 下启动模拟后端：
 
 ```bash
 # 终端 1：Git Bash / macOS / Linux
-FEISHU_MODE=mock DINGTALK_MODE=mock WECHAT_MODE=mock MAIL_MODE=mock DINGTALK_STREAM=false MAIL_ENABLED=false pnpm --filter @unimsg/server start
-# Windows PowerShell 先逐行执行：$env:FEISHU_MODE="mock"; $env:DINGTALK_MODE="mock"; $env:WECHAT_MODE="mock"; $env:MAIL_MODE="mock"; $env:DINGTALK_STREAM="false"; $env:MAIL_ENABLED="false"
+LINKHUB_SKIP_ENV_FILE=true DATA_DIR="$(mktemp -d)" DATA_FILE=none \
+  FEISHU_MODE=mock DINGTALK_MODE=mock WECHAT_MODE=mock MAIL_MODE=mock \
+  LLM_PROVIDER=mock OCR_PROVIDER=mock pnpm --filter @unimsg/server start
 # 终端 2
 node packages/web/scripts/verify-contract.mjs http://127.0.0.1:3001 dev-token   # 期望 `<N> PASS / 0 FAIL`（N 视是否配置邮箱账号：有邮箱 81、无邮箱 75；以实际输出为准）
 ```
@@ -78,7 +79,7 @@ pnpm e2e                                   # Windows；macOS / Linux / Git Bash�
 
 > ⚠️ 不要只跑 `corepack pnpm install --frozen-lockfile` 就接着敲 `pnpm typecheck`：依赖装上了，但 `pnpm` 仍不在 PATH，后续命令会全部 `command not found`。要么按上面 `corepack enable` + **重开终端**，要么后续每条命令都写成 `corepack pnpm ...`（根目录脚本内部还会再调用 `pnpm -r`，所以推荐前者）。
 
-期望：`e2e` 20 项 PASS + `SMOKE OK`（`e2e` 需要 Python 3；没有 Python 时先装，或至少 `pnpm typecheck` 通过）。说明：包内没有 `.env`，四个平台会 `auto → Mock`（正常）；要通过界面看效果按 [quickstart.md](quickstart.md) 路径 A，要接真实账号按路径 B。
+期望：`e2e` 输出 `SMOKE OK`。脚本需要 Python 3，覆盖消息闭环以及飞书、钉钉和微信的模拟单聊、群聊和联系人对话。真实账号验收见 [演示脚本](demo-script.md)。
 
 ## 4. 演示前检查（若交付后要现场演示）
 
@@ -86,7 +87,7 @@ pnpm e2e                                   # Windows；macOS / Linux / Git Bash�
 - [ ] 网络 / 代理正常；如演示微信真实收发，先确认**微信桌面端是 3.9.x** 且已登录（4.x 自绘界面读不到消息，只能发）、RPA 桥以 `--mode rpa` 启动（`curl 127.0.0.1:8787/health` 看 `mode`、`client.kind`、`receive.supported`）、`WECHAT_MODE=real`；三处任一不对，发送会如实报错、连接页不会报 ready
 - [ ] **本人身份（如要演示）**：账号页飞书 / 钉钉身份块显示「接收 / 发送身份」符合预期；飞书需提前完成授权并提前发一条测试消息（轮询 5–30s 才出现）；钉钉优先用 **fake-dws 离线桩**（`DWS_BIN=node scripts/fake-dws.mjs`），不要现场等真人授权；如确要现场登录（本机）：弹窗点「用浏览器登录（推荐）」，设备码只作远程备选（约 15 分钟有效，过期需重新获取）；
 - [ ] **本人身份话术准备**（如实说，不现场承诺）：飞书轮询有 5–30s 延迟、只读本人可见会话；钉钉 dws 是共创阶段、需企业管理员开启 CLI 访问 + 首次真人授权（本机浏览器登录 / 远程设备码，设备码有有效期）、凭据绑定设备；以本人身份发出的钉钉消息带 AI 发送角标（不隐藏）；
-- [ ] `API_TOKEN`：演示保持 `dev-token`；**不要留空**（空值会回退默认 `dev-token` 并告警、**仍强制鉴权**，不会关闭鉴权）；对外暴露必须改成强随机值，`NODE_ENV=production` 且仍为默认/空 token 会拒绝启动
+- [ ] 本地模拟演示使用 `dev-token`。Docker Compose 强制登录，浏览器使用登录会话，业务接口拒绝部署级令牌。用自定义生产启动方式开放部署级令牌时，配置强随机的 `API_TOKEN`。
 - [ ] 浏览器无痕窗口 / 清缓存；投屏前关闭 `.env` 终端窗口（启动日志里的邮箱地址已脱敏，但仍不建议整屏投屏）
 - [ ] 完整分镜与纯 Mock 兜底见 [demo-script.md](demo-script.md)
 
@@ -98,8 +99,8 @@ pnpm e2e                                   # Windows；macOS / Linux / Git Bash�
 | 运行环境 | Node `<node -v>`、pnpm `<pnpm -v>`（package.json 固定 pnpm 9.15.9，可用 corepack） |
 | 真实可用 | 钉钉 Stream 收 + 机器人回写；邮箱 IMAP 收 + SMTP 发（多账号 / STARTTLS）；**飞书本人身份收发可用**：OAuth 授权 → 单聊 + 群聊轮询入库 → 以本人身份发送；钉钉**本人身份收发**已就绪，真实端到端取决于企业是否开放 CLI 访问与本人授权（见下行） |
 | 受限能力 | 飞书 `21001`（租户级策略，换租户 / 换环境仍可能遇到，需企业认证 / 合规租户）；微信走 RPA 补充通道（无官方 API；需本机**微信桌面端 3.9.x** + 本地桥 + `WECHAT_MODE=real`，默认 Mock；4.x 为 Qt 自绘、无控件树：自动轮询不可用，接收走「按需拉取」（拖选复制当前会话，原文零误差））；**飞书本人身份**可用，但仍受平台边界限制：管理员需开用户身份权限（含 `im:chat:read` / `offline_access`）、轮询 5–30s、只读本人可见会话、单聊枚举依赖未公开参数 `types`；**钉钉本人身份**需企业管理员开启 CLI 访问 + 首次真人授权、凭据绑定设备（Windows 不能跨机复制） |
-| AI 能力 | 大模型意图 / 摘要 / 回复草稿**已接真实调用**（OpenAI 兼容协议，默认 MiMo `mimo-v2.6-flash`；失败/超时/低置信回退内置规则并标注来源），见 [ai-integration.md](ai-integration.md)；OCR 仍为占位实现 |
-| 未实现 | PostgreSQL/Redis 持久化（当前为单实例内存 + 文件快照）、OCR 真实调用、高可用/水平扩展、多租户 / 多员工共享单实例身份（详见 [reference.md](reference.md)「设计文档承诺 vs 当前实现」） |
+| AI 能力 | 意图、摘要、回复草稿接入 OpenAI 兼容接口。失败、超时或结构无效时使用规则，结构有效但低置信的结果保留供人工复核。OCR 为占位实现。见 [AI 集成说明](ai-integration.md) |
+| 持久化与部署边界 | 单实例 SQLite 保存消息、回放和死信，Docker 命名卷保存运行数据。高可用、水平扩展和跨实例多租户身份属于后续范围。见 [部署指南](deploy.md) |
 | 独立部署包 | `unimsg-connector/Dockerfile` + `docker-compose.yml` + `.dockerignore`；步骤见 [deploy.md](deploy.md)，可 `docker save/load` 离线搬运；**镜像默认不含 dws**，容器内钉钉本人身份需自建 glibc 镜像 |
 | 文档索引 | README / reference / quickstart / personal-identity / demo-script / swap-accounts / deploy / desktop-app / ai-integration / delivery-checklist |
 | 已知限制 | 平台边界与实现取舍见 [reference.md「已知限制」](reference.md) |

@@ -18,11 +18,13 @@ import {
   type SendResult, type OutboundAttachment,
 } from '@unimsg/shared';
 import { config } from '../config';
-import { genTraceId, mockSend, verifyMock, inferType, inferDueAt, isMock, assertRealSendable, headerValue } from './base';
+import { genTraceId, mockSend, verifyMock, inferType, inferDueAt, isMock, assertRealSendable, headerValue, sendMessageParts } from './base';
 import { dingtalkDecrypt, dingtalkSign, safeEqual } from './crypto';
 import { dingtalkAccessToken, postJson, postMultipart } from './real';
 import { DingtalkPersonalError, dingtalkPersonalClient, type DwsSendTarget } from './dingtalkPersonal';
 import { identityChannelsReal, resolveIdentity } from '../services/identity';
+import { currentDingtalkOwner, dingtalkAccountsEnabled } from '../services/dingtalkAccountContext';
+import { scopedDingtalkReady } from './dingtalkPersonal';
 import { makeTempDir } from '../utils/tempDir';
 import { decodeAttachment, describeAttachments, isOutboundComposed } from '../services/outbound';
 
@@ -162,6 +164,22 @@ export async function send(msg: UnifiedMessage, attachments: OutboundAttachment[
   const payload = convert(msg) as any;
   const personalReal = identityChannelsReal(Platform.DINGTALK);
 
+  if (dingtalkAccountsEnabled()) {
+    const owner = currentDingtalkOwner();
+    if (!owner || owner !== msg.ownerId || !personalReal || msg.sendIdentity === 'bot'
+      || !scopedDingtalkReady()) {
+      throw Object.assign(new DingtalkPersonalError(
+        '仅能使用当前 LinkHub 账号已授权的钉钉本人身份发送，请先完成连接。',
+        'not-logged-in',
+      ), { noRetry: true });
+    }
+    // dws 把 Markdown 本地图片路径当可读取的附件；共享部署仅允许由服务端生成附件路径。
+    if (/!\s*\[|<\s*img\b/i.test(text)) {
+      throw Object.assign(new DingtalkPersonalError('请用附件按钮上传图片，不要在正文插入图片路径。', 'validation'), { noRetry: true });
+    }
+    return sendViaPersonal(msg, text, attachments);
+  }
+
   // 1) 不真实：本地模拟（显式 mock 绝不触发 dws 外呼）
   if (!personalReal) {
     return mockSend(
@@ -194,6 +212,9 @@ export async function send(msg: UnifiedMessage, attachments: OutboundAttachment[
 
 /** 解析本人身份发送目标：有会话 ID 用 --conversation-id；只有单聊对方时退回 --user */
 function personalSendTarget(msg: UnifiedMessage): DwsSendTarget {
+  const recipient = msg.conversation?.dingtalkRecipient;
+  if (recipient?.type === 'openDingTalkId') return { openDingtalkId: recipient.id };
+  if (recipient?.type === 'userId') return { userId: recipient.id };
   const convId = msg.conversation?.id;
   if (convId) return { conversationId: convId };
   const peer = msg.sender.id;
@@ -275,6 +296,7 @@ async function sendViaPersonal(
   const client = dingtalkPersonalClient();
   const idempotencyKey = sendIdempotencyKey(msg.traceId, text, attachments);
   const receipts: string[] = [];
+  let simulated = false;
   const target = personalSendTarget(msg);
 
   // 引用回复语义：个人事件带 openMessageId（externalId 去掉前缀）+ 发送者 openDingTalkId 时用 reply
@@ -324,7 +346,8 @@ async function sendViaPersonal(
       inlineImages.map((a, i) => ({ name: a.name, path: writeTemp(a, i, true) })),
     );
 
-    if (content) {
+    const parts: Array<() => Promise<void>> = [];
+    if (content) parts.push(async () => {
       /**
        * 带图时改走普通 send：`reply --content` 没有确认支持 Markdown 内联图，
        * 若把 `![..](..)` 当纯文本原样回显，手机上会看到一串路径，比丢引用条更糟。
@@ -349,16 +372,19 @@ async function sendViaPersonal(
         })
         : await client.sendText({ target, text: content, idempotencyKey });
       if (outcome.platformReply) receipts.push(outcome.platformReply);
-    }
+      simulated ||= outcome.simulated === true;
+    });
 
-    for (const [index, a] of plainFiles.entries()) {
+    for (const [index, a] of plainFiles.entries()) parts.push(async () => {
       const outcome = await client.sendFile({
         target,
         filePath: writeTemp(a, index),
         idempotencyKey: `${idempotencyKey}-f${index}`,
       });
       if (outcome.platformReply) receipts.push(outcome.platformReply);
-    }
+      simulated ||= outcome.simulated === true;
+    });
+    await sendMessageParts(parts);
   } finally {
     try {
       rmSync(tempDir, { recursive: true, force: true });
@@ -367,6 +393,7 @@ async function sendViaPersonal(
     }
   }
 
+  if (simulated) return { ok: true, mode: 'mock' };
   return {
     ok: true,
     mode: 'real',
@@ -393,9 +420,13 @@ async function sendViaBot(
   const isP2p = msg.conversation?.type === 'p2p';
   if (!isP2p && !msg.conversation?.id) throw new Error('钉钉群消息缺少 conversation.id');
 
-  const targetUser = isOutboundComposed(msg)
+  const recipient = msg.conversation?.dingtalkRecipient;
+  if (isP2p && recipient?.type === 'openDingTalkId') {
+    throw Object.assign(new Error('此通讯录联系人需要用钉钉本人身份发送'), { noRetry: true });
+  }
+  const targetUser = recipient?.id ?? (isOutboundComposed(msg)
     ? (msg.conversation?.id ?? msg.sender.id)
-    : msg.sender.id;
+    : msg.sender.id);
   const sendOne = async (body: Record<string, unknown>): Promise<any> => {
     if (isP2p) {
       return postJson(
@@ -412,12 +443,13 @@ async function sendViaBot(
   };
 
   const receipts: string[] = [];
-  if (text) {
+  const parts: Array<() => Promise<void>> = [];
+  if (text) parts.push(async () => {
     const data = await sendOne(payload);
     if (data?.processQueryKey) receipts.push(String(data.processQueryKey));
-  }
+  });
 
-  for (const a of attachments) {
+  for (const a of attachments) parts.push(async () => {
     // 媒体上传在 oapi 老域名；api.dingtalk.com 没有 /v1.0/robot/media/upload（会 404 InvalidAction.NotFound）
     const uploaded = await postMultipart(
       `${DINGTALK_MEDIA_UPLOAD_URL}?access_token=${encodeURIComponent(token)}`,
@@ -436,8 +468,9 @@ async function sendViaBot(
       msgParam: JSON.stringify({ mediaId, fileName: a.name, ...(ext ? { fileType: ext } : {}) }),
     });
     if (data?.processQueryKey) receipts.push(String(data.processQueryKey));
-  }
+  });
 
+  await sendMessageParts(parts);
   return { ok: true, mode: 'real', platformReply: receipts.join(',') || undefined, identity: 'bot' };
 }
 

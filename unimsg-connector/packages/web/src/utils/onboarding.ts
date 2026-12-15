@@ -35,6 +35,22 @@ export function defaultOnboardingStorage(): OnboardingFlagStorage | null {
   }
 }
 
+/** 登录账号各自记忆；无登录的旧部署继续使用原键，绝不把未知来源的旧值迁给新账号。 */
+export function onboardingStorageFor(
+  userId?: string,
+  storage: OnboardingFlagStorage | null = defaultOnboardingStorage(),
+): OnboardingFlagStorage | null {
+  if (!storage || !userId) return storage;
+  const scoped = (key: string) => key + ':' + encodeURIComponent(userId);
+  return {
+    getItem: (key) => storage.getItem(scoped(key)),
+    setItem: (key, value) => storage.setItem(scoped(key), value),
+    removeItem: (key) => storage.removeItem?.(scoped(key)),
+  };
+}
+
+export const ONBOARDING_RESET_EVENT = 'linkhub:onboarding-reset';
+
 export function isOnboarded(storage: OnboardingFlagStorage | null = defaultOnboardingStorage()): boolean {
   try {
     return storage?.getItem(ONBOARDED_KEY) === '1';

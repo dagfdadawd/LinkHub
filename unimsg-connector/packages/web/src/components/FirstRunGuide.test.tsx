@@ -59,7 +59,7 @@ describe('FirstRunGuide 客户化（白号 P0-1/P1-5）', () => {
     expect(screen.getByTestId('first-run-guide')).toBeInTheDocument();
     expect(screen.getByText('欢迎使用 LinkHub')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /去连接账号/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /先体验演示（注入示例消息）/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /体验钉钉和飞书演练/ })).toBeInTheDocument();
     // 首屏不再出现「后端已连上」这类技术说法（问题④）
     expect(document.body.textContent ?? '').not.toContain('后端已连上');
 
@@ -73,7 +73,7 @@ describe('FirstRunGuide 客户化（白号 P0-1/P1-5）', () => {
     expect(screen.getByTestId('first-run-mode-mail')).toHaveTextContent('邮箱 · 真实平台');
 
     // 开发者命令默认折叠，不在首屏直接铺开（展开后才可见）
-    const devDetails = screen.getByText('开发者：命令行方式（可选）').closest('details');
+    const devDetails = screen.getByText('开发者工具（源码版）').closest('details');
     expect(devDetails).not.toBeNull();
     expect(devDetails?.open).toBe(false);
     expect(devDetails?.textContent).toContain('python scripts/smoke.py');
@@ -104,7 +104,7 @@ describe('FirstRunGuide 客户化（白号 P0-1/P1-5）', () => {
 
     await user.click(screen.getByRole('button', { name: /去连接账号/ }));
     expect(onOpenConnect).toHaveBeenCalledTimes(1);
-    await user.click(screen.getByRole('button', { name: /先体验演示（注入示例消息）/ }));
+    await user.click(screen.getByRole('button', { name: /体验钉钉和飞书演练/ }));
     expect(onDemo).toHaveBeenCalledTimes(1);
   });
 

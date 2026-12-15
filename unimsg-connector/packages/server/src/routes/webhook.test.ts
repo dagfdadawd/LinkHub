@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { createHash } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { Platform, MsgStatus } from '@unimsg/shared';
 import { createApp } from '../app';
@@ -19,6 +20,7 @@ import { OcrService } from '../services/ocr';
 import { RateLimiter } from '../services/rateLimiter';
 import { MessageService } from '../services/message';
 import { feishuSample, dingtalkSample, wechatSample } from '../connectors/samples';
+import { feishuEncrypt } from '../connectors/crypto';
 
 // 富化阶段锁死本地 Mock，保证 HTTP 用例不外呼
 config.llm.provider = 'mock';
@@ -37,10 +39,10 @@ interface Reply {
 }
 
 /** 每个用例独立 app + 空仓储，避免用例间计数/幂等键互相污染 */
-async function withApp(fn: (ctx: Ctx) => Promise<void>): Promise<void> {
+async function withApp(fn: (ctx: Ctx) => Promise<void>, serviceConnectors = connectors): Promise<void> {
   const repo = new InMemoryRepository();
   const svc = new MessageService(
-    repo, connectors, new LlmService(), new OcrService(), new RateLimiter(3, 5), () => {},
+    repo, serviceConnectors, new LlmService(), new OcrService(), new RateLimiter(3, 5), () => {},
   );
   // corsOrigins=null：显式关闭白名单，聚焦本文件的 webhook 行为
   const server = http.createServer(createApp(svc, { corsOrigins: null }));
@@ -240,6 +242,71 @@ test('微信 real 模式：只接受 dev-rpa，无签名 / mock / 其它 dev 前
 });
 
 // ---------- 状态回流 ----------
+
+test('Mock Webhook 来信切换为真实配置后，状态回执仍走模拟', async () => {
+  let realCalls = 0;
+  const stub = { ...connectors, [Platform.FEISHU]: {
+    ...connectors[Platform.FEISHU],
+    send: async () => { realCalls += 1; throw new Error('Unexpected connector call'); },
+  } };
+  forceMode(Platform.FEISHU, 'mock');
+  try {
+    await withApp(async ({ base, repo, svc }) => {
+      assert.equal((await post(base, '/api/webhook/feishu', json(feishuSample))).status, 200);
+      const message = repo.findByExternal(Platform.FEISHU, 'om_demo_001')!;
+      assert.equal(message.receivedMode, 'mock');
+      forceMode(Platform.FEISHU, 'real');
+      const result = await svc.changeStatus(message.traceId, { status: MsgStatus.PROCESSING, notify: true });
+      assert.equal(result.notifyMode, 'mock');
+      assert.equal(realCalls, 0);
+    }, stub);
+  } finally {
+    forceMode(Platform.FEISHU, 'mock');
+  }
+});
+
+test('飞书加密已读回调：对原始请求体验签后关联出站编号', async () => {
+  const previousKey = config.platforms.feishu.encryptKey;
+  const key = 'test-only-feishu-encrypt-key';
+  config.platforms.feishu.encryptKey = key;
+  forceMode(Platform.FEISHU, 'real');
+  try {
+    await withApp(async ({ base, repo, svc }) => {
+      const { message } = await svc.ingest(Platform.FEISHU, feishuSample);
+      const platformReply = 'om_outbound_fixture';
+      repo.update(message.traceId, {
+        status: MsgStatus.SENT,
+        delivery: { mode: 'real', identity: 'bot', at: message.createdAt, platformReply },
+      });
+      const event = {
+        header: { event_type: 'im.message.message_read_v1' },
+        event: { message_id_list: [platformReply] },
+      };
+      const body = JSON.stringify({ encrypt: feishuEncrypt(key, json(event)) }, null, 2);
+      const timestamp = '1732000000';
+      const nonce = 'test-nonce';
+      const signature = createHash('sha256').update(timestamp + nonce + key).update(body).digest('hex');
+      const send = (raw: string) => fetch(`${base}/api/webhook/feishu`, {
+        method: 'POST', body: raw,
+        headers: {
+          'content-type': 'application/json', 'x-lark-signature': signature,
+          'x-lark-request-timestamp': timestamp, 'x-lark-request-nonce': nonce,
+        },
+      });
+      const modified = await send(`${body}\n`);
+      assert.equal(modified.status, 401);
+      await modified.body?.cancel();
+      assert.equal(repo.get(message.traceId)?.status, MsgStatus.SENT);
+      const accepted = await send(body);
+      assert.equal(accepted.status, 200);
+      await accepted.body?.cancel();
+      assert.equal(repo.get(message.traceId)?.status, MsgStatus.SYNCED);
+    });
+  } finally {
+    config.platforms.feishu.encryptKey = previousKey;
+    forceMode(Platform.FEISHU, 'mock');
+  }
+});
 
 test('状态回流（前进）：200 且消息状态更新', async () => {
   await withApp(async ({ base, repo }) => {

@@ -57,7 +57,7 @@ pnpm --filter @unimsg/web dev
 | --- | --- | --- |
 | `/inbox`、`/inbox/:traceId` | 统一收件箱 | 三栏布局：导航 + 消息列表 + 详情（AI 建议、状态流转、回复） |
 | `/todos` | 待办 | `type=todo` 的消息，可直接标记完成 |
-| `/trace`、`/trace/:traceId` | 全链路回放 | 按 traceId 展示接收 → AI → 处理 → 回写 → 回流的每一步 |
+| 设置 → 链路回放（兼容 `/trace`、`/trace/:traceId`） | 全链路回放 | 按 traceId 展示接收 → AI → 处理 → 回写 → 回流的每一步 |
 | `/accounts` | 平台账号 | 四类数据源（飞书 / 钉钉 / 微信 / 邮箱）的接入状态与实际通道：`mode` Tag（真实接口 / Mock 模拟）、`policy`、缺失变量名、警告、「模拟发送」计数；只展示变量名与脱敏地址，不接触密钥 |
 
 ---
@@ -76,9 +76,9 @@ packages/web/
     ├── features/
     │   ├── inbox/      InboxPage / MessageCard / DetailPanel / AiSuggestion / ReplyComposer / StatusFlow
     │   ├── todos/      TodosPage
-    │   ├── trace/      TracePage
-    │   └── accounts/   AccountsPage
-    ├── components/     PlatformTag / StatusBadge / IntentTag / AvatarBadge / EmptyState / ConnectionDot
+    │   ├── trace/      TraceReplay（全链路回放，嵌在收件箱右侧）
+    │   └── accounts/   PersonalIdentityModal / FeishuOAuthHelp（本人身份授权，入口在「连接账号」）
+    ├── components/     PlatformTag / StatusBadge / IntentTag / AvatarBadge / EmptyState / CommandPalette
     ├── services/
     │   ├── api.ts          MessageApi 契约（含 DemoApi 扩展）
     │   ├── httpApi.ts      真实后端 REST 适配器（信封解包 / Bearer / 超时 / 错误映射）
@@ -125,7 +125,7 @@ packages/web/
 | 状态不乱序回退 | `AppStore.upsertReply`：HTTP 202 若晚于 WS 的 `sent/synced` 到达，只合并回复字段、保留本地较新状态 |
 | 请求超时 | `HttpApi` 用 `AbortController` 兜底，避免后端僵死时 UI 永久 loading |
 | 全局错误兜底 | `AppShell` 顶部 `Alert` 展示 `state.error`，可手动关闭（`dismissError`） |
-| 连接态可见 | 顶栏 `ConnectionDot` 显示 实时连接 / 重连中 / 已离线；Mock 标识与演示入口由 `demoMode` 自动派生 |
+| 连接态可见 | 左下角 `.side-status` 显示服务状态（顶栏不再重复展示实时连接）；Mock 标识与演示入口由 `demoMode` 自动派生 |
 | 可重入生命周期 | `dispose()` 重置订阅与 `initialized`，再次 `init()` 可重新挂载 |
 | 构建分包 | `react-vendor` / `vendor` / 业务代码三层单向拆分，避免循环 chunk；antd 体积为已知权衡 |
 | 响应式 | 1280 / 1080 / 900 / 640px 四个断点，900px 以下收件箱切单栏并显示返回按钮 |
@@ -149,10 +149,10 @@ packages/web/
 ## 七、测试
 
 ```bash
-pnpm --filter @unimsg/web test     # 8 个文件 / 48 条用例
+pnpm --filter @unimsg/web test     # 51 个文件 / 522 条用例
 ```
 
-覆盖：`HttpApi`（信封、鉴权头、筛选、markDone 重取、错误/超时映射）、`WsRealtime`（重连状态机、事件分发、主动关闭）、`AppStore`（状态合并、重连重拉、可重入）、`MockApi`、`AccountsPage`（四平台卡、mode Tag、邮箱多账号与能力告警）、`ReplyComposer`（Ctrl+Enter、禁用态）、`MessageCard`、`format`。
+覆盖：`HttpApi`（信封、鉴权头、筛选、markDone 重取、错误/超时映射）、`WsRealtime`（重连状态机、事件分发、主动关闭）、`AppStore`（状态合并、重连重拉、可重入）、`MockApi`、`ConnectPage`（四平台卡、mode Tag、邮箱多账号与能力告警）、`ReplyComposer`（Ctrl+Enter、禁用态）、`MessageCard`、`format`。
 
 > **为什么有 `scripts/test.mjs`**：Vitest 会把模块转换缓存写到系统临时目录，在受限 / CI / 沙箱环境下该目录可能不可写（EPERM），从而抛 `unhandled error` 并让进程以非 0 退出——即使用例全过。该脚本在 vitest 进程**启动前**把 `TEMP/TMP/TMPDIR` 固定到工作区内（`node_modules/.tmp`），跨平台且不依赖 pnpm 的 `.cmd` shim。
 

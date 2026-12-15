@@ -266,7 +266,7 @@ test('钉钉本人身份路由：dws 不存在 → 400 中文安装指引（不�
   });
 });
 
-test('reply 指定 identity=user：走 fake-dws 发送，delivery.identity=user，trace 文案无尾逗号', async () => {
+test('reply 指定 identity=user：走 fake-dws，投递结果保留模拟标记', async () => {
   setupRealPersonalOnly();
   await dingtalkPersonalClient().authStatus({ force: true });
   const repo = new InMemoryRepository();
@@ -287,14 +287,15 @@ test('reply 指定 identity=user：走 fake-dws 发送，delivery.identity=user�
     const saved = repo.get(cover.message.traceId)!;
     // 身份只对本次发送有效：消息上不再留存（历史 bug：写回后会永久粘住）
     assert.equal(saved.sendIdentity, undefined);
-    assert.equal(saved.delivery?.mode, 'real');
-    assert.equal(saved.delivery?.identity, 'user');
-    assert.match(saved.delivery?.platformReply ?? '', /fake-open-task-/);
+    assert.equal(saved.delivery?.mode, 'mock');
+    assert.equal(saved.delivery?.identity, undefined);
+    assert.equal(saved.delivery?.platformReply, undefined);
+    assert.equal(saved.replies?.[0]?.mode, 'mock');
     const log = repo.getLoopLog(cover.message.traceId);
     const processing = log.find((e) => e.event === 'processing');
     assert.match(processing?.detail ?? '', /指定发送身份=本人/);
     assert.ok(!(processing?.detail ?? '').endsWith('，'), 'trace 文案不得有尾逗号');
-    assert.match(log.find((e) => e.event === 'sent')?.detail ?? '', /真实接口（用户身份）/);
+    assert.match(log.find((e) => e.event === 'sent')?.detail ?? '', /模拟发送/);
     // 发送记录确实到了 dws（fake 本地日志）
     const sentLog = readFileSync(process.env.FAKE_DWS_SENT_LOG!, 'utf8');
     assert.match(sentLog, /收到，我来确认/);
@@ -327,7 +328,8 @@ test('reply / compose 身份校验：非法值 400、不可用 400 中文', asyn
     });
     assert.equal(composeUser.status, 202);
     await waitFor(() => repo.get(composeUser.json.taskId)!.status === MsgStatus.SYNCED);
-    assert.equal(repo.get(composeUser.json.taskId)!.delivery?.identity, 'user');
+    assert.equal(repo.get(composeUser.json.taskId)!.delivery?.mode, 'mock');
+    assert.equal(repo.get(composeUser.json.taskId)!.delivery?.identity, undefined);
 
     // 机器人凭据不可用 → 指定 identity=bot 必须 400 中文，绝不假成功
     const composeBot = await call(base, 'POST', '/api/messages/compose', {

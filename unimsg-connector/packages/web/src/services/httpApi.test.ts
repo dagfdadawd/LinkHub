@@ -109,6 +109,36 @@ describe('HttpApi', () => {
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer session-token');
   });
 
+  it('粘贴记录只走专用接口：即使旧服务回 404 也不会退回抓窗口', async () => {
+    const fn = mockFetch(jsonResponse({ error: 'not found' }, 404));
+    const api = new HttpApi(BASE, TOKEN);
+    const request = { conversation: '测试', clipboardText: '甲\n09:30\n测试消息' };
+    await expect(api.wechatPull(request)).rejects.toThrow(/更新并重启/);
+    expect(fn).toHaveBeenCalledTimes(1);
+    const [url, init] = callArgs(fn);
+    expect(url).toBe(BASE + '/api/wechat/pull/clipboard');
+    expect(JSON.parse(String(init.body))).toEqual(request);
+    expect(init.redirect).toBe('error');
+    await expect(new HttpApi('https://remote.example.invalid', TOKEN).wechatPull(request)).rejects.toThrow(/本机/);
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it('辅助程序空成功、正文错误、混乱计数和错误会话均拒绝；207 保留部分失败', async () => {
+    const result = { ok: true, conversation: '测试', parsed: 1, forwarded: 1, duplicates: 0, failed: [] };
+    const partial = { ...result, ok: false, parsed: 2, failed: [{ sender: '甲', error: 'HTTP 500' }] };
+    mockFetch(
+      jsonResponse({ ...result, parsed: 0, forwarded: 0 }), jsonResponse({ ...result, parsed: 2 }),
+      jsonResponse({ ...result, conversation: '其他' }), jsonResponse({ ...result }, 502), jsonResponse(partial, 207),
+    );
+    const api = new HttpApi(BASE, TOKEN);
+    const request = { conversation: '测试' };
+    await expect(api.wechatPull(request)).rejects.toThrow(/没有读到消息/);
+    await expect(api.wechatPull(request)).rejects.toThrow(/有效的导入结果/);
+    await expect(api.wechatPull(request)).rejects.toThrow(/有效的导入结果/);
+    await expect(api.wechatPull(request)).rejects.toThrow(/502/);
+    await expect(api.wechatPull(request)).resolves.toEqual(partial);
+  });
+
   it('list：keyword 在本地过滤', async () => {
     const fn = mockFetch(
       jsonResponse({ ok: true, data: [message({ traceId: 'a', body: 'hello' }), message({ traceId: 'b', body: 'bye' })] }),
@@ -459,6 +489,25 @@ describe('HttpApi', () => {
     mockFetch(jsonResponse({ ok: false, error: 'unauthorized' }, 401));
     const api = new HttpApi(BASE, 'bad-token');
     await expect(api.list()).rejects.toMatchObject({ name: 'ApiError', status: 401 });
+  });
+
+  it.each([200, 401])('旧会话慢响应 %i 不串到下一账号，也不能清掉新会话', async (status) => {
+    const session = await import('./session');
+    session.resetSessionForTest();
+    const user = { id: 'a', username: 'A', displayName: '甲', createdAt: '2026-01-01' };
+    try {
+      session.setSession({ token: 'a', user });
+      let finish!: (response: Response) => void;
+      vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { finish = resolve; })));
+      const old = new HttpApi(BASE, () => session.currentToken('')).list();
+      session.setSession({ token: 'b', user: { ...user, id: 'b', username: 'B' } });
+      finish(jsonResponse({ ok: status === 200, data: [message()] }, status));
+      await expect(old).rejects.toThrow('账号已切换');
+      expect(session.getSession()?.user.id).toBe('b');
+      expect(session.isAuthExpired()).toBe(false);
+    } finally {
+      session.resetSessionForTest();
+    }
   });
 
   it('登录接口的 401 透出后端原话，不清掉已有会话（旧密码错不该被踢下线）', async () => {

@@ -7,14 +7,15 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { AppShell } from './AppShell';
 import { ThemeProvider } from './ThemeProvider';
 import { resetSessionForTest, setSession } from '../services/session';
+import { MsgStatus, Platform, type UnifiedMessage } from '../types';
 
 const hoisted = vi.hoisted(() => ({
   state: {
-    messages: [],
+    messages: [] as UnifiedMessage[],
     loading: false,
     error: null,
     filters: { keyword: '', onlyReview: false, onlyUnread: false },
@@ -35,6 +36,7 @@ vi.mock('../hooks/useAppState', () => ({
 }));
 
 vi.mock('../store', () => ({
+  services: { api: {} },
   store: {
     getSnapshot: () => ({ messages: [], accounts: [] }),
     dismissSendFailure: vi.fn(),
@@ -42,16 +44,27 @@ vi.mock('../store', () => ({
     resetFilters: vi.fn(),
     simulateIncoming: vi.fn(),
     armFailure: vi.fn(),
+    getTrace: vi.fn(async (id: string) => ({ log: [{
+      event: 'received',
+      status: MsgStatus.RECEIVED,
+      at: '2026-01-01T00:00:00.000Z',
+      detail: `回放 ${id}`,
+    }] })),
   },
 }));
 
-function renderShell() {
+function InboxStub() {
+  const { pathname, search } = useLocation();
+  return <div>inbox-content {pathname}{search}</div>;
+}
+
+function renderShell(entry = '/inbox') {
   return render(
     <ThemeProvider>
-      <MemoryRouter initialEntries={['/inbox']}>
+      <MemoryRouter initialEntries={[entry]}>
         <Routes>
           <Route element={<AppShell />}>
-            <Route path="/inbox" element={<div>inbox-content</div>} />
+            <Route path="/inbox/:traceId?" element={<InboxStub />} />
           </Route>
         </Routes>
       </MemoryRouter>
@@ -105,6 +118,41 @@ describe('AppShell 顶栏布局', () => {
       '切换明暗主题',
       '新建发送',
     ]);
+  });
+});
+
+describe('设置中的全链路回放', () => {
+  it('主导航和命令面板都通过设置访问回放', () => {
+    renderShell();
+    const navigation = screen.getByRole('navigation', { name: '主导航' });
+    expect(within(navigation).queryByRole('link', { name: /回放/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '打开命令面板' }));
+    expect(screen.queryByRole('option', { name: /回放/ })).toBeNull();
+    fireEvent.click(screen.getByRole('option', { name: '个人设置' }));
+    fireEvent.click(screen.getByRole('tab', { name: '链路回放' }));
+
+    const settings = screen.getByRole('dialog', { name: '设置' });
+    expect(within(settings).getByRole('heading', { name: '全链路回放' })).toBeInTheDocument();
+  });
+
+  it('打开指定消息的回放后，关闭设置会回到同一个会话', async () => {
+    const at = '2026-01-01T00:00:00.000Z';
+    const message: UnifiedMessage = {
+      traceId: 't-2', platform: Platform.FEISHU, externalId: 'm-2',
+      sender: { id: 'u-1', name: '张三' }, type: 'text', body: '原始消息',
+      status: MsgStatus.RECEIVED, createdAt: at, updatedAt: at,
+    };
+    hoisted.state.messages = [{ ...message, traceId: 't-1' }, message];
+    try {
+      renderShell('/inbox/t-2?preview=groups&settings=trace&traceId=t-2');
+      const settings = within(screen.getByRole('dialog', { name: '设置' }));
+      expect(await settings.findByText('回放 t-2')).toBeInTheDocument();
+      fireEvent.click(settings.getByRole('button', { name: '完成' }));
+      expect(screen.getByText('inbox-content /inbox/t-2?preview=groups')).toBeInTheDocument();
+    } finally {
+      hoisted.state.messages = [];
+    }
   });
 });
 

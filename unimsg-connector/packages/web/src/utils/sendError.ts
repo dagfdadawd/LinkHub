@@ -12,7 +12,7 @@ import type { PlatformIdentityView } from '@unimsg/shared';
 
 /** 未连接本人身份时替换掉的建议文案（可执行版本） */
 export const USER_IDENTITY_UNLINKED_HINT =
-  '本人身份未连接，连接后可用本人身份发送（到「平台账号」页连接本人账号）';
+  '本人身份未连接，连接后可用本人身份发送（到「连接账号」页连接本人账号）';
 
 /** 客户视图不暴露内部键名：错误提示里的技术词翻成人话 */
 const TECH_WORD_REPLACEMENTS: Array<[RegExp, string]> = [

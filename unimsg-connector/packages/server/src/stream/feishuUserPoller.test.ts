@@ -113,6 +113,34 @@ test('planChatPolling：回溯模式从 N 小时前拉；chatLimit 按最久未�
   assert.equal(pick.fetch[0]!.chat.chatId, 'oc_b', '最久没检查的会话优先');
 });
 
+test('多会话轮转时安静群不会占满名额，新联系人首句可入库', async () => {
+  const state = emptyState();
+  let clock = 100000;
+  const ids: string[] = [];
+  const added: string[] = [];
+  const list: FeishuChat[] = [chatA];
+  const run = async () => pollFeishuUserOnce({
+    state, getToken: async () => 'dummy',
+    getSelfInfo: async () => ({ openId: 'ou_self' }),
+    ingest: async msg => { added.push(msg.body); return { duplicate: false }; },
+    fetchChats: async () => ({ chats: list, pages: 1, truncated: false }),
+    fetchMessages: async (_token, id) => {
+      ids.push(id);
+      return { messages: id === 'oc_b' ? [{ ...rawMsg('om_first', 100500, '第一条询问'), chat_id: id }] : [],
+        maxCreateTimeMs: 100500, pages: 1, truncated: false };
+    },
+    now: () => clock, chatLimit: 1, backfillHours: 0,
+  });
+  await run();
+  list.push(chatB);
+  for (let i = 0; i < 4; i++) { clock += 1000; await run(); }
+  assert.deepEqual(ids, ['oc_a', 'oc_b', 'oc_a', 'oc_b']);
+  assert.deepEqual(added, ['第一条询问']);
+  const file = tempFile();
+  saveUserReceiveState(file, state);
+  assert.deepEqual(loadUserReceiveState(file).state, state);
+});
+
 test('pollFeishuUserOnce：首轮只立基线，不拉历史消息', async () => {
   const state = emptyState();
   let fetchMessagesCalls = 0;

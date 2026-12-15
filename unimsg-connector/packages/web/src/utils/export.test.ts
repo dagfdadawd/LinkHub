@@ -88,7 +88,7 @@ describe('看板导出（CSV / Markdown）与趋势分桶', () => {
       expect(md).toContain('## 总览');
       expect(md).toContain('- 消息总数：12（入站 8 / 出站 4）');
       expect(md).toContain('- 已回复 5 · 待处理 3 · 失败 1');
-      expect(md).toContain('- 待办：已完成 2 / 共 4');
+      expect(md).toContain('- 待办消息：4 条；已标记完成：2 条（含非待办消息）');
       expect(md).toContain('真实 3 · 模拟 1');
       expect(md).toContain('## 平台要点');
       expect(md).toContain('### 飞书');

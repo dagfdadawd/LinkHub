@@ -12,7 +12,6 @@
  *  - 邮箱账号数量/服务商不限（`MAIL_ACCOUNTS` 或自动发现 `MAIL_<KEY>_ADDRESS`）；
  *  - 解析结果在 `config.runtime` 里，`/api/accounts`、启动日志、doctor 全部复用。
  */
-import 'dotenv/config';
 import { config as loadEnv } from 'dotenv';
 import { statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -40,13 +39,16 @@ import {
   type PlatformRuntime,
 } from './config/runtime';
 
-// pnpm --filter 会把 cwd 切到 packages/server，这里显式补加载 monorepo 根目录的 .env
 const here = dirname(fileURLToPath(import.meta.url));
-loadEnv({ path: resolve(here, '../../../.env') });
-loadEnv({ path: resolve(process.cwd(), '.env') });
+// 本地启动保留工作目录优先级；隔离冒烟测试只读取进程显式传入的配置。
+if (process.env.LINKHUB_SKIP_ENV_FILE !== 'true') {
+  loadEnv({ path: process.env.DOTENV_CONFIG_PATH || resolve(process.cwd(), '.env') });
+  if (process.env.LINKHUB_DESKTOP !== '1') loadEnv({ path: resolve(here, '../../../.env') });
+  if (process.env.DOTENV_CONFIG_PATH) loadEnv({ path: resolve(process.cwd(), '.env') });
+}
 
 /** monorepo 根（unimsg-connector/）：.env、水位、doctor 工作目录等统一按它定位 */
-export const monorepoRoot = resolve(here, '../../..');
+export const monorepoRoot = resolve(here, process.env.LINKHUB_DESKTOP === '1' ? '..' : '../../..');
 /** 进程启动时间（近似，用于「配置文件已保存，需重启」提示与 restartRequired 判定） */
 export const processStartedAtMs = Date.now() - Math.floor(process.uptime() * 1000);
 
@@ -57,7 +59,11 @@ export const processStartedAtMs = Date.now() - Math.floor(process.uptime() * 100
 // 单测（NODE_TEST_CONTEXT）下忽略本机真实配置：避免开发机上的 DATA_DIR/linkhub-config.json 污染测试；
 // 生产/正常启动仍按「.env 优先 + 本地补空」合并。
 const underTestConfig = Boolean(process.env.NODE_TEST_CONTEXT);
-const realLocalConfig = readLocalConfig(monorepoRoot);
+// 隔离访客版和评审容器不得加载标准部署保存在磁盘上的第三方凭据。
+const isolatedReview = process.env.LINKHUB_VISITOR === '1' || process.env.LINKHUB_REVIEW_SERVER === '1';
+const realLocalConfig: ReturnType<typeof readLocalConfig> = isolatedReview || underTestConfig
+  ? { config: { version: 1 }, exists: false, file: '' }
+  : readLocalConfig(monorepoRoot);
 const localConfigLoaded = underTestConfig
   ? { ...realLocalConfig, config: { version: 1 } as const, exists: false }
   : realLocalConfig;
@@ -194,11 +200,18 @@ if (process.env.API_TOKEN !== undefined && !rawApiToken) {
 
 const explicitDataFile = (process.env.DATA_FILE ?? '').trim();
 
+/** 存储档位（见 config.storage 的三档说明） */
+export type StorageMode = 'sqlite' | 'file' | 'memory';
+const storageExplicit = (process.env.STORAGE ?? '').trim().toLowerCase();
+if (storageExplicit && !['sqlite', 'file', 'memory'].includes(storageExplicit)) {
+  modeWarnings.push(`STORAGE=${process.env.STORAGE} 不是合法值（sqlite/file/memory），已按默认规则选档`);
+}
+
 /**
  * `DATA_FILE=none`：显式退回纯内存（持久化默认化的逃生门）。
  * 演示/一次性环境想要「关掉就干净」，设这一个值即可，连自动回复规则也不落盘。
  */
-const memoryOnly = explicitDataFile.toLowerCase() === 'none';
+const memoryOnly = storageExplicit === 'memory' || explicitDataFile.toLowerCase() === 'none';
 
 /**
  * 默认数据目录（评审 P1-8 持久化默认化）。
@@ -222,7 +235,7 @@ export const config = {
   redisUrl: process.env.REDIS_URL ?? '',
 
   /**
-   * 闭环数据快照文件。
+   * 闭环数据快照文件（STORAGE=file 时使用）。
    * 默认持久化（评审 P1-8）：没配 DATA_DIR/DATA_FILE 时落到 `.linkhub-data/linkhub-state.json`，
    * 重启后收件箱与「全链路回放」不丢，满足赛题 3.2「可追踪、可回放」。
    * 设了 DATA_DIR/DATA_FILE 的存量部署不受影响；`DATA_FILE=none` 显式退回纯内存。
@@ -230,6 +243,29 @@ export const config = {
   dataFile: memoryOnly
     ? ''
     : (explicitDataFile || (dataDir ? join(dataDir, 'linkhub-state.json') : (defaultDataDir ? join(defaultDataDir, 'linkhub-state.json') : ''))),
+
+  /**
+   * 存储选档（index.ts 工厂按此创建仓储）：
+   *  - 'sqlite'（默认）：单机落地推荐档，真数据库形态，消息/回放/死信落 `.linkhub-data/linkhub.db`
+   *  - 'file'   ：文件快照（存量兼容），显式设了 DATA_FILE（非 none）且未设 STORAGE 的部署自动落到这档
+   *  - 'memory' ：DATA_FILE=none 逃生门，或单测环境
+   * 源码启动要求 Node ≥22.13，可直接加载内置 node:sqlite。
+   */
+  storage: memoryOnly
+    ? ('memory' as StorageMode)
+    : underTest
+      ? ('memory' as StorageMode)
+      : storageExplicit === 'sqlite' || storageExplicit === 'file'
+        ? (storageExplicit as StorageMode)
+        : explicitDataFile
+          ? ('file' as StorageMode)
+          : ('sqlite' as StorageMode),
+
+  /** SQLite 数据库路径（STORAGE=sqlite 时使用；DATA_DIR 优先） */
+  sqlitePath: join(
+    dataDir || defaultDataDir || '.',
+    'linkhub.db',
+  ),
 
   /** 默认数据目录（.linkhub-data；单测为空串）。DATA_DIR 优先，仅供快照 / 自动回复规则兜底使用 */
   defaultDataDir,
@@ -242,7 +278,7 @@ export const config = {
    * 默认 unimsg-connector/.linkhub-users.json（已 gitignore）；设了 DATA_DIR 时进数据目录。
    * 单测（underTest）下为空串 = 纯内存，绝不写开发机上的真实账号库。
    */
-  usersFile: underTest
+  usersFile: underTest || process.env.LINKHUB_VISITOR === '1'
     ? ''
     : ((process.env.USERS_FILE ?? '').trim()
       ? (isAbsolute((process.env.USERS_FILE ?? '').trim())
@@ -349,10 +385,14 @@ export const config = {
     feishu: {
       ...identityConfig.feishu,
       stateFile: feishuUserStateFile,
+      groupIds: (process.env.FEISHU_WATCH_GROUPS ?? '').split(/[,，\s]+/u)
+        .map(v => v.trim()).filter(v => /^oc_[\w-]+$/.test(v)),
       tokenFile: feishuTokenFile,
     },
     dingtalk: {
       ...identityConfig.dingtalk,
+      groupIds: [...new Set((process.env.DINGTALK_WATCH_GROUPS ?? '').split(/[,，\s]+/u)
+        .filter(id => /^[a-zA-Z0-9_][a-zA-Z0-9_+./=-]{2,255}$/.test(id)))].slice(0, 5),
       // 覆盖 resolveIdentityConfig 里的「仅 env/PATH」默认值：统一自动发现（tools/ 内置优先）
       bin: dwsResolution.bin,
       binSource: dwsResolution.source,
@@ -372,7 +412,10 @@ export const config = {
     /** 用户身份权限 + offline_access（refresh_token 必需）；顺序固定，便于排错 */
     // scope 必须与身份配置联动：本人接收开启时一并申请用户身份读消息权限，
     // 否则授权后的 token 不带该权限，轮询会一直 99991672 且「重新授权」也修不好（契约 §0 平台事实）。
-    scopes: resolveFeishuScopes(identityConfig.feishu),
+    scopes: [
+      ...resolveFeishuScopes(identityConfig.feishu),
+      ...(bool(process.env.FEISHU_CONTACT_SEARCH) ? ['contact:user:search'] : []),
+    ],
   },
 
   // 邮箱数据源：IMAP 轮询收信 + SMTP 回写。授权码只存服务端。可配任意数量/任意服务商。
@@ -425,8 +468,8 @@ export function forceAllModes(mode: DeliveryMode): void {
   for (const platform of Object.values(Platform)) forceMode(platform, mode);
 }
 
-/** 从当前凭据重新计算运行时画像（测试里改完 config.platforms 后可刷新） */
-export function refreshRuntime(): void {
+/** 从当前凭据重新计算运行时画像，可只替换指定平台。 */
+export function refreshRuntime(platform?: Platform): void {
   const built = buildPlatformRuntime({
     env: process.env,
     platforms: {
@@ -437,9 +480,10 @@ export function refreshRuntime(): void {
     mailAccounts: config.mail.accounts,
     mailIssues: config.mail.issues,
     mailEnabled: config.mail.enabled,
-    underTest,
+    underTest: underTest && platform === undefined,
   });
-  Object.assign(config.runtime, built);
+  if (platform === undefined) Object.assign(config.runtime, built);
+  else Object.assign(config.runtime[platform], built[platform]);
 }
 
 /** 启动/doctor 用的一行式模式摘要 */

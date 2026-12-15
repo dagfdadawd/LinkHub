@@ -18,7 +18,7 @@ import { useEffect, useState } from 'react';
 import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { Spin } from 'antd';
 import { services, store } from '../../store';
-import { useAuthExpired, useSession } from '../../services/session';
+import { sessionRevision, useAuthExpired, useSession } from '../../services/session';
 
 type GateState = 'checking' | 'open' | 'login';
 
@@ -26,36 +26,36 @@ export function AuthGate() {
   const session = useSession();
   const expired = useAuthExpired();
   const location = useLocation();
-  const [gate, setGate] = useState<GateState>(session ? 'open' : 'checking');
+  const from = `${location.pathname}${location.search}${location.hash}`;
+  const revision = sessionRevision();
+  // 退出后的第一帧也要先校验无登录策略，不能沿用旧账号的 open 状态。
+  const [anonymous, setAnonymous] = useState<{ revision: number; gate: GateState }>();
+  const gate = session ? 'open' : anonymous?.revision === revision ? anonymous.gate : 'checking';
 
   // 认证放行后才连 WS / 拉数据：登录前不拿 dev-token 去撞 401。
   // 登录、退出、切换账号都会让 token 变化，这里用同一个 effect 统一重连。
   useEffect(() => {
-    if (gate !== 'open') return;
+    if (gate !== 'open' || (expired && !session)) return;
     void store.init();
     services.realtime.reconnectNow?.();
-  }, [gate, session?.token]);
+  }, [gate, session, expired]);
 
   useEffect(() => {
-    if (session) {
-      setGate('open');
-      return;
-    }
+    if (session || expired) return;
     let alive = true;
-    setGate('checking');
     services.api
       .authStatus()
       .then((status) => {
-        if (alive) setGate(status.requireLogin ? 'login' : 'open');
+        if (alive) setAnonymous({ revision, gate: status.requireLogin ? 'login' : 'open' });
       })
       // 后端不可达 / 接口不存在：按「不要求登录」处理，宁可放行也不要卡在空白页
       .catch(() => {
-        if (alive) setGate('open');
+        if (alive) setAnonymous({ revision, gate: 'open' });
       });
     return () => {
       alive = false;
     };
-  }, [session]);
+  }, [session, expired, revision]);
 
   // 登录已失效：无论后端说要不要登录，都必须回登录页并说明原因
   if (expired && !session) {
@@ -63,14 +63,14 @@ export function AuthGate() {
       <Navigate
         to="/login"
         replace
-        state={{ from: location.pathname, expired: true }}
+        state={{ from, expired: true }}
       />
     );
   }
 
   if (gate === 'login') {
     // 记住来路：登录成功后可以回到原来想看的页面
-    return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+    return <Navigate to="/login" replace state={{ from }} />;
   }
 
   if (gate === 'checking') {
@@ -82,5 +82,5 @@ export function AuthGate() {
     );
   }
 
-  return <Outlet />;
+  return <Outlet key={revision} />;
 }

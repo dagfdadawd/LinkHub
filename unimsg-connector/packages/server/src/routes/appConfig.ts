@@ -2,23 +2,26 @@
  * 本地应用配置 HTTP 接口（白号 P0：不手改 .env 也能填平台凭据 / 切身份模式 / 切运行模式）。
  *
  *  - GET /api/app-config：脱敏视图（密钥只给 configured + 末 4 位；缺的给环境变量名；标来源 env/local/none）
- *  - PUT /api/app-config：部分更新 → 写 DATA_DIR/linkhub-config.json（原子写、chmod 600）→ 需重启生效
+ *  - PUT /api/app-config：部分更新 → 写 DATA_DIR/linkhub-config.json（原子写、chmod 600）
  *
  * 安全：
  *  - 绝不返回任何密钥明文（secret 只回末 4 位）；
  *  - 显式 .env 值优先：GUI 不能覆盖运维已写的 env，这些键会在响应里列入 ignoredByEnv；
- *  - 保存后 restartRequired=true（config 只在启动时解析）。
+ *  - 身份策略和微信模式即时生效，应用凭据等静态设置按启动基线判断是否需要重启。
  */
-import { Router, type Request, type Response } from 'express';
+import { Router, type Request, type RequestHandler, type Response } from 'express';
 import { basename } from 'node:path';
-import { config, envFileSnapshot, monorepoRoot } from '../config';
+import { Platform } from '@unimsg/shared';
+import { config, envFileSnapshot, monorepoRoot, refreshRuntime } from '../config';
 import { reconcileIdentityChannels } from '../services/identityChannels';
 import {
   applyConfigPatch,
+  applyLocalWechatMode,
   buildAppConfigView,
   computeRestartRequired,
   localConfigFilePath,
   readLocalConfig,
+  updateWechatModeBaseline,
   writeLocalConfigFile,
   type LocalConfig,
 } from '../services/localConfig';
@@ -30,7 +33,7 @@ function sendError(res: Response, status: number, message: string): void {
 /**
  * 身份策略「热应用」（白号最顺路径）：登录前把 identity.dingtalk='user' 直接写入运行中的 config，
  * 使 identityChannelsReal / resolveIdentity 立刻按「仅本人身份」工作（无需重启）。
- * 凭据/模式等其它键仍然需要重启。返回真正热应用的键。
+ * 返回已生效的身份策略键。
  */
 function hotApplyIdentity(local: LocalConfig, changedKeys: string[]): string[] {
   const applied: string[] = [];
@@ -69,7 +72,7 @@ function hotApplyIdentity(local: LocalConfig, changedKeys: string[]): string[] {
   return applied;
 }
 
-export function appConfigRouter() {
+export function appConfigRouter(guard?: RequestHandler) {
   const r = Router();
 
   r.get('/app-config', (_req: Request, res: Response) => {
@@ -88,7 +91,8 @@ export function appConfigRouter() {
     }
   });
 
-  r.put('/app-config', (req: Request, res: Response) => {
+  // 所有平台、身份和模型设置都影响整台机器。
+  r.put('/app-config', ...(guard ? [guard] : []), (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     const body = req.body;
     try {
@@ -139,9 +143,14 @@ export function appConfigRouter() {
         });
         return;
       }
-      // 身份策略可以热应用（登录前切「仅本人身份」无需重启）；凭据/模式写盘后按「静态键 vs 启动基线」判断是否真的需要重启
       const hotAppliedKeys = hotApplyIdentity(result.config, result.changedKeys);
-      const staticKeys = result.changedKeys.filter((key) => !key.startsWith('identity.'));
+      const wechatMode = result.config.modes?.wechat;
+      if (result.changedKeys.includes('modes.wechat') && applyLocalWechatMode(wechatMode)) {
+        refreshRuntime(Platform.WECHAT);
+        updateWechatModeBaseline(wechatMode);
+        hotAppliedKeys.push('modes.wechat');
+      }
+      const staticKeys = result.changedKeys.filter((key) => !key.startsWith('identity.') && !hotAppliedKeys.includes(key));
       const restartRequired = staticKeys.length > 0 ? computeRestartRequired(monorepoRoot, process.env) : false;
       res.json({
         ok: true,
@@ -149,16 +158,15 @@ export function appConfigRouter() {
           saved: true,
           hotApplied: hotAppliedKeys.length > 0,
           hotAppliedKeys,
-          // 只有 identity.* 变更时不需要重启；含凭据/模式变更则必须重启
           restartRequired,
           changedKeys: result.changedKeys,
           staticKeys,
           ignoredByEnv: [...new Set(result.ignoredByEnv)],
           warnings,
           message: restartRequired
-            ? '已保存到本地配置：身份策略已立即生效；凭据/模式变更需要重启 LinkHub 后生效。'
+            ? '已保存到本地配置。请重新打开 LinkHub 以应用需要重启的配置。'
             : hotAppliedKeys.length > 0
-              ? '身份策略已保存并立即生效（无需重启）；长期有效，重启后仍保留。'
+              ? '配置已保存并立即生效。'
               : '已保存到本地配置（与启动基线一致，无需重启）。',
           settingsFile: { path: basename(file), mtime: mtime ?? null },
           savedAt: new Date().toISOString(),

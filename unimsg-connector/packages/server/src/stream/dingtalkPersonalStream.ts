@@ -22,11 +22,16 @@ import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Platform, type UnifiedMessage } from '@unimsg/shared';
 import { config } from '../config';
-import { MessageService } from '../services/message';
+import type { MessageService } from '../services/message';
+import {
+  dingtalkAccountScope, dingtalkAccountsEnabled, privateDwsHome,
+  requireDingtalkOwner, type DwsAccountHome,
+} from '../services/dingtalkAccountContext';
 import {
   DWS_EXIT_NOT_LOGGED_IN,
   classifyDwsFailure,
   dingtalkPersonalClient,
+  scopedDingtalkReady,
   mapPersonalEventToMessage,
   MONOREPO_ROOT,
   parseDwsBin,
@@ -51,11 +56,15 @@ export function restartDelay(attempt: number): number {
 }
 
 /** 构造 listen 参数（供单测断言；--profile 由运行器统一追加） */
-export function buildListenArgs(kind: string): string[] {
+export function buildListenArgs(kind: string, chatId?: string): string[] {
+  if (kind === 'group' && (!chatId || !/^[a-zA-Z0-9_][a-zA-Z0-9_+./=-]{2,255}$/.test(chatId))) {
+    throw new Error('钉钉指定群订阅需要明确的有效群 ID。');
+  }
   // 真实 dws v1.0.68：+listen-im 不支持 --flatten（只属于 event consume/schema），
   // 传了会 exit 3 "unknown flag: --flatten" 导致子进程反复重启、一条事件都收不到（task-13 P0）。
   // 默认输出 transport envelope，业务字段在 data（JSON 字符串）里，由解析层处理。
-  return ['event', '+listen-im', '--kind', kind, '--events', 'message', '-f', 'ndjson', '-y'];
+  return ['event', '+listen-im', '--kind', kind,
+    ...(kind === 'group' && chatId ? ['--chat-id', chatId] : []), '--events', 'message', '-f', 'ndjson', '-y'];
 }
 
 /** 从一行 stdout 里解析事件：非 JSON/日志行返回 null（调用方计数） */
@@ -77,7 +86,7 @@ export function classifyStreamExit(code: number | null, stderr: string, bin = 'd
   if (code === DWS_EXIT_NOT_LOGGED_IN || /load access token|secure data file|未登录|not logged in/i.test(text)) {
     return {
       kind: 'not-logged-in',
-      message: '钉钉本人身份未登录：请先执行 `dws auth login`（或到「平台账号」页点「连接本人账号」）完成授权；'
+      message: '钉钉本人身份未登录：请先执行 `dws auth login`（或到「连接账号」页点「连接本人账号」）完成授权；'
         + '未登录期间个人事件不会启动，登录后会自动恢复（每轮按退避重试）。',
     };
   }
@@ -125,6 +134,8 @@ export type SpawnLike = (
 ) => SpawnedProcessLike;
 
 export interface DingtalkPersonalStreamOptions {
+  /** 仅由服务端账号管理器设置，绝不从事件正文读取。 */
+  ownerId?: string;
   /** 单测注入 spawn */
   spawnImpl?: SpawnLike;
   /** 单测注入计时器（避免真实等待） */
@@ -134,6 +145,7 @@ export interface DingtalkPersonalStreamOptions {
   now?: () => number;
   /** 事件范围（默认取 config.identity.dingtalk.eventKinds） */
   kinds?: string[];
+  groupIds?: string[];
   /** dws 可执行文件（默认 config.identity.dingtalk.bin） */
   bin?: string;
   profile?: string;
@@ -141,8 +153,19 @@ export interface DingtalkPersonalStreamOptions {
   warn?: (line: string) => void;
 }
 
+type ReceiverState = 'pending' | 'running' | 'ingest-error' | StreamExitKind;
+
+// 状态由订阅协议而非进程存在性决定。日志里的 “not ready” 或 ready=false 并非握手。
+function isSubscriptionReady(line: string): boolean {
+  const text = line.trim();
+  return /^\[event\]\s+ready(?:\s+[a-z][\w-]*=[^\s]+)*$/i.test(text)
+    && !/\s(?:event_count=(?![1-9]\d*(?:$|\s))|(?:success|ready)=(?!true(?:$|\s))|error=|(?:status|state)=(?:failed|error|denied))/i.test(text);
+}
+
 interface ChannelState {
   kind: string;
+  receiver?: ReceiverState;
+  chatId?: string;
   child?: SpawnedProcessLike;
   attempt: number;
   restartTimer?: NodeJS.Timeout | number;
@@ -161,14 +184,36 @@ export async function ingestPersonalEvent(
   opts: {
     /** 这条事件来自哪个订阅范围（all-direct / at-me / all-group） */
     sourceKind?: string;
+    matchedChat?: string;
   } = {},
 ): Promise<UnifiedMessage | null> {
   if (!evt) return null;
+  if (opts.sourceKind === 'group' && (!opts.matchedChat || evt.conversationId !== opts.matchedChat)) {
+    counters.ignored += 1;
+    return null;
+  }
   // 传 selfOpenDingtalkId 过滤自己发出的消息（取不到时 mapper 不过滤，宁可噪音也不误丢）
   const msg = mapPersonalEventToMessage(evt, selfOpenDingtalkId ? { selfOpenDingtalkId } : {});
   if (!msg) {
     counters.ignored += 1;
     return null;
+  }
+  if (dingtalkAccountsEnabled()) {
+    // 共享部署禁止使用整机的自我学习/回声缓存；每条来信都归当前订阅者。
+    const ownerId = requireDingtalkOwner();
+    if (!scopedDingtalkReady() || config.identity.dingtalk.receive === false || msg.receivedMode === 'mock') {
+      counters.ignored += 1;
+      return null;
+    }
+    msg.ownerId = ownerId;
+    msg.receivedMode = 'real';
+    await svc.ingestUnified(Platform.DINGTALK, msg, ownerId);
+    void hydrateMediaPreview(svc, msg, evt);
+    return msg;
+  }
+  if (msg.receivedMode === 'mock') {
+    await svc.ingestUnified(Platform.DINGTALK, msg);
+    return msg;
   }
 
   const senderId = evt.senderOpenDingtalkId;
@@ -277,6 +322,7 @@ export class DingtalkPersonalStream {
   private readonly warn: (line: string) => void;
   private readonly bin: string;
   private readonly profile: string;
+  private readonly home?: DwsAccountHome;
   private stopped = false;
   private started = false;
   /** 本人 openDingTalkId（用于过滤自己发出的消息；取不到则不过滤） */
@@ -292,11 +338,28 @@ export class DingtalkPersonalStream {
     this.log = opts.log ?? ((line) => console.log(line));
     this.warn = opts.warn ?? ((line) => console.warn(line));
     this.bin = opts.bin ?? config.identity.dingtalk.bin;
-    this.profile = opts.profile ?? config.identity.dingtalk.profile;
+    if (dingtalkAccountsEnabled()) {
+      const owner = requireDingtalkOwner();
+      if (!opts.ownerId || owner !== opts.ownerId) throw new Error('缺少匹配的钉钉接收账号');
+      this.home = privateDwsHome(owner);
+    }
+    this.profile = this.home ? '' : opts.profile ?? config.identity.dingtalk.profile;
     const kinds = opts.kinds ?? config.identity.dingtalk.eventKinds;
+    for (const chatId of new Set(opts.groupIds ?? config.identity.dingtalk.groupIds)) {
+      this.channels.push({ kind: 'group', chatId, attempt: 0, stopped: false, ignoredEvents: 0, buffer: '' });
+    }
     for (const kind of kinds) {
       this.channels.push({ kind, attempt: 0, stopped: false, ignoredEvents: 0, buffer: '' });
     }
+  }
+
+  /** 不向调用方泄漏 CLI 输出。多项订阅缺一项就不承诺完整的收信能力。 */
+  receiverState(): ReceiverState {
+    if (this.stopped || !this.started || !this.channels.length) return 'pending';
+    const failed = this.channels.find(c => c.receiver && c.receiver !== 'running' && c.receiver !== 'pending');
+    if (failed?.receiver) return failed.receiver;
+    return this.channels.every(c => c.receiver === 'running' && c.child && !c.child.killed
+      && c.child.exitCode == null && !c.stopped) ? 'running' : 'pending';
   }
 
   /** 启动全部事件子进程（幂等；不满足身份条件时只打日志不启动） */
@@ -322,17 +385,19 @@ export class DingtalkPersonalStream {
 
   private spawnChannel(channel: ChannelState): void {
     if (this.stopped || channel.stopped) return;
+    if (this.home && (this.home.ownerId !== requireDingtalkOwner() || !scopedDingtalkReady()
+      || config.identity.dingtalk.receive === false)) return;
     const { file, prefixArgs } = parseDwsBin(this.bin);
     const args = [
       ...prefixArgs,
-      ...buildListenArgs(channel.kind),
+      ...buildListenArgs(channel.kind, channel.chatId),
       ...(this.profile ? ['--profile', this.profile] : []),
     ];
     let child: SpawnedProcessLike;
     try {
       child = this.spawnImpl(file, args, {
-        cwd: MONOREPO_ROOT,
-        env: process.env,
+        cwd: this.home?.cwd ?? MONOREPO_ROOT,
+        env: this.home?.env ?? process.env,
         windowsHide: true,
         // stdin 必须是 pipe：真实 dws 在 Windows 上收不到 SIGTERM（TerminateProcess 来不及退订），
         // 官方建议「关 stdin」优雅停机（会注销 event 订阅），见 killChildTree。
@@ -340,6 +405,7 @@ export class DingtalkPersonalStream {
       });
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
+      channel.receiver = classifyStreamExit(null, message, file).kind;
       this.warn(`[dingtalk-user] 启动 dws 事件子进程失败（kind=${channel.kind}）：${message}；${classifyStreamExit(null, message, file).message}`);
       this.scheduleRestart(channel);
       return;
@@ -348,24 +414,34 @@ export class DingtalkPersonalStream {
     channel.buffer = '';
     const startedAt = Date.now();
 
+    const active = () => !this.stopped && !channel.stopped && channel.child === child;
     const onStdout = (chunk: Buffer | string): void => {
-      this.consume(channel, String(chunk), 'stdout');
+      if (active()) this.consume(channel, String(chunk), 'stdout');
     };
     child.stdout?.on('data', onStdout as any);
     let stderrBuf = '';
+    let stderrPartial = '';
     child.stderr?.on('data', (chunk: Buffer | string) => {
+      if (!active()) return;
       const text = String(chunk);
       stderrBuf = (stderrBuf + text).slice(-4000);
-      // stderr 是 dws 的诊断/就绪信息（[event] ready …），只做调试日志，不当错误
-      if (/ready/i.test(text)) this.log(`[dingtalk-user] dws 事件订阅就绪（kind=${channel.kind}）：${text.trim().slice(0, 200)}`);
+      const lines = (stderrPartial + text).split(/\r?\n/);
+      stderrPartial = (lines.pop() ?? '').slice(-4000);
+      for (const line of lines) {
+        if (isSubscriptionReady(line)) {
+          channel.receiver = 'running';
+          this.log('[dingtalk-user] dws 事件订阅就绪（kind=' + channel.kind + '）');
+        } else if (/(?:permission denied|access denied|forbidden|权限不足|无权限)/i.test(line)) {
+          channel.receiver = 'permission';
+        }
+      }
     });
-    child.on('error', (err: Error) => {
-      this.warn(`[dingtalk-user] dws 事件子进程错误（kind=${channel.kind}）：${err.message}`);
-    });
-    child.on('exit', (code: number | null) => {
+    const onExit = (code: number | null) => {
+      if (channel.child !== child) return;
       channel.child = undefined;
       if (this.stopped || channel.stopped) return;
       const info = classifyStreamExit(code, stderrBuf, parseDwsBin(this.bin).file);
+      channel.receiver = info.kind;
       const ranMs = Date.now() - startedAt;
       // 跑满 30s 才退出视为「正常运行后断开」，退避计数归零，避免长期服务偶发断线后越退越久
       if (ranMs > 30_000) channel.attempt = 0;
@@ -375,7 +451,16 @@ export class DingtalkPersonalStream {
         `[dingtalk-user] ${info.message} 第 ${channel.attempt} 次重启将在 ${Math.round(delay / 1000)}s 后执行（kind=${channel.kind}）`,
       );
       this.scheduleRestart(channel, delay);
+    };
+    child.on('error', (err: Error) => {
+      if (!active()) return;
+      stderrBuf = (stderrBuf + '\n' + err.message).slice(-4000);
+      channel.receiver = classifyStreamExit(null, stderrBuf, file).kind;
+      // spawn 失败时 Node 可能只发 error 和 close，不会发 exit。
+      if (!child.pid) onExit(null);
     });
+    child.on('exit', onExit);
+    child.once('close', onExit);
     this.log(
       `[dingtalk-user] 已启动 dws 个人事件订阅（kind=${channel.kind}，pid=${child.pid ?? '?'}）：`
       + '只接收当前登录用户可见的消息，进程退出会自动重启',
@@ -418,10 +503,16 @@ export class DingtalkPersonalStream {
     const parsed = parseStreamLine(text);
     if (!parsed.event) {
       // 非 JSON 行（日志/提示）：计数即可，不刷屏
-      if (text.includes('ready')) this.log(`[dingtalk-user] dws 就绪(kind=${channel.kind})：${text.slice(0, 200)}`);
+      if (isSubscriptionReady(text)) channel.receiver = 'running';
       return;
     }
-    void this.ingestEvent(channel, parsed.event);
+    if (this.stopped || channel.stopped) return;
+    const event = parsed.event;
+    if (this.home) {
+      void dingtalkAccountScope(this.home.ownerId, () => this.ingestEvent(channel, event));
+    } else {
+      void this.ingestEvent(channel, event);
+    }
   }
 
   private async ingestEvent(
@@ -429,11 +520,15 @@ export class DingtalkPersonalStream {
     evt: NonNullable<ReturnType<typeof parseEventLine>>,
   ): Promise<void> {
     const counters = { ignored: 0 };
+    const source = channel.child;
+    const active = () => !!source && channel.child === source && !channel.stopped && !this.stopped;
     try {
       const msg = await ingestPersonalEvent(this.svc, evt, counters, this.selfOpenDingtalkId, {
         sourceKind: channel.kind,
+        matchedChat: channel.chatId,
       });
       if (msg) {
+        if (active() && msg.receivedMode !== 'mock') channel.receiver = 'running';
         this.log(
           `[dingtalk-user] 本人账号收到消息：${msg.conversation?.type === 'p2p' ? '单聊' : '群聊'}`
           + ` · 发送者=${msg.sender.name} · 类型=${msg.type}`,
@@ -445,6 +540,7 @@ export class DingtalkPersonalStream {
         channel.ignoredEvents = 0;
       }
     } catch (e) {
+      if (active()) channel.receiver = 'ingest-error';
       const message = e instanceof Error ? e.message : String(e);
       this.warn(`[dingtalk-user] 个人事件入库失败（kind=${channel.kind}）：${message}`);
     }

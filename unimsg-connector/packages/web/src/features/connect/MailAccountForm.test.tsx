@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App as AntApp } from 'antd';
 
 const hoisted = vi.hoisted(() => ({
@@ -43,7 +43,8 @@ describe('邮箱添加表单（个人版核心）', () => {
     expect(screen.getByLabelText('服务商')).toBeInTheDocument();
     expect(screen.getByLabelText('邮箱地址')).toBeInTheDocument();
     expect(screen.getByLabelText('授权码')).toHaveAttribute('type', 'password');
-    expect(screen.getByText(/QQ 邮箱网页版 → 设置/)).toBeInTheDocument();
+    expect(screen.getByText(/左侧「账号与安全」→「安全设置」/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /查看 QQ 邮箱官方开通图解/ })).toHaveAttribute('href', 'https://help.mail.qq.com/detail/106/985');
     // 高级设置默认收起，但表单值已按 QQ 预设填好（展开后可见）
     fireEvent.click(screen.getByText('高级设置（收信 / 发信服务器，一般不用改）'));
     expect(screen.getByLabelText('收信服务器地址')).toHaveValue('imap.qq.com');
@@ -55,7 +56,7 @@ describe('邮箱添加表单（个人版核心）', () => {
     fireEvent.mouseDown(screen.getByLabelText('服务商'));
     fireEvent.click(await screen.findByTitle('Gmail'));
     await waitFor(() => {
-      expect(screen.getByText(/应用专用密码/)).toBeInTheDocument();
+      expect(screen.getByText(/先在 Google 账号/)).toBeInTheDocument();
     });
     fireEvent.click(screen.getByText('高级设置（收信 / 发信服务器，一般不用改）'));
     expect(screen.getByLabelText('收信服务器地址')).toHaveValue('imap.gmail.com');
@@ -157,6 +158,85 @@ describe('邮箱添加表单（个人版核心）', () => {
     expect(await screen.findByText('请填写收信服务器地址')).toBeInTheDocument();
     expect(screen.getByText('请填写发信服务器地址')).toBeInTheDocument();
     expect(hoisted.store.mailAccountCreate).not.toHaveBeenCalled();
+  });
+});
+
+describe('邮箱测试必须对应当前输入', () => {
+  it.each([
+    ['邮箱地址', 'other@example.test'],
+    ['授权码', 'changed-code'],
+    ['收信服务器地址', 'imap.example.test'],
+    ['收信端口', '1993'],
+    ['发信服务器地址', 'smtp.example.test'],
+    ['发信端口', '1465'],
+  ])('改动%s后清掉旧通过', async (field, value) => {
+    renderForm();
+    fillBasic();
+    fireEvent.click(screen.getByText('高级设置（收信 / 发信服务器，一般不用改）'));
+    fireEvent.click(screen.getByText('测试连接'));
+    expect(await screen.findByText('连接测试通过')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(field), { target: { value } });
+    expect(screen.queryByTestId('mail-test-result')).not.toBeInTheDocument();
+    if (field === '授权码') {
+      fireEvent.click(screen.getByText('保存账号'));
+      expect(await screen.findByRole('button', { name: /仍然保存/ })).toBeInTheDocument();
+      expect(hoisted.store.mailAccountCreate).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: /再测试一次/ }));
+    }
+  });
+
+  it('旧请求迟到不能给修改后的账号打上已通过标记', async () => {
+    let resolveOld!: (result: { ok: boolean; message: string }) => void;
+    hoisted.store.mailAccountTest.mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }));
+    renderForm({ isolated: true });
+    fillBasic();
+    fireEvent.click(screen.getByRole('button', { name: /测试连接/ }));
+    await waitFor(() => expect(hoisted.store.mailAccountTest).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('button', { name: /保存账号/ })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('邮箱地址'), { target: { value: 'new@example.test' } });
+    await act(async () => { resolveOld({ ok: true, message: '旧地址测试通过' }); });
+    expect(screen.queryByTestId('mail-test-result')).not.toBeInTheDocument();
+    expect(screen.queryByText('旧地址测试通过')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /保存账号/ }));
+    expect(await screen.findByRole('button', { name: /仍然保存/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /仍然保存/ }));
+    await waitFor(() => expect(hoisted.store.mailAccountCreate).toHaveBeenCalledTimes(1));
+    expect(hoisted.store.mailAccountCreate.mock.calls[0]).toEqual([expect.objectContaining({ address: 'new@example.test' })]);
+    expect(hoisted.store.mailAccountCreate.mock.calls[0]).not.toEqual([expect.objectContaining({ verify: true })]);
+  });
+
+  it('新账号测试通过后，旧请求报错也不会覆盖结果或弹出旧提示', async () => {
+    let rejectOld!: (reason: Error) => void;
+    hoisted.store.mailAccountTest.mockImplementationOnce(() => new Promise((_, reject) => { rejectOld = reject; }));
+    renderForm();
+    fillBasic();
+    fireEvent.click(screen.getByRole('button', { name: /测试连接/ }));
+    await waitFor(() => expect(hoisted.store.mailAccountTest).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText('授权码'), { target: { value: 'corrected-code' } });
+    fireEvent.click(screen.getByRole('button', { name: /测试连接/ }));
+    expect(await screen.findByText('连接测试通过')).toBeInTheDocument();
+    await act(async () => { rejectOld(new Error('上一条请求失败')); });
+    expect(screen.queryByText('上一条请求失败')).not.toBeInTheDocument();
+    expect(screen.getByText('连接测试通过')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /保存账号/ }));
+    await waitFor(() => expect(hoisted.store.mailAccountCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ verify: true, authCode: 'corrected-code' }),
+    ));
+  });
+
+  it('切换服务商清空旧状态；微软区别 Outlook.com 与组织策略，在线服务不冒充本机', async () => {
+    renderForm({ isolated: true });
+    fillBasic();
+    fireEvent.click(screen.getByRole('button', { name: /测试连接/ }));
+    expect(await screen.findByText('连接测试通过')).toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByLabelText('服务商'));
+    fireEvent.click(await screen.findByTitle('Outlook / Microsoft 365'));
+    expect(screen.queryByTestId('mail-test-result')).not.toBeInTheDocument();
+    expect(screen.getByText(/Outlook.com 需要 OAuth2.*向管理员确认/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /查看微软连接要求/ })).toHaveAttribute('href', expect.stringContaining('support.microsoft.com/'));
+    expect(screen.getByText(/授权码发给当前 LinkHub 服务/)).toBeInTheDocument();
+    expect(screen.queryByText(/只发送给本机/)).toBeNull();
+    expect(screen.queryByLabelText('收信服务器地址')).toBeNull();
   });
 });
 

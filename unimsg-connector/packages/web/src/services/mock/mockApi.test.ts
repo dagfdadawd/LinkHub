@@ -65,6 +65,41 @@ describe('MockApi', () => {
     expect(sentEvent).toBeTruthy();
   });
 
+  it('只有附件的模拟回复保留原消息附件和已有回复', async () => {
+    const target = (await api.list()).find((message) => message.reply)!;
+    const attachment = { name: 'review.txt', mimeType: 'text/plain', size: 3, contentBase64: 'YWJj' };
+    const read = await api.markRead(target.traceId, true);
+    expect(read.updatedAt).toBe(target.updatedAt);
+    const { message } = await api.reply(target.traceId, '', [attachment]);
+    const metadata = { name: 'review.txt', mimeType: 'text/plain', size: 3 };
+
+    expect(message.attachments).toEqual(target.attachments);
+    expect(message.replyAttachments).toEqual([metadata]);
+    expect(message.replies).toMatchObject([
+      { text: target.reply, mode: 'mock', at: target.replies?.[0].at },
+      { text: '', mode: 'mock', attachments: [metadata] },
+    ]);
+    const { message: next } = await api.reply(target.traceId, '已补充说明');
+    expect(next.replyAttachments).toBeUndefined();
+    expect(next.replies).toHaveLength(3);
+    expect(next.replies?.[1].attachments).toEqual([metadata]);
+  });
+
+  it('主动发送是出站消息，后续回复不会把原正文复制到回复历史', async () => {
+    const { message } = await api.compose({
+      platform: Platform.FEISHU,
+      conversationId: 'oc_mock',
+      conversationType: 'p2p',
+      conversationTitle: '演示联系人',
+      text: '请查阅',
+    });
+    expect(message.direction).toBe('out');
+    expect(message.conversation?.title).toBe('演示联系人');
+    const { message: followUp } = await api.reply(message.traceId, '补充说明');
+    expect(followUp.body).toBe('请查阅');
+    expect(followUp.replies).toMatchObject([{ text: '补充说明', mode: 'mock' }]);
+  });
+
   it('演示「发送失败」分支会进入 failed 并累计失败指标', async () => {
     // 选一条尚未成功投递过的消息：失败后不应凭空出现 delivery
     const target = (await api.list()).find((m) => m.status === MsgStatus.RECEIVED);
@@ -75,6 +110,7 @@ describe('MockApi', () => {
     await wait(40);
     const updated = await api.get(target!.traceId);
     expect(updated?.status).toBe(MsgStatus.FAILED);
+    expect(updated?.replies?.at(-1)).toMatchObject({ failed: true, mode: 'mock' });
     // 失败不是成功投递：不写 delivery，也不累计模拟发送次数
     expect(updated?.delivery).toBeUndefined();
     const health = await api.health();
@@ -97,7 +133,7 @@ describe('MockApi', () => {
     expect(mail?.accounts?.length).toBeGreaterThanOrEqual(1);
     expect(mail?.accounts?.[0]).toMatchObject({
       key: 'qq',
-      address: 'me@qq.com',
+      address: 'me@example.com',
       imapHost: 'imap.qq.com',
       smtpHost: 'smtp.qq.com',
     });

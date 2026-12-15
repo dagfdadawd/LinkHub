@@ -1,4 +1,3 @@
-import { useNavigate } from 'react-router-dom';
 import { Dropdown } from 'antd';
 import type { MenuProps } from 'antd';
 import { CheckOutlined, CheckSquareOutlined, HistoryOutlined, SendOutlined } from '@ant-design/icons';
@@ -9,6 +8,7 @@ import { formatRelative, platformMeta } from '../../utils/format';
 import { PlatformGlyph } from '../../components/PlatformGlyph';
 import { initials } from '../../utils/format';
 import { store } from '../../store';
+import { useSettingsNavigation } from '../settings/useSettingsNavigation';
 
 /**
  * 会话列表的一行：一个「人 / 群 / 邮件主题」一行，不是一条消息一行。
@@ -28,8 +28,9 @@ export function ConversationRow({
   active: boolean;
   onSelect: (traceId: string) => void;
 }) {
-  const navigate = useNavigate();
+  const { setSettings } = useSettingsNavigation();
   const meta = platformMeta(conversation.platform);
+  const excerpt = conversation.lastMessage.importedExcerpt;
   const isGroup = conversation.conversationType === 'group';
   const isMail = conversation.platform === Platform.MAIL;
   const unread = conversation.unread > 0;
@@ -82,12 +83,12 @@ export function ConversationRow({
       key: 'trace',
       icon: <HistoryOutlined />,
       label: '打开全链路回放',
-      onClick: () => navigate(`/trace/${conversation.lastMessage.traceId}`),
+      onClick: () => setSettings('trace', conversation.lastMessage.traceId),
     },
   ];
 
   return (
-    <Dropdown menu={{ items: menuItems }} trigger={['contextMenu']} placement="bottomRight">
+    <Dropdown disabled={Boolean(excerpt)} menu={{ items: menuItems }} trigger={['contextMenu']} placement="bottomRight">
       <article
         className={`conv-row${active ? ' is-active' : ''}${unread ? ' is-unread' : ''}${
           conversation.priority === 'urgent' ? ' is-pinned' : ''
@@ -95,7 +96,7 @@ export function ConversationRow({
         role="button"
         tabIndex={0}
         aria-current={active}
-        aria-label={`${unread ? '未读，' : ''}${conversation.priority === 'urgent' ? '紧急置顶，' : ''}${title}`}
+        aria-label={`${unread ? '未读，' : ''}${conversation.priority === 'urgent' ? '紧急置顶，' : ''}${title}${excerpt ? '，微信原文摘录，只读' : ''}`}
         data-conv={conversation.key}
         onClick={() => onSelect(conversation.lastMessage.traceId)}
         onKeyDown={(e) => {
@@ -122,8 +123,9 @@ export function ConversationRow({
               {title}
             </span>
             {isGroup && <span className="conv-row__tag">群</span>}
+            {excerpt && <span className="conv-row__tag">只读摘录</span>}
             <span className="conv-row__spacer" />
-            <span className="conv-row__time">{formatRelative(conversation.lastAt)}</span>
+            <span className="conv-row__time">{excerpt ? '导入于 ' : ''}{formatRelative(conversation.lastAt)}</span>
           </div>
 
           <div className="conv-row__bottom">

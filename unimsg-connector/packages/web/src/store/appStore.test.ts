@@ -43,6 +43,34 @@ describe('AppStore', () => {
     expect(state.health?.sentMock).toBeGreaterThanOrEqual(0);
   });
 
+  it('切换账号即清空上一人的数据，A → B → A 后也不接收旧 A 的慢响应', async () => {
+    const session = await import('../services/session');
+    const user = { id: 'a', username: 'A', displayName: '甲', createdAt: '2026-01-01' };
+    const { store, api } = makeStore();
+    try {
+      session.setSession({ token: 'a', user });
+      await store.init();
+      const view = await store.refreshOnboarding();
+      expect(view).not.toBeNull();
+      expect(store.getSnapshot().messages.length).toBeGreaterThan(0);
+      let finish!: (value: NonNullable<typeof view>) => void;
+      vi.spyOn(api, 'onboarding').mockImplementationOnce(() =>
+        new Promise((resolve) => { finish = resolve; }));
+      const old = store.refreshOnboarding();
+      session.setSession({ token: 'b', user: { ...user, id: 'b', username: 'B' } });
+      expect(store.getSnapshot()).toMatchObject({ messages: [], accounts: [], onboarding: null, appConfig: null, loading: true });
+      session.switchSession('a');
+      finish(view!);
+      expect(await old).toBeNull();
+      expect(store.getSnapshot().onboarding).toBeNull();
+      await store.init(); // AuthGate：没有显式 refresh 的自动回退也能再次加载
+      expect(store.getSnapshot().loading).toBe(false);
+    } finally {
+      store.dispose();
+      session.resetSessionForTest();
+    }
+  });
+
   it('筛选条件生效且不改变原始消息', () => {
     const { store } = makeStore();
     store.setFilters({ platform: Platform.DINGTALK, keyword: '周报' });

@@ -42,6 +42,9 @@ let current: Session | null = null;
  * 重新登录成功（setSession）时自动清除。
  */
 let authExpired = false;
+// 不把 token 放入 React key / 缓存键；A → B → A 也必须让第一次 A 的在途请求失效。
+let revision = 0;
+export function sessionRevision(): number { return revision; }
 
 function isSession(value: unknown): value is Session {
   const s = value as Partial<Session> | null;
@@ -85,7 +88,9 @@ function commit(nextAccounts: Session[], nextActive: string | null): void {
   const fallback = nextAccounts.length > 0 ? nextAccounts[nextAccounts.length - 1].token : null;
   activeToken =
     nextActive && nextAccounts.some((s) => s.token === nextActive) ? nextActive : fallback;
-  current = nextAccounts.find((s) => s.token === activeToken) ?? null;
+  const next = nextAccounts.find((s) => s.token === activeToken) ?? null;
+  if (current !== next) revision++;
+  current = next;
   persist();
   emit();
 }
@@ -219,6 +224,7 @@ export function subscribeSession(listener: Listener): () => void {
 
 /** 单测用：重置成"未登录、没有任何账号" */
 export function resetSessionForTest(): void {
+  revision++;
   accounts = [];
   activeToken = null;
   current = null;

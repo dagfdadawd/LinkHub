@@ -2,7 +2,7 @@
  * 钉钉个人事件子进程监管单测：
  *  - 纯函数（重启退避 / listen 参数 / NDJSON 容错 / 退出原因分类）；
  *  - 注入 spawn 的监管逻辑（退出重启、优雅关闭）；
- *  - 真实 fake-dws 子进程端到端冒烟（NDJSON → UnifiedMessage(receivedAs=user) → 入库）。
+ *  - fake-dws 子进程端到端冒烟（NDJSON → 模拟消息 → 入库）。
  */
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -253,7 +253,7 @@ test('killChildTree：优先关 stdin 让真实 dws 优雅退订，无 stdin 时
   assert.ok(events.includes('kill2'), '没有 stdin 时退回 SIGTERM');
 });
 
-test('端到端冒烟：真实 fake-dws 个人事件 → 入库 receivedAs=user（关 stdin 优雅退出）', async () => {
+test('端到端冒烟：fake-dws 个人事件按模拟接收入库（关 stdin 优雅退出）', async () => {
   const dir = tempDir();
   process.env.FAKE_DWS_STATE_FILE = join(dir, 'state.json');
   process.env.FAKE_DWS_EVENT_INTERVAL_MS = '100';
@@ -274,7 +274,8 @@ test('端到端冒烟：真实 fake-dws 个人事件 → 入库 receivedAs=user�
     await waitFor(() => repo.list({ platform: Platform.DINGTALK }).length > 0, 10_000);
     const msg = repo.list({ platform: Platform.DINGTALK })[0]!;
     assert.match(msg.externalId, /^dingtalk:fake-open-message-/);
-    assert.equal(msg.receivedAs, 'user');
+    assert.equal(msg.receivedAs, undefined);
+    assert.equal(msg.receivedMode, 'mock');
     assert.equal(msg.conversation?.type, 'p2p');
     assert.match(msg.body, /fake-dws 模拟消息|季度复盘|待办/);
     assert.ok(logs.some((l) => /dws 个人事件订阅就绪|已启动 dws 个人事件订阅/.test(l)), logs.join('\n'));
@@ -287,6 +288,23 @@ test('端到端冒烟：真实 fake-dws 个人事件 → 入库 receivedAs=user�
   const ids = repo.list({ platform: Platform.DINGTALK }).map((m) => m.externalId);
   assert.equal(new Set(ids).size, ids.length, '幂等键唯一');
 });
+test('本人会话按群订阅，普通消息不要求 @，非指定群的帧不入库', async () => {
+  assert.deepEqual(buildListenArgs('group', 'cid_ok'), [
+    'event', '+listen-im', '--kind', 'group', '--chat-id', 'cid_ok', '--events', 'message', '-f', 'ndjson', '-y',
+  ]);
+  assert.throws(() => buildListenArgs('group', '--help'));
+  const { svc, repo } = makeSvc();
+  const data = { conversationId: 'cid_ok', messageId: 'msg_for_group', content: '已完成资料核对',
+    eventType: 'user_im_message_receive_group_all', senderOpenDingtalkId: 'od_peer', senderName: '同事', raw: {} };
+  const counts = { ignored: 0 };
+  await ingestPersonalEvent(svc, data, counts, undefined, { sourceKind: 'group', matchedChat: 'cid_else' });
+  assert.equal(repo.list().length, 0);
+  await ingestPersonalEvent(svc, data, counts, undefined, { sourceKind: 'group', matchedChat: 'cid_ok' });
+  assert.equal(repo.list().length, 1);
+  assert.equal(repo.list()[0].conversation?.type, 'group');
+  assert.equal(repo.list()[0].receivedAs, 'user');
+});
+
 test('all-group 订阅只留「我自己发的」群消息，别人的群聊不灌进收件箱', async () => {
   const { svc, repo } = makeSvc();
   const self = `od_self_${Date.now()}`;

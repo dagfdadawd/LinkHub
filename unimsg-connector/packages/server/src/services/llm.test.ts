@@ -130,6 +130,34 @@ test('real 模式：模型用 ```json 围栏包裹时也能解析', async () => 
   }
 });
 
+test('待办建议只采用原文可核对的证据，低精度或错误证据不影响回复草稿', async (t) => {
+  const evidence = '本周五 17:00 前把预算确认单发给财务';
+  const suggestion = { title: '提交预算确认单', evidence, deadlineText: '本周五 17:00 前' };
+  const variants = [
+    { todo: suggestion, confidence: 0.93 },
+    { todo: { ...suggestion, deadlineText: '下周一' }, confidence: 0.93 },
+    { todo: { ...suggestion, evidence: '下周一提交预算' }, confidence: 0.93 },
+    { todo: suggestion, confidence: 0.3 },
+  ];
+  let call = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    const content = JSON.stringify({ ...JSON.parse(GOOD), ...variants[call++] });
+    return Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }] });
+  });
+  const service = new LlmService(opts('https://model.example.test/v1'));
+  const review = async () => {
+    const result = await service.analyze(msg(`麻烦一下，${evidence}。`));
+    assert.ok(result.ok);
+    assert.equal(result.source, 'llm');
+    assert.equal(result.replyDraft, '收到，周五前发你。');
+    return result.todoSuggestion;
+  };
+  assert.deepEqual(await review(), suggestion);
+  assert.deepEqual(await review(), { title: suggestion.title, evidence });
+  assert.equal(await review(), undefined);
+  assert.equal(await review(), undefined);
+});
+
 test('real 模式：畸形 JSON 回退规则识别，并记录原因', async () => {
   const fake = await fakeOpenAI((_b, res) => reply(res, '这不是 JSON'));
   try {

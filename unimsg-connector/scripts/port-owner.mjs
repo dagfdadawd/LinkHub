@@ -3,9 +3,8 @@
  * 供 start.bat 判断「占用端口的到底是不是 LinkHub 自己」的最小 helper（零依赖）。
  *
  * 为什么需要它：start.bat 以前只看端口是否被占用，重复双击时会把「上一次还没关的
- * LinkHub」误报成 "another program"，用户只能去猜/去杀进程；而 `start.bat stop`
- * 是按端口杀进程，可能误伤别人的程序。这里改为看**占用者的命令行 / 父进程链是否
- * 指向本仓库**，从而区分「自己的旧实例」和「别人的程序」：
+ * LinkHub」误报成 "another program"，用户只能去猜进程。根据监听者及其父进程
+ * 使用的本仓库启动入口区分 LinkHub 和其他程序：
  *
  *   check 退出码：
  *     0 = 所有端口空闲，可以启动
@@ -25,8 +24,7 @@
  *   - 输出 ASCII only：start.bat 可能运行在 OEM 代码页，中文会被拆坏。
  *   - 仅支持 Windows（start.bat 本身就是 Windows 启动器）；非 Windows 返回 3，按
  *     「看不清占用者」保守处理，绝不乱杀进程。
- *   - 识别规则按命令行包含项目根路径、最多向上找 8 层父进程；即使监听进程本身
- *     命令行看不懂（权限不足），父进程的命令行命中也能认出来。
+ *   - 最多检查 8 层进程，只识别本仓库的服务端和 Vite 启动命令。
  */
 import { execFileSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
@@ -34,29 +32,27 @@ import { fileURLToPath } from 'node:url';
 
 const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-/** 统一成小写 + 正斜杠 + 去掉末尾斜杠，便于跨命令行写法做包含匹配。 */
+/** 统一成小写和正斜杠，便于比较 Windows 命令行路径。 */
 export function normalizePath(value) {
   const text = String(value ?? '').trim();
   if (!text) return '';
   return text.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 }
 
-/**
- * 监听进程自己（或任一 node.exe 父进程，如 corepack / pnpm / tsx 包装层）的命令行里
- * 出现本仓库路径 → 认为是 LinkHub 自己的进程。
- *
- * 只看 node.exe：cmd / pwsh / powershell 等 shell 的命令行可能因为别的命令恰好包含
- * 仓库路径（例如脚本里 cd 过或引用过项目），把它们也算进来会误判成「LinkHub 的进程」。
- * LinkHub 的服务端/前端最终都是 node.exe，且其命令行必然带 node_modules 绝对路径，
- * 所以只认 node.exe 足够准。
- */
+/** 只识别本仓库 Node 进程的服务入口，也兼容旧版 pnpm 启动的 Vite / tsx。 */
 export function classifyProcess(chain, root) {
-  const needle = normalizePath(root);
-  if (!needle) return false;
+  const workspace = normalizePath(root);
+  if (!workspace) return false;
   for (const item of chain ?? []) {
     if (normalizePath(item?.name) !== 'node.exe') continue;
-    const haystack = normalizePath(item?.cmd);
-    if (haystack && haystack.includes(needle)) return true;
+    const args = Array.from(String(item?.cmd ?? '').matchAll(/"([^"]*)"|[^\s"]+/g), (match) =>
+      normalizePath(match[1] ?? match[0]));
+    if (args[1] === '--import' && args[2] === 'tsx' && args[3] === `${workspace}/packages/server/src/index.ts`) return true;
+    const entry = args[1] ?? '';
+    if (entry === `${workspace}/packages/web/node_modules/vite/bin/vite.js`) return true;
+    if (!entry.startsWith(`${workspace}/node_modules/.pnpm/`)) continue;
+    if (entry.endsWith('/node_modules/vite/bin/vite.js')) return true;
+    if (entry.endsWith('/node_modules/tsx/dist/cli.mjs') && args[2] === 'src/index.ts') return true;
   }
   return false;
 }
@@ -211,7 +207,7 @@ function runStop(ports, root) {
       return 1;
     }
     const result = classifyPorts(rows, ports, root);
-    if (result.code === 0 || result.code === 3) break;
+    if (result.code === 0) break;
 
     let killedAny = false;
     for (const row of rows) {
@@ -227,10 +223,7 @@ function runStop(ports, root) {
         console.log(`[port] stopped LinkHub process pid=${pid} (${name}) on port ${row.port}`);
       }
     }
-    if (!killedAny && result.code === 2) {
-      // 端口都在自己手里但杀不动（权限等）：留给下面统一报失败
-      break;
-    }
+    if (!killedAny) break;
     sleep(400);
   }
 
@@ -242,7 +235,7 @@ function runStop(ports, root) {
     return 1;
   }
   const finalResult = classifyPorts(finalRows, ports, root);
-  const ownedLeft = finalResult.ports.filter((item) => item.busy && item.owned);
+  const ownedLeft = finalRows.filter((row) => classifyProcess(row.chain, root));
   if (ownedLeft.length > 0) {
     for (const item of ownedLeft) console.log(`[port] ${item.port} still held by LinkHub (pid ${item.pid}); stop it manually`);
     return 1;

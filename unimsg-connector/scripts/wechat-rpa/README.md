@@ -38,24 +38,20 @@ curl http://127.0.0.1:8787/health
 
 ## 真实接入（RPA，Windows）
 
-### 网站内配置（A 形态：后端与微信同一台电脑）
+### 在 LinkHub 里连接（Windows）
 
-不需要手改 `.env`：
+1. 在运行 LinkHub 的电脑上安装 Python 和微信连接组件，然后打开并登录微信桌面端。
+2. 打开 LinkHub 的「连接账号」，在微信卡片点「连接微信」。确认后，LinkHub 会保存真实模式并启动本机辅助程序，配置即时生效。
+3. 连接后可直接打开微信收件箱。微信 4.x 先打开目标聊天，再点「导入微信聊天」。
 
-1. 「平台应用配置」→「微信（RPA）」→ 运行模式选「真实 RPA（real）」；
-2. RPA 桥地址保持默认 `http://127.0.0.1:8787`（改过 `--port` 才同步）；
-3. 点「启动桥」——后端会用固定参数拉起 `rpa_bridge.py --mode rpa`；
-4. 保存模式后重启 LinkHub（`WECHAT_MODE` 是启动配置）；
-5. 页面上的「检测桥」会显示 `mode`、`client.kind`、`receiveMode`。
-
-前提仍是每个用户自己的电脑：安装 Python 依赖、登录微信桌面端。B 形态（中心服务器多人共用）不能在中心侧操作别人的微信，需要另装本机 Agent。
+安装命令、辅助程序地址和检测信息在「高级设置」。部署时通过 `WECHAT_MODE` 固定的模式由管理员管理。中心服务器运行的辅助程序只能操作服务器所在电脑的微信窗口。
 
 ### 版本要求（先看这个，否则会白折腾）
 
 | 微信版本 | 窗口类名 | 自动接收 | 按需拉取 | 发送 |
 |---|---|---|---|---|
-| **3.9.x**（`WeChat.exe`） | `WeChatMainWndForPC` | ✅ UI Automation 读窗口，可自动轮询 | ✅ | ✅ 键鼠（Ctrl+F → 粘贴 → 回车） |
-| 4.x（`Weixin.exe`） | `Qt51514QWindowIcon` | ❌ 无控件树，读不到 | ✅ 拖选复制（原文零误差） | ⚠️ 键鼠同一套实现；能提交但无法核对当前会话（返回 `verified:false`） |
+| **3.9.x**（`WeChat.exe`） | `WeChatMainWndForPC` | ✅ UI Automation 读窗口，可自动轮询 | ✅ | 搜索后由辅助程序校验会话，用户确认后粘贴发送 |
+| 4.x（`Weixin.exe`） | `Qt51514QWindowIcon` | ❌ 无控件树，读不到 | ✅ 拖选复制（原文零误差） | 搜索后由用户核对聊天标题，再粘贴发送 |
 
 微信 4.x 的界面是 Qt 5 自绘。实测（4.2.0.53）：主窗口的可访问性树只有 2 个空 `Pane`，
 渲染子窗口 `MMUIRenderSubWindowHW` 的 `childCount=0`，**UIA 和 MSAA 都拿不到任何控件** ——
@@ -130,15 +126,14 @@ python rpa_bridge.py --mode rpa --no-switch
 python rpa_bridge.py --mode rpa --scan-all
 ```
 
-**发送**：LinkHub 里对微信消息点回复，桥会先聚焦微信窗口 → 按会话名定位联系人 → 剪贴板粘贴文本/文件 → 回车。
+**发送**：在 LinkHub 新建微信消息或回复时，辅助程序会切到微信搜索会话。核对收件人后，辅助程序通过剪贴板粘贴文本或文件，再按回车发送。微信需使用默认的回车发送设置。
 多个附件会一次粘贴（构造多文件 `CF_HDROP`），不再只发第一个；附件按原文件名发送，发送结束清理临时目录。
 
 发送结果的真实性：
 
 - 聚焦失败立即中止，不会把按键/文件粘贴打到别的窗口。
 - 3.x 搜完会话名会用 UIA 读当前选中会话校验；对不上直接失败，避免发错人/错群。
-- 4.x 没有控件树，只能确认聚焦，无法核对当前会话；`/send` 返回 `verified:false`，
-  LinkHub 保持 `sent` 并显示「已提交未核对」，不会写成 `synced`。
+- 3.x 和 4.x 搜索后都会打开确认窗口。核对聊天标题并点入空白消息输入框，再点「确认并发送」。取消或 20 秒内未确认时结束本次发送。
 - 微信 webhook 在 `WECHAT_MODE=real` 时只接受 `x-signature: dev-rpa`，并且只接受本机回环来源；
   `mock`、缺失签名、其它 `dev*`、LAN/公网来源一律 401，避免公共 webhook 被注入。
 
@@ -167,7 +162,7 @@ cd scripts/wechat-rpa
 python -m unittest -v test_rpa_bridge.py
 ```
 
-覆盖：附件原名落盘、拉取 0 条返回 422、纯附件先聚焦、聚焦失败中止、4.x 发送标未核对。
+覆盖：附件原名落盘、拉取 0 条返回 422、发送前核对目标、失去前台时停止发送、取消确认时正文不进入剪贴板。
 
 ## 控制台中文乱码（Windows）
 
@@ -193,7 +188,7 @@ $env:PYTHONIOENCODING="utf-8"         # PowerShell
 | GET | `/health` | 模式、后端地址、队列长度、**`receive` 自动接收能力**、**`pull` 按需拉取能力**、`client` 版本身份 |
 | GET | `/file?token=…` | 按桥签发的不透明 token 回吐入站文件字节；仍校验白名单目录，50MB 上限。旧版 `?path=` 保留兼容 |
 | GET | `/queue` | MOCK 态已注入队列 |
-| POST | `/send` | LinkHub 出站调用：`{text, conversation, senderId, attachments, traceId}`；返回 `mode: mock\|rpa` |
+| POST | `/send/confirm-recipient` | LinkHub 出站调用：`{text, conversation, senderId, attachments, traceId}`。各微信版本都在用户确认后发送，旧入口 `/send` 和 `/send/confirmed` 也使用这个流程。 |
 | POST | `/pull` | **按需拉取当前会话**（4.x 用）：`{conversation, conversationType?, selfName?}` → 拖选复制 → 解析 → 转发；返回 `parsed/forwarded/duplicates/failed/scope` |
 | POST | `/ingest` | 入站消息转发到 LinkHub webhook（手工补录/调试） |
 | POST | `/mock/inject` | MOCK 态手动注入一条入站消息 |

@@ -1,17 +1,21 @@
+import { accountIsolationEnabled } from '../services/platformAccountIsolation';
 import { Router, type Request, type Response } from 'express';
-import { Platform, MsgStatus, type IdentityRole } from '@unimsg/shared';
+import { Platform, MsgStatus, isPracticeMessage, type IdentityRole } from '@unimsg/shared';
 import { buildDemoSample, DEMO_INJECT_PLATFORMS, type DemoInjectPlatform } from '@unimsg/shared';
-import { MessageService, type Viewer } from '../services/message';
+import { EXCERPT_READ_ONLY, InvalidPlatformEvent, MessageService, ReplyInProgressError, type Viewer } from '../services/message';
+import { practiceMessages } from '../services/practice';
 import { listAccounts } from '../services/account';
 import { IdentityUnavailableError } from '../services/identity';
 import { AttachmentDownloadError, type DownloadedAttachment } from '../services/attachmentDownload';
 import { config } from '../config';
 import type { AuthedRequest } from '../middlewares/auth';
 import { machineOwnerId } from '../middlewares/auth';
+import { userStore } from '../services/users';
 import {
   InvalidOutboundRequest,
   normalizeAttachments,
   normalizeCompose,
+  normalizeTodo,
   sendCapabilities,
 } from '../services/outbound';
 
@@ -69,6 +73,16 @@ export function messagesRouter(svc: MessageService) {
     res.json({ ok: true, data: sendCapabilities() });
   });
 
+  // 所有已有及后续按消息写入的 API 统一拦截。非本人查询仍按普通的 404 处理。
+  r.param('id', (req, res, next, id: string) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !/\/(?:read|unread)\/?$/i.test(req.path)
+        && svc.get(id, viewerOf(req))?.importedExcerpt) {
+      res.status(403).json({ ok: false, error: EXCERPT_READ_ONLY });
+      return;
+    }
+    next();
+  });
+
   r.get('/messages', (req, res) => {
     const platform = typeof req.query.platform === 'string' ? (req.query.platform as Platform) : undefined;
     const status = typeof req.query.status === 'string' ? (req.query.status as MsgStatus) : undefined;
@@ -94,17 +108,54 @@ export function messagesRouter(svc: MessageService) {
   });
 
   /**
-   * 一键注入一条示例消息（空收件箱的「先体验演示」按钮）。
+   * 两平台协作演练（空收件箱的「先体验演示」按钮）。
    *
-   * 为什么必须是登录接口而不是直接打公共 webhook：
-   *  - webhook 收到的消息按机器级归属落到「机器主人」名下，普通账号点了按钮
-   *    只会收到「已注入」提示、收件箱依旧为空（非技术用户会以为功能坏了）；
-   *  - 这里复用同一份样例与同一条入库链路（幂等 / trace / 富化都不少），
-   *    唯一区别是把归属显式钉在**发起请求的账号**上。
+   * 已登录的示例归发起者。尚未建立本机账号时，允许通过部署令牌
+   * 把示例放入无归属收件箱，首个注册账号随后可一并接管。
    */
+  r.post('/messages/practice', async (req: Request, res: Response) => {
+    const user = (req as AuthedRequest).user;
+    if (!user && (userStore().loadFailure || machineOwnerId(svc))) {
+      res.status(403).json({ ok: false, error: '请先登录自己的账号，再打开演练。' });
+      return;
+    }
+    const fixtures = practiceMessages(user?.id);
+    try {
+      if (req.body?.text !== undefined || req.body?.platform !== undefined) {
+        const msg = fixtures.find(m => m.platform === req.body?.platform);
+        const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+        const nonce = typeof req.body?.requestId === 'string' ? req.body.requestId : '';
+        if (!msg || !text || text.length > 500 || !/^[a-z0-9-]{12,64}$/i.test(nonce)) {
+          res.status(400).json({ ok: false, error: '请指定两个演练来源之一，附 1 至 500 字的内容和独立请求编号。' });
+          return;
+        }
+        msg.externalId += ':' + nonce;
+        msg.body = text;
+        msg.type = 'text';
+        msg.createdAt = msg.updatedAt = new Date().toISOString();
+        const item = await svc.ingestUnified(msg.platform, msg, user?.id);
+        if (!svc.get(item.message.traceId, viewerOf(req))) throw new Error('归属不匹配');
+        res.status(201).json({ ok: true, data: { traceId: item.message.traceId, ids: [item.message.traceId], duplicate: item.duplicate } });
+        return;
+      }
+      const ids: string[] = [];
+      for (const msg of fixtures) {
+        const item = await svc.ingestUnified(msg.platform, msg, user?.id);
+        if (!svc.get(item.message.traceId, viewerOf(req))) throw new Error('归属不匹配');
+        ids.push(item.message.traceId);
+      }
+      // 默认打开需要回复的提问，而不是引用已删掉的第三条样例。
+      const traceId = ids.at(-1);
+      if (!traceId) throw new Error('没有可打开的演练消息');
+      res.status(201).json({ ok: true, data: { traceId, ids } });
+    } catch {
+      res.status(500).json({ ok: false, error: '无法准备演练，请稍后重试。' });
+    }
+  });
+
   r.post('/messages/demo', async (req: Request, res: Response) => {
     const user = (req as AuthedRequest).user;
-    if (!user) {
+    if (!user && (userStore().loadFailure || machineOwnerId(svc))) {
       res.status(400).json({
         ok: false,
         error: '需要先登录一个账号，示例消息才能放进你的收件箱',
@@ -118,12 +169,12 @@ export function messagesRouter(svc: MessageService) {
     }
     const { body } = buildDemoSample(platform as DemoInjectPlatform, Date.now());
     try {
-      const result = await svc.onPlatformEvent(platform as Platform, body, { ownerId: user.id });
+      const result = await svc.ingest(platform as Platform, body, user?.id, 'mock');
       res.status(201).json({
         ok: true,
         data: {
-          traceId: result.message?.traceId,
-          duplicate: result.duplicate ?? false,
+          traceId: result.message.traceId,
+          duplicate: result.duplicate,
         },
       });
     } catch (e) {
@@ -151,7 +202,7 @@ export function messagesRouter(svc: MessageService) {
       ? 'replyAttachments'
       : 'attachments';
     try {
-      const file = await svc.downloadAttachment(req.params.id, index, field);
+      const file = await svc.downloadAttachment(req.params.id, index, field, viewerOf(req));
       sendDownloadedAttachment(res, file);
     } catch (e) {
       if (e instanceof AttachmentDownloadError) {
@@ -182,6 +233,7 @@ export function messagesRouter(svc: MessageService) {
       const outcome = await svc.reanalyze(req.params.id, viewerOf(req));
       const rawReason = outcome.fallbackReason?.slice(0, 180);
       const message = outcome.message;
+      const practice = isPracticeMessage(message);
       // 三种结论分开说，别让「输入太短」被误读成 API / Key 坏了：
       // ① 调用失败 → 回退规则；② 模型成功但信息量不足 → 仍采用，只是低精度；③ 正常高精度结果。
       const reason = rawReason
@@ -193,9 +245,9 @@ export function messagesRouter(svc: MessageService) {
         ok: true,
         data: message,
         llm: {
-          mode: config.llm.mode,
-          reason,
-          providerLabel: config.llm.providerLabel,
+          mode: practice ? 'mock' : config.llm.mode,
+          reason: practice ? '演练仅使用本地规则，不会调用外部模型，无需配置密钥。' : reason,
+          providerLabel: practice ? '本地规则' : config.llm.providerLabel,
           precision: message.aiPrecision,
           confidence: message.aiConfidence,
         },
@@ -247,8 +299,12 @@ export function messagesRouter(svc: MessageService) {
     } catch (e) {
       // 三种结果分开：身份不可用 → 400（可修复的入参问题）；别人的消息/不存在 → 404；
       // 其余（探测身份的请求失败等）→ 500，别把基础设施故障说成"消息不存在"。
-      if (e instanceof IdentityUnavailableError) {
+      if (e instanceof IdentityUnavailableError || e instanceof InvalidPlatformEvent) {
         res.status(400).json({ ok: false, error: e.message });
+        return;
+      }
+      if (e instanceof ReplyInProgressError) {
+        res.status(409).json({ ok: false, error: e.message });
         return;
       }
       const reason = e instanceof Error ? e.message : String(e);
@@ -270,7 +326,7 @@ export function messagesRouter(svc: MessageService) {
     // 因此只允许机器主人调用（普通成员不能借主人的飞书/钉钉/邮箱发信）。
     const caller = (req as AuthedRequest).user;
     const ownerId = machineOwnerId(svc);
-    if (caller && ownerId && caller.id !== ownerId) {
+    if (!accountIsolationEnabled() && caller && ownerId && caller.id !== ownerId) {
       res.status(403).json({ ok: false, error: '只有机器主人可以主动发起发送；请让主人账号操作' });
       return;
     }
@@ -283,10 +339,7 @@ export function messagesRouter(svc: MessageService) {
       return;
     }
     try {
-      const ack = await svc.compose(request);
-      // 主动发送的消息同样归属当前账号
-      const user = (req as AuthedRequest).user;
-      if (user) svc.assignOwner(ack.taskId, user.id);
+      const ack = await svc.compose(request, viewerOf(req));
       res.status(202).json({ ok: true, ...ack });
     } catch (e) {
       // 缺少目标会话属于可修复的入参问题，回 400 并带可操作提示；其余按 500 处理
@@ -347,10 +400,13 @@ export function messagesRouter(svc: MessageService) {
    * 源消息只多一条 forwarded 追溯事件。
    */
   r.post('/messages/:id/forward', async (req, res) => {
-    // 与 compose 同一条边界：主动发送用本机真实账号，只允许机器主人调用
+    // 真实平台仍是机主专属。例外仅限已核实的同一成员名下、两端均为演练的本地转发。
     const caller = (req as AuthedRequest).user;
     const ownerId = machineOwnerId(svc);
-    if (caller && ownerId && caller.id !== ownerId) {
+    if (!accountIsolationEnabled() && caller && ownerId && caller.id !== ownerId
+      && !(typeof req.body?.conversationId === 'string'
+        && Object.values(Platform).includes(req.body?.platform)
+        && svc.canForwardPractice(req.params.id, req.body.platform, req.body.conversationId.trim(), { userId: caller.id }))) {
       res.status(403).json({ ok: false, error: '只有机器主人可以主动发起发送；请让主人账号操作' });
       return;
     }
@@ -434,12 +490,17 @@ export function messagesRouter(svc: MessageService) {
     }
   });
 
-  // 手动加入待办：普通消息也可转成待办（幂等），不改业务状态、不触发平台回写
+  // 手动加入待办，或保存经用户核对的标题和截止时间。
   r.post('/messages/:id/todo', async (req, res) => {
     try {
-      const message = await svc.markTodo(req.params.id, viewerOf(req));
+      const todo = normalizeTodo(req.body?.todo);
+      const message = await svc.markTodo(req.params.id, viewerOf(req), todo);
       res.json({ ok: true, data: message });
-    } catch {
+    } catch (e) {
+      if (e instanceof InvalidOutboundRequest) {
+        res.status(400).json({ ok: false, error: e.message });
+        return;
+      }
       res.status(404).json({ ok: false, error: 'not found' });
     }
   });

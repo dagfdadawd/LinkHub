@@ -1,5 +1,6 @@
 import { MsgStatus, Platform, FILE_LIMITS } from '../../types';
-import type { UnifiedMessage, TraceEntry } from '../../types';
+import type { TodoDraft, UnifiedMessage, TraceEntry } from '../../types';
+import { PRACTICE_CASE, PRACTICE_DIRECTORY, practiceConversation, suggestTodoByKeywords } from '@unimsg/shared';
 import type {
   AutoRule, AutoRuleInput, ComposeAck, ComposeRequest, ForwardRequest, IdentityRole, OutboundAttachment,
   Priority, PriorityChangeResult, SendCapabilities, StatsOverview, StatusChangeRequest,
@@ -44,6 +45,8 @@ import { ACCOUNTS, HEALTH, INCOMING_TEMPLATES, buildTrace, createSeedData } from
 const STATUS_RANK: Record<string, number> = {
   received: 0, processing: 1, replied: 2, sent: 3, synced: 4,
 };
+
+type ReplyEntry = NonNullable<UnifiedMessage['replies']>[number];
 
 /**
  * 纯前端演示模式下的应用配置视图：全部「未配置」、来源 none，并如实标注不能保存。
@@ -159,7 +162,7 @@ export class MockApi implements DemoApi {
   }
 
   reset(): void {
-    const seed = createSeedData();
+    const seed = import.meta.env.VITE_REVIEW === 'true' ? this.practiceSeed() : createSeedData();
     this.messages = new Map(seed.messages.map((m) => [m.traceId, m]));
     this.traces = seed.traces;
     this.metrics = { ...HEALTH };
@@ -186,6 +189,45 @@ export class MockApi implements DemoApi {
         createdAt: now,
       },
     ];
+  }
+
+  private practiceSeed() {
+    const messages: UnifiedMessage[] = PRACTICE_CASE.map((item, index) => {
+      const time = new Date(Date.now() - (1 - index) * 60000 - 4500).toISOString();
+      return {
+        traceId: 'case-' + item.platform, platform: item.platform, externalId: 'practice:local:' + item.platform,
+        receivedMode: 'mock', sender: { id: 'demo-person-' + index, name: item.name },
+        conversation: { id: 'practice:session:' + item.platform, type: item.kind, title: item.title },
+        type: 'text', body: item.body, intent: '通知', intentSource: 'rules', replyDraft: '收到。',
+        status: MsgStatus.RECEIVED, createdAt: time, updatedAt: time,
+      };
+    });
+    const traces = new Map<string, TraceEntry[]>();
+    for (const msg of messages) traces.set(msg.traceId, buildTrace(msg, .78)
+      .map(entry => entry.event === 'received' ? { ...entry, detail: '模拟接收（浏览器内示例）' } : entry));
+    return { messages, traces };
+  }
+
+  /** 只存在于访客浏览器的一条新来信，不能访问任一第三方平台。 */
+  reviewInbound(index: number, text: string, member?: string): UnifiedMessage {
+    const item = PRACTICE_DIRECTORY[index];
+    const body = text.trim();
+    if (!item || !body || body.length > 500) throw new Error('请选择会话并填写 1 至 500 个字符。');
+    const name = member ?? item.members[0];
+    if (!item.members.includes(name)) throw new Error('请从该会话选择发言人。');
+    const traceId = 'practice-new-' + (++this.seq);
+    const at = new Date().toISOString();
+    const msg: UnifiedMessage = {
+      ...this.practiceSeed().messages.find(m => m.platform === item.platform)!, traceId, body, createdAt: at, updatedAt: at,
+      conversation: practiceConversation(item), sender: { id: 'example-' + item.key + '-' + item.members.indexOf(name), name },
+      externalId: 'practice:typed:' + traceId,
+      intent: /[？?]/.test(body) ? '咨询' : '通知', replyDraft: '',
+    };
+    this.messages.set(traceId, msg);
+    this.traces.set(traceId, [{ traceId, platform: item.platform, status: MsgStatus.RECEIVED, at,
+      event: 'received', detail: '访客在浏览器内模拟来信，未连接外部平台。' }]);
+    this.realtime.emit({ type: 'message.received', data: msg });
+    return msg;
   }
 
   async list(filter?: MessageFilter): Promise<UnifiedMessage[]> {
@@ -224,12 +266,12 @@ export class MockApi implements DemoApi {
     id: string,
     text: string,
     attachments?: OutboundAttachment[],
-    identity?: IdentityRole,
+    _identity?: IdentityRole,
     quoteTraceId?: string,
   ): Promise<ReplyAck> {
+    await this.wait();
     const cur = this.messages.get(id);
     if (!cur) throw new Error('message not found');
-    await this.wait();
 
     const info = describeOutbound(attachments);
     // 显式引用：只有用户点了某条消息的「回复」才有，与真实后端一致
@@ -237,31 +279,38 @@ export class MockApi implements DemoApi {
     const quote = quoted
       ? { text: (quoted.body ?? '').slice(0, 120), senderName: quoted.sender?.name ?? '' }
       : undefined;
-    // 与真实后端一致：每次回复都追加到 replies 历史，只写 reply 会互相覆盖
-    const withEntry = (payload: Record<string, unknown>) => ({
-      ...payload,
-      replies: [
-        ...(cur.replies ?? []),
-        { text, at: new Date().toISOString(), ...(quote ? { quote } : {}) },
-      ],
-    });
-    // 身份只对本次发送有效，Mock 同样不写回消息（与真实后端契约一致）；
-    // Mock 也不伪造 delivery.identity（契约：模拟通道不冒充本人 / 机器人）。
-    const identityFields = identity ? { requestedIdentity: identity } : {};
+    const previousReplies = cur.replies?.slice() ?? [];
+    if (previousReplies.length === 0 && cur.direction !== 'out' && (cur.reply || cur.replyAttachments?.length)) {
+      previousReplies.push({
+        text: cur.reply ?? '',
+        at: (cur.status !== MsgStatus.FAILED && cur.delivery?.at) || cur.updatedAt || cur.createdAt,
+        mode: 'mock',
+        attachments: cur.replyAttachments,
+        failed: cur.status === MsgStatus.FAILED,
+        failureReason: cur.failureReason,
+      });
+    }
+    const entry: ReplyEntry = {
+      text,
+      at: new Date().toISOString(),
+      mode: 'mock',
+      ...(info.length ? { attachments: info } : {}),
+      ...(quote ? { quote } : {}),
+    };
     this.patch(
       id,
-      withEntry({
-        status: MsgStatus.PROCESSING,
-        reply: text,
-        ...identityFields,
-        ...(info.length > 0 ? { attachments: info } : {}),
-      }),
+      { status: MsgStatus.PROCESSING, failureReason: undefined },
       'processing',
       info.length > 0 ? `带 ${info.length} 个附件` : undefined,
     );
     const replied = this.patch(
       id,
-      withEntry({ status: MsgStatus.REPLIED, reply: text, ...identityFields }),
+      {
+        status: MsgStatus.REPLIED,
+        reply: text,
+        replyAttachments: entry.attachments,
+        replies: [...previousReplies, entry],
+      },
       'replied',
     );
 
@@ -272,19 +321,21 @@ export class MockApi implements DemoApi {
     window.setTimeout(() => {
       if (shouldFail) {
         this.metrics.failed += 1;
+        const failureReason = 'platform 500：重试 3 次仍失败，已写入死信队列';
+        const currentReplies = this.messages.get(id)?.replies ?? [];
         this.patch(
           id,
           {
-            status: MsgStatus.FAILED,
-            // 与真实后端 failureReason 同语义：详情页直接展示可读原因，不用去回放里翻
-            failureReason: 'platform 500：重试 3 次仍失败，已写入死信队列',
+            ...(currentReplies.at(-1) === entry ? { status: MsgStatus.FAILED, failureReason } : {}),
+            replies: currentReplies.map((reply) =>
+              reply === entry ? { ...reply, failed: true, failureReason } : reply),
           },
           'failed',
-          'platform 500：重试 3 次仍失败，已写入死信队列',
+          failureReason,
         );
         return;
       }
-      this.pushSentThenSynced(id);
+      this.pushSentThenSynced(id, entry);
     }, this.options.sendDelay);
 
     return { message: replied, taskId: id };
@@ -310,9 +361,16 @@ export class MockApi implements DemoApi {
     const message: UnifiedMessage = {
       traceId,
       platform: req.platform,
-      externalId: mailKey ? `${mailKey}:compose:${traceId}` : `compose:${traceId}`,
+      externalId: req.conversationId?.startsWith('practice:') ? 'practice:compose:' + traceId
+        : mailKey ? `${mailKey}:compose:${traceId}` : `compose:${traceId}`,
+      ...(req.conversationId?.startsWith('practice:') ? { receivedMode: 'mock' as const } : {}),
       sender: { id: 'linkhub', name: 'LinkHub 统一入口' },
-      conversation: { id: req.conversationId || 'mock-conversation', type: req.conversationType ?? 'group' },
+      direction: 'out',
+      conversation: {
+        id: req.conversationId || 'mock-conversation',
+        type: req.conversationType ?? 'group',
+        title: req.conversationTitle,
+      },
       // 与后端一致：勾选「同时加为待办」时，这条消息本身就是待办（不另造幽灵消息）
       type: req.todo ? 'todo' : 'text',
       body: display,
@@ -564,8 +622,13 @@ export class MockApi implements DemoApi {
   }
 
   /** Mock 没有真实通讯录：返回不可用，让 UI 退回「只列已有会话」 */
-  async contacts(platform: Platform): Promise<ContactDirectory> {
+  async contacts(platform: Platform, query?: string): Promise<ContactDirectory> {
     await this.wait();
+    if (import.meta.env.VITE_REVIEW === 'true') {
+      return { platform, available: true, source: '演练通讯录',
+        items: PRACTICE_DIRECTORY.filter(c => c.platform === platform && c.title.includes(query?.trim() ?? ''))
+          .map(c => ({ id: practiceConversation(c).id, name: c.title, type: c.kind })) };
+    }
     return {
       platform,
       available: false,
@@ -753,7 +816,8 @@ export class MockApi implements DemoApi {
     const cur = this.messages.get(id);
     if (!cur) throw new Error(`message not found: ${id}`);
     const body = cur.body ?? '';
-    const intent = /周报|待办|任务|提醒|截止|deadline/i.test(body) ? '待办'
+    const todoSuggestion = suggestTodoByKeywords(body);
+    const intent = todoSuggestion ? '待办'
       : /[?？]|怎么|如何|为什么|吗/.test(body) ? '咨询'
         : /通知|公告|会议|安排/.test(body) ? '通知' : '未分类';
     const replyDraft = intent === '待办' ? '收到，我会在截止前完成。'
@@ -761,7 +825,7 @@ export class MockApi implements DemoApi {
     const message = this.patch(
       id,
       {
-        intent, replyDraft, intentSource: 'rules',
+        intent, replyDraft, intentSource: 'rules', todoSuggestion,
         aiProvider: undefined, aiModel: undefined,
         aiConfidence: undefined, aiPrecision: undefined,
       },
@@ -785,9 +849,24 @@ export class MockApi implements DemoApi {
     return this.patch(id, { snoozedUntil: until ?? undefined }, until ? 'snooze' : 'snooze_clear');
   }
 
-  async markTodo(id: string): Promise<UnifiedMessage> {
+  async markTodo(id: string, draft?: TodoDraft): Promise<UnifiedMessage> {
     await this.wait();
-    return this.patch(id, { type: 'todo', done: false }, 'todo_added', '用户手动加入待办');
+    const current = this.messages.get(id);
+    if (!current) throw new Error(`message not found: ${id}`);
+    const editing = Boolean(draft && current.type === 'todo');
+    const done = editing ? (current.done ?? false) : false;
+    if (current.type === 'todo' && done === current.done &&
+        (!draft || (current.todoTitle === draft.title && current.dueAt === draft.dueAt))) {
+      return current;
+    }
+    const detail = draft
+      ? `用户确认待办「${draft.title ?? '使用原消息'}」，${draft.dueAt ? `截止时间 ${draft.dueAt}` : '未设置截止时间'}`
+      : '用户手动加入待办';
+    return this.patch(id, {
+      type: 'todo',
+      done,
+      ...(draft ? { todoTitle: draft.title, dueAt: draft.dueAt } : {}),
+    }, editing ? 'todo_updated' : 'todo_added', detail);
   }
 
   async markRead(id: string, read: boolean): Promise<UnifiedMessage> {
@@ -797,7 +876,7 @@ export class MockApi implements DemoApi {
     // 与后端一致：已读时间只记第一次，重复标记不刷新
     const readAt = read ? (cur.readAt ?? new Date().toISOString()) : undefined;
     if (cur.readAt === readAt) return cur;
-    return this.patch(id, { readAt }, read ? 'read' : 'unread');
+    return this.patch(id, { readAt }, read ? 'read' : 'unread', undefined, { touchUpdatedAt: false });
   }
 
   async markAllRead(ids?: string[]): Promise<number> {
@@ -807,7 +886,7 @@ export class MockApi implements DemoApi {
     for (const m of this.messages.values()) {
       if (m.readAt) continue;
       if (ids && !ids.includes(m.traceId)) continue;
-      this.messages.set(m.traceId, { ...m, readAt: now, updatedAt: now });
+      this.messages.set(m.traceId, { ...m, readAt: now });
       changed += 1;
     }
     return changed;
@@ -843,7 +922,17 @@ export class MockApi implements DemoApi {
 
   async accounts(): Promise<AccountInfo[]> {
     await this.wait();
+    if (import.meta.env.VITE_WORKBUDDY_MAIN === 'true') {
+      return demoOnboarding().steps.map(({ id, label }) => ({
+        platform: id as Platform, label, configured: false, policy: 'mock', mode: 'mock',
+        canReceive: false, canSend: false, missing: [], reason: '公开试用使用示例消息，不连接个人账号',
+      }));
+    }
     // 深拷贝到嵌套的邮箱账号 / 目录数组 / 身份视图，避免调用方(或页面)修改返回值污染种子数据
+    if (import.meta.env.VITE_REVIEW === 'true') {
+      return PRACTICE_CASE.map(({platform, label}) => ({ platform, label, configured: false, policy: 'mock',
+        mode: 'mock', canReceive: false, canSend: false, missing: [], reason: '浏览器内演练' }));
+    }
     return ACCOUNTS.map((a) => ({
       ...a,
       missing: a.missing ? [...a.missing] : undefined,
@@ -871,6 +960,7 @@ export class MockApi implements DemoApi {
       traceId,
       platform: template.platform,
       externalId: `demo_ext_${this.seq}`,
+      receivedMode: 'mock',
       sender: { id: template.senderId, name: template.senderName },
       type: template.type ?? 'text',
       body: template.body,
@@ -931,15 +1021,16 @@ export class MockApi implements DemoApi {
   }
 
   /** sent →（syncDelay 后）synced 的模拟推进：reply 与 compose 共用，不动调用方的 sendDelay 定时 */
-  private pushSentThenSynced(id: string): void {
+  private pushSentThenSynced(id: string, reply?: ReplyEntry): void {
+    const isCurrent = () => this.messages.get(id)?.replies?.at(-1) === reply;
     this.patch(
       id,
-      { status: MsgStatus.SENT, delivery: { mode: 'mock', at: new Date().toISOString() } },
+      isCurrent() ? { status: MsgStatus.SENT, delivery: { mode: 'mock', at: new Date().toISOString() } } : {},
       'sent',
       '模拟发送（未调用真实平台）',
     );
     window.setTimeout(() => {
-      this.patch(id, { status: MsgStatus.SYNCED }, 'synced');
+      this.patch(id, isCurrent() ? { status: MsgStatus.SYNCED } : {}, 'synced');
       this.metrics.sent += 1;
       // Mock 模拟发送单独计数：页面上与真实发送区分展示
       this.metrics.sentMock = (this.metrics.sentMock ?? 0) + 1;

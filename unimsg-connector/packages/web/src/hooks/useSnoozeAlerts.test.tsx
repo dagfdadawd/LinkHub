@@ -33,7 +33,7 @@ function msg(snoozedUntil?: string): UnifiedMessage {
     traceId: `snooze-${seq}`,
     platform: Platform.FEISHU,
     externalId: `e-${seq}`,
-    sender: { id: 'u1', name: '郑友佳' },
+    sender: { id: 'u1', name: '贺子晴' },
     type: 'text',
     body: '这份合同先放一放',
     status: MsgStatus.RECEIVED,

@@ -39,6 +39,20 @@ test('路径：DATA_DIR 优先 linkhub-config.json；无 DATA_DIR → 仓库根 
   assert.equal(localConfigFilePath('/repo', {}), join('/repo', LOCAL_CONFIG_FALLBACK_NAME));
 });
 
+test('测试进程在未指定 DATA_DIR 时隔离仓库中的身份配置', () => {
+  const before = process.env.DATA_DIR;
+  try {
+    delete process.env.DATA_DIR;
+    const path = localConfigFilePath('/repo');
+    assert.notEqual(path, join('/repo', LOCAL_CONFIG_FALLBACK_NAME));
+    assert.equal(path, localConfigFilePath('/repo'));
+    assert.match(path, /linkhub-test-config-/);
+  } finally {
+    if (before === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = before;
+  }
+});
+
 test('启动合并：显式 env 优先，本地只补空；bool/enum 正确映射；userReceive 同时作用于飞书/钉钉', () => {
   const config = sanitizeLocalConfig({
     identity: { dingtalk: 'user', feishu: 'auto', userReceive: true },

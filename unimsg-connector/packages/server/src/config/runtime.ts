@@ -73,6 +73,12 @@ export interface WechatCreds {
   bridgeUrl: string;
 }
 
+export interface PlatformCredentials {
+  feishu: FeishuCreds;
+  dingtalk: DingtalkCreds;
+  wechat: WechatCreds;
+}
+
 export const DEFAULT_WECHAT_BRIDGE_URL = 'http://127.0.0.1:8787';
 
 export const DEFAULT_FEISHU_BASE_URL = 'https://open.feishu.cn';

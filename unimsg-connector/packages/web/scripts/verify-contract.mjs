@@ -4,7 +4,7 @@
  * 目的：把 HttpApi / WsRealtime 对后端形状的所有假设变成可执行断言，
  * 防止后端改动后前端「静默错位」。不管理后端进程，需先启动 server。
  *
- * 覆盖：health 计数字段 + 四平台实际通道 modes、accounts 的
+ * 覆盖：health 计数字段 + 平台实际通道 modes、accounts 的
  * mode/policy/missing/canReceive/canSend 与邮箱多账号、reply 后的
  * delivery.mode 投递方式、trace 闭环日志、WS 握手。
  *
@@ -16,6 +16,12 @@
  */
 const base = (process.argv[2] ?? 'http://127.0.0.1:3001').replace(/\/+$/, '');
 const token = process.argv[3] ?? 'dev-token';
+const platforms = ['feishu', 'dingtalk', 'wechat', 'mail'];
+
+function includesPlatforms(rows) {
+  return Array.isArray(rows) && rows.length === platforms.length
+    && platforms.every((platform) => rows.some((row) => row.platform === platform));
+}
 
 let passed = 0;
 let failed = 0;
@@ -106,7 +112,7 @@ async function main() {
   // 本次实际通道必须公开可见：评审 curl 一下就知道哪些平台是真接口、哪些是 Mock
   const modes = health.data?.modes ?? {};
   check('health 含 modes（各平台实际通道）', Object.keys(modes).length > 0);
-  for (const platform of ['feishu', 'dingtalk', 'wechat', 'mail']) {
+  for (const platform of platforms) {
     check(
       `health.modes.${platform} ∈ real|mock`,
       modes[platform] === 'real' || modes[platform] === 'mock',
@@ -170,8 +176,8 @@ async function main() {
   );
   check('accounts 每项 missing 为数组', accountList.every((a) => Array.isArray(a.missing)));
   check(
-    'accounts 四平台齐全',
-    ['feishu', 'dingtalk', 'wechat', 'mail'].every((p) => accountList.some((a) => a.platform === p)),
+    'accounts 平台齐全',
+    includesPlatforms(accountList),
     accountList.map((a) => a.platform).join(','),
   );
   // 邮箱是多账号数据源：mail 项必须带 accounts 数组，前端账号页展示每个邮箱明细
@@ -378,11 +384,10 @@ async function main() {
     // 统计看板（全局聚合口径；avgHandleSeconds 允许 null）
     const stats = await req('GET', '/api/stats/overview');
     check(
-      'GET stats/overview → {ok, data:{totals, byPlatform×4, rules}}',
+      'GET stats/overview → {ok, data:{totals, byPlatform, rules}}',
       stats.status === 200 &&
         typeof stats.data?.data?.totals?.messages === 'number' &&
-        Array.isArray(stats.data?.data?.byPlatform) &&
-        stats.data.data.byPlatform.length === 4 &&
+        includesPlatforms(stats.data?.data?.byPlatform) &&
         typeof stats.data?.data?.rules?.total === 'number' &&
         (stats.data?.data?.avgHandleSeconds === null || typeof stats.data?.data?.avgHandleSeconds === 'number'),
     );
@@ -390,8 +395,8 @@ async function main() {
     // 只读诊断摘要：四平台通道齐全
     const diag = await req('GET', '/api/doctor/summary');
     check(
-      'GET doctor/summary → {ok, data.platforms×4}',
-      diag.status === 200 && Array.isArray(diag.data?.data?.platforms) && diag.data.data.platforms.length === 4,
+      'GET doctor/summary → {ok, data.platforms}',
+      diag.status === 200 && includesPlatforms(diag.data?.data?.platforms),
     );
   }
 

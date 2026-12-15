@@ -16,8 +16,15 @@ import {
   DingtalkPersonalError,
 } from '../connectors/dingtalkPersonal';
 import type { LoginMode } from '../connectors/dingtalkPersonal';
+import type { AuthedRequest } from '../middlewares/auth';
+import {
+  currentDingtalkOwner, dingtalkAccountsEnabled, loginDingtalkAccount,
+  logoutDingtalkAccount, syncCurrentDingtalkAccount,
+} from '../services/dingtalkAccounts';
+import { dingtalkAccountAvailable } from '../services/dingtalkAccountContext';
 import { dingtalkUserIdentity, peekDingtalkProfile } from '../services/identity';
 import { reconcileIdentityChannels } from '../services/identityChannels';
+import { resetDirectoryCache } from '../services/contactDirectory';
 import {
   maybeAutoEnableDingtalkPersonalIdentity,
   maybeRevertDingtalkPersonalIdentity,
@@ -25,6 +32,7 @@ import {
 
 interface DingtalkPersonalStatusData {
   available: boolean;
+  deviceOnly?: boolean;
   version?: string;
   authenticated: boolean;
   state: 'unavailable' | 'not_linked' | 'linked' | 'expired' | 'error';
@@ -57,6 +65,14 @@ function statusForError(e: DingtalkPersonalError): number {
 }
 
 function sendError(res: Response, e: unknown): void {
+  if (dingtalkAccountsEnabled()) {
+    const kind = e instanceof DingtalkPersonalError ? e.kind : 'unknown';
+    const hint = kind === 'not-installed' ? '此服务还没有安装钉钉官方工具，请联系部署者。'
+      : kind === 'permission' ? '请检查钉钉组织是否允许使用官方 CLI。'
+        : '当前账号的钉钉操作未成功，请刷新状态后重试。';
+    res.status(e instanceof DingtalkPersonalError ? statusForError(e) : 500).json({ ok: false, error: hint });
+    return;
+  }
   if (e instanceof DingtalkPersonalError) {
     res.status(statusForError(e)).json({ ok: false, error: e.message });
     return;
@@ -84,6 +100,7 @@ async function buildStatus(): Promise<DingtalkPersonalStatusData> {
     : undefined;
   return {
     available: auth.available,
+    ...(dingtalkAccountsEnabled() ? { deviceOnly: true } : {}),
     ...(auth.version ? { version: auth.version } : {}),
     authenticated: auth.authenticated,
     // 登录有效期：前端据此显示「剩余 1 小时 58 分」，到期前提醒重新授权
@@ -99,7 +116,7 @@ async function buildStatus(): Promise<DingtalkPersonalStatusData> {
     ...(view.detail ? { detail: view.detail } : {}),
     hint: view.hint,
     ...(view.loginCommand ? { loginCommand: view.loginCommand } : {}),
-    ...(installHint ? { installHint } : {}),
+    ...(installHint ? { installHint: dingtalkAccountsEnabled() ? '请联系部署者在此服务上安装钉钉官方工具。' : installHint } : {}),
     loginInProgress: Boolean(login?.inProgress),
     ...(login?.mode ? { loginMode: login.mode } : {}),
     ...(login?.url ? { loginUrl: login.url } : {}),
@@ -113,6 +130,22 @@ async function buildStatus(): Promise<DingtalkPersonalStatusData> {
 
 export function dingtalkPersonalRouter(): Router {
   const r = Router();
+
+  r.use('/dingtalk/personal', (req, res, next) => {
+    if (dingtalkAccountsEnabled()) {
+      res.setHeader('Cache-Control', 'no-store');
+      const id = (req as AuthedRequest).user?.id;
+      if (!id || id !== currentDingtalkOwner()) {
+        res.status(401).json({ ok: false, error: '请先登录自己的 LinkHub 账号。' });
+        return;
+      }
+      if (!dingtalkAccountAvailable() && req.method !== 'GET') {
+        res.status(403).json({ ok: false, error: '当前部署未开放独立钉钉授权，请联系部署者。' });
+        return;
+      }
+    }
+    next();
+  });
 
   r.post('/dingtalk/personal/login', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -130,8 +163,19 @@ export function dingtalkPersonalRouter(): Router {
       return;
     }
     try {
+      if (dingtalkAccountsEnabled()) {
+        const started = await loginDingtalkAccount(body.force === true);
+        res.json({ ok: true, data: {
+          ...started, deviceOnly: true, command: '',
+          instructions: started.started
+            ? '请在钉钉官方授权页确认本次设备码，完成后回到 LinkHub。'
+            : '未能发起设备码授权。请检查企业 CLI 权限，或联系部署者确认工具已就绪。',
+        } });
+        return;
+      }
       const client = dingtalkPersonalClient();
       const started = await client.startLogin(mode as LoginMode, { force: body.force === true });
+      resetDirectoryCache();
       // ② 登录流程一启动就对一次接收通道（登录完成后还会由回调/轮询再对齐）
       reconcileIdentityChannels('发起钉钉登录');
       res.json({ ok: true, data: started });
@@ -146,6 +190,11 @@ export function dingtalkPersonalRouter(): Router {
       const client = dingtalkPersonalClient();
       const before = client.lastKnownStatus()?.authenticated;
       const data = await buildStatus();
+      if (dingtalkAccountsEnabled()) {
+        syncCurrentDingtalkAccount();
+        res.json({ ok: true, data });
+        return;
+      }
       // ③ 运行中登录/注销后，前端轮询这里就会把接收通道对齐（无需重启后端）
       if (before !== undefined && before !== data.authenticated) {
         if (data.authenticated) {
@@ -163,8 +212,14 @@ export function dingtalkPersonalRouter(): Router {
   r.post('/dingtalk/personal/logout', async (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     try {
+      if (dingtalkAccountsEnabled()) {
+        await logoutDingtalkAccount();
+        res.json({ ok: true, data: { ok: true, authenticated: false } });
+        return;
+      }
       const client = dingtalkPersonalClient();
       await client.logout();
+      resetDirectoryCache();
       // ④ 注销回退：仅当 identity.dingtalk=user 是「登录成功后自动启用」而来时，自动回退 auto；
       //    显式手写 user（.env/本地配置）不自动动。
       maybeRevertDingtalkPersonalIdentity('用户注销 dws');

@@ -49,9 +49,7 @@ describe('formatSendError（按身份能力分支的失败提示）', () => {
   it('句子开头 / 无前置标点的写法也能正确替换，不留重复标点', () => {
     const text = '当前机器人不可用。改用 identity=user 以本人身份发送';
     const out = formatSendError(text, identity(false));
-    expect(out).not.toContain('identity=user');
-    expect(out).toContain(USER_IDENTITY_UNLINKED_HINT);
-    expect(out).not.toContain('。本人身份未连接，连接后可用本人身份发送（到「平台账号」页连接本人账号）发');
+    expect(out).toBe(`当前机器人不可用。${USER_IDENTITY_UNLINKED_HINT}`);
   });
 });
 describe('平台原始 JSON 报错 → 中文可操作结论', () => {

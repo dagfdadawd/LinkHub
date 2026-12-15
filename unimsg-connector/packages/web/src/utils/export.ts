@@ -86,7 +86,7 @@ export function statsToMarkdown(data: StatsOverview): string {
     '',
     `- 消息总数：${t.messages}（入站 ${t.inbound} / 出站 ${t.outbound}）`,
     `- 已回复 ${t.replied} · 待处理 ${t.pending} · 失败 ${t.failed}`,
-    `- 待办：已完成 ${t.done} / 共 ${t.todos}`,
+    `- 待办消息：${t.todos} 条；已标记完成：${t.done} 条（含非待办消息）`,
     `- 平均处理时长：${data.avgHandleSeconds === null ? '暂无样本' : `${data.avgHandleSeconds} 秒`}`,
     `- 送达方式：真实 ${data.delivery.real} · 模拟 ${data.delivery.mock}（Mock 如实标注，不计入真实送达）`,
     `- 自动规则 ${data.rules.total} 条，累计命中 ${data.rules.hits} 次；死信 ${data.dlq} 条`,

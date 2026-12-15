@@ -97,6 +97,8 @@ export function computeStats(src: StatsSource): StatsOverview {
   const handleSamples: number[] = [];
 
   for (const m of src.listMessages()) {
+    // 原文摘录可能有多位发言人、不同方向，不能算成一条刚到达且待回复的消息。
+    if (m.importedExcerpt) continue;
     totals.messages += 1;
 
     const inbound = m.direction !== 'out';

@@ -41,12 +41,17 @@ export LINKHUB_API_TOKEN=dev-token
 : > "$LOG"
 # DATA_FILE=none：持久化已默认开启（.linkhub-data/），e2e 必须纯内存——否则上一轮的
 # 消息被恢复，smoke.py 固定 externalId 全被判 duplicate → received=0 假失败。
-# DATA_DIR= 清掉用户 .env 里的快照目录（空串在 bash 里等于删除该变量）。
-SERVER_PORT="$PORT" API_TOKEN=dev-token \
-FEISHU_MODE=mock DINGTALK_MODE=mock WECHAT_MODE=mock MAIL_MODE=mock \
-DINGTALK_STREAM=false MAIL_ENABLED=false \
-DATA_DIR= DATA_FILE=none \
-pnpm --filter @unimsg/server start > "$LOG" 2>&1 &
+E2E_DATA="$(mktemp -d)"
+(
+  cd packages/server
+  SERVER_PORT="$PORT" SERVER_HOST=127.0.0.1 NODE_ENV=test API_TOKEN=dev-token AUTH_REQUIRE_LOGIN=false \
+  LINKHUB_SKIP_ENV_FILE=true \
+  FEISHU_MODE=mock DINGTALK_MODE=mock WECHAT_MODE=mock MAIL_MODE=mock \
+  DINGTALK_STREAM=false MAIL_ENABLED=false LLM_PROVIDER=mock OCR_PROVIDER=mock \
+  DATA_DIR="$E2E_DATA" DATA_FILE=none STORAGE=memory USERS_FILE="$E2E_DATA/users.json" \
+  FEISHU_USER_STATE_FILE="$E2E_DATA/feishu-user-state.json" FEISHU_USER_TOKEN_FILE="$E2E_DATA/feishu-user-token.json" \
+  exec node --import tsx src/index.ts
+) > "$LOG" 2>&1 &
 SERVER_PID=$!
 
 cleanup() {
@@ -65,6 +70,7 @@ cleanup() {
       pkill -P "$SERVER_PID" 2>/dev/null || true
       ;;
   esac
+  rm -rf -- "$E2E_DATA"
 }
 trap cleanup EXIT
 

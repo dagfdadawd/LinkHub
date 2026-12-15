@@ -1,10 +1,9 @@
 # LinkHub 5 分钟快速上手
 
 > 目标：**不配任何平台账号，也能看到完整闭环**；以后换成自己的账号只改 `.env`，不改代码。
-> 从交付包根目录开始，先 `cd unimsg-connector`；下文命令都在该目录下执行（仓库根目录没有 `package.json`，在根目录跑 `pnpm` 会报错）。
 > 根目录 [README.md](../README.md) 顶部有「跑起来」一节和文档导航，两边内容一致。
 >
-> **Windows 用户更省事**：直接双击仓库根目录的 `start.bat`（或 `start-docker.bat` 走 Docker），脚本会自动完成下面的依赖安装、环境变量配置、启动后端与前端、打开浏览器；停止用 `start.bat stop`；改完代码 / `.env` 想重启用 `start.bat restart`（只停 LinkHub 自己的旧进程，不误杀别的程序）；想知道端口被谁占着用 `start.bat ports`。详见 [reference.md 的「Windows 一键启动」小节](reference.md)。
+> **Windows 日常使用**：双击仓库根目录的 `start.bat`（或 `start-docker.bat` 走 Docker），脚本会自动完成下面的依赖安装、环境变量配置、启动后端与前端、打开浏览器；停止用 `start.bat stop`；改完代码 / `.env` 想重启用 `start.bat restart`（只停 LinkHub 自己的旧进程，不误杀别的程序）；想知道端口被谁占着用 `start.bat ports`。详见 [reference.md 的「Windows 一键启动」小节](reference.md)。
 >
 > **账号配置只在 `unimsg-connector/.env`**，该文件被 `.gitignore` 排除，**clone / pull / 同步队友代码都不会带过来**，换工作区后会静默退回全 Mock。若发现「我明明配过」，把旧工作区的 `.env` 复制过来，或双击 `setup-accounts.bat` 重新填，再用 `start.bat doctor` 自检。
 
@@ -18,64 +17,36 @@
 | **个人版首次使用**（普通用户，用自己的账号收发） | [路径 E：连接账号授权中心](#path-e) | 邮箱约 2 分钟；钉钉 / 飞书需本人授权 5–10 分钟（管理员项另计） |
 | **要现场演示 / 交付给评审 / 部署** | [路径 C：演示与交付](#path-c) | 按场景 5–30 分钟 |
 
-## 30 秒前置检查
+## 运行环境
 
-```bash
-node -v            # 需要 v20 及以上
-pnpm -v            # 需要 9.x；没有 pnpm：corepack enable 后重开终端（见下方说明）
-python --version   # 仅跑 e2e 需要 Python 3（没有也不影响起服务）
-```
-
-- **装不上 pnpm / `pnpm: command not found`**：Node 20+ 自带 corepack。先 `corepack enable`（把 `pnpm` 放进 PATH，**之后必须重开终端**），再 `pnpm -v` 确认；仍不行再 `npm i -g pnpm@9`。不要只执行 `corepack pnpm install` 就接着敲 `pnpm ...`——依赖装上了，但 `pnpm` 仍不在 PATH，后续命令会全部 `command not found`。
-- **`pnpm install` 很慢（可选）**：`pnpm config set registry https://registry.npmmirror.com` 换国内镜像；公司有私有源则按团队规范配置。
-- 项目当前在中文路径下也可正常运行；若个别工具报奇怪的路径错误，把项目移到纯英文路径（如 `C:\dev\LinkHub`）再试。
+安装 Node.js 22.13 或以上版本。首次安装依赖需要联网。手动启动使用 pnpm 9.15.9，可运行 `npm install -g pnpm@9.15.9` 安装。Python 3 用于开发者端到端测试。
 
 <a id="path-a"></a>
-## 路径 A：零账号 5 分钟看效果
+## 路径 A · 无账号体验
+
+### Windows
+
+1. 在仓库根目录打开终端，运行 `.\start.bat mock`。脚本就绪后会打开 [演示收件箱](http://127.0.0.1:5273)。
+2. 点击「先体验演示」，再打开示例会话。试用「回复」或「转待办」，在详情中查看全链路回放。每次模拟回复都会标出「模拟发送」。
+3. 结束时运行 `.\start.bat stop`，或关闭启动时打开的 LinkHub 服务端和前端窗口。
+
+演示和日常使用采用独立端口。日常使用可双击 `start.bat`，浏览器会打开 [本地收件箱](http://127.0.0.1:5173)，后端读取当前工作区的账号配置。`start.bat ports` 可查看两种模式的端口占用。
+
+### macOS / Linux
+
+在仓库根目录执行以下命令，然后打开 [前端演示](http://127.0.0.1:5173)。页面直接显示内置会话，可试用搜索、回复、待办和看板。按 `Ctrl+C` 停止。
 
 ```bash
 cd unimsg-connector
-corepack enable              # 只需一次；之后重开终端，pnpm 才进 PATH（已有 pnpm>=9 可跳过）
-pnpm install                 # 约 1–3 分钟，看网络
-pnpm typecheck               # 约 10 秒
-pnpm e2e                     # 约 10–20 秒；macOS / Linux / Git Bash 改用：pnpm e2e:sh
-pnpm --filter @unimsg/server start   # 约 2 秒；保持这个终端不关
-# 另开一个终端（同样先 cd unimsg-connector）：
-pnpm --filter @unimsg/web dev        # 约 2 秒；浏览器打开 http://127.0.0.1:5173
+pnpm install --frozen-lockfile
+VITE_API_BASE= pnpm --filter @unimsg/web dev --strictPort
 ```
 
-| 步骤 | 成功信号 | 预计耗时 |
-|---|---|---|
-| `pnpm install` | 出现 `Done`，没有 `ERR_` / `ELIFECYCLE` | 1–3 分钟 |
-| `pnpm typecheck` | `shared` / `server` / `web` 三行 `Done` | 约 10 秒 |
-| `pnpm e2e` | 20 条 `PASS` + `SMOKE OK` + `[e2e] PASS` | 约 10–20 秒 |
-| 起后端 | `server listening ... :3001` + `运行模式: ...=mock(auto)`（无 `.env` 时全部 Mock） | 约 2 秒 |
-| 起前端 | 5173 页面打开，左下角显示「Mock 数据 / 前端演示模式 · 未接后端」（侧栏底部短标识「演示」），收件箱有内置演示消息 | 约 2 秒 |
+### 手动连接本地服务
 
-> 真实后端 + 空收件箱时，首页会显示客户化的「3 步上手」引导：主 CTA **「去连接账号」**、次 CTA **「先体验演示（注入示例消息）」**，开发者命令收进折叠区；也可以直接点空态里的「注入飞书示例 / 注入钉钉示例 / 注入微信示例」按钮注入一条示例消息（走真实入站链路，不会真的发到平台）。
+在两个终端进入 `unimsg-connector`。第一个终端运行 `pnpm --filter @unimsg/server start`。第二个终端设置 `VITE_API_BASE=http://127.0.0.1:3001` 和与服务端一致的 `VITE_API_TOKEN`（空配置默认为 `dev-token`），再运行 `pnpm --filter @unimsg/web dev --strictPort`。PowerShell 使用 `$env:VITE_API_BASE = 'http://127.0.0.1:3001'` 设置变量，终端退出后该设置随之结束。
 
-> **两种「看效果」方式别混用**：不配 `VITE_API_BASE` 时前端用内置 Mock 数据；一旦存在 `packages/web/.env` 且写了 `VITE_API_BASE`，前端就会去连后端。
-> 如果页面出现「数据加载异常」，多半是目录里带着别人的 `packages/web/.env`：先改名/删除它再重启前端（交付包默认不带这个文件）。
-> 另一个常见来源：仓库根的 `start.bat` **每次启动都会重写 `packages/web/.env`**（写回当前后端端口 `VITE_API_BASE=http://127.0.0.1:<SERVER_PORT>`；只有非 127.0.0.1 的自定义地址才会原样保留，本地端口会被刷新）。所以用过一键启动后再单独起前端，就必然去连后端——后端没起便报「数据加载异常」。
-> 想纯前端 Mock 演示：`mv packages/web/.env packages/web/.env.bak`（PowerShell：`Rename-Item packages/web/.env .env.bak`）再重启 Vite；要接回后端把名字改回来即可。
-
-### 想把界面接到刚起的后端，看更真实的闭环
-
-```bash
-# 终端 1（若未启动）
-pnpm --filter @unimsg/server start
-# 终端 2：写两行前端配置后重启 Vite
-printf 'VITE_API_BASE=http://127.0.0.1:3001\nVITE_API_TOKEN=dev-token\n' > packages/web/.env
-# Windows PowerShell 写法： "VITE_API_BASE=http://127.0.0.1:3001`nVITE_API_TOKEN=dev-token" | Set-Content packages/web/.env
-pnpm --filter @unimsg/web dev
-```
-
-成功信号：左下角页脚显示 **「服务就绪 · 本地后端已连接（不代表平台账号已连接）」**（侧栏底部短标识「服务就绪」）；账号页 4 张卡显示「未配置（演示模式）」；回复后的「投递方式」显示「模拟发送（未调用真实平台）」。
-新后端收件箱为空是正常的，可灌入演示消息：`python scripts/smoke.py http://127.0.0.1:3001`（要求后端是全新无 `.env` 的 Mock 状态）。
-
-> 如果你拿到的是**带 `.env` 的工作区**（别人配过真实账号），后端启动后会按 `.env` 走真实/受限通道，不再是全 Mock；想纯 Mock 演示，启动前临时设置 `FEISHU_MODE=mock` 等四个环境变量（见 [demo-script.md](demo-script.md) 的纯 Mock 兜底路线），或直接用全新解压的交付包。
-
-停止：两个终端分别 `Ctrl + C`。
+打开 [本地收件箱](http://127.0.0.1:5173)。空收件箱点击「先体验演示」。当前工作区已有真实账号配置时，启动后会启用所配置的连接器。需要隔离体验时用上面的 Windows 演示或纯前端演示。
 
 <a id="path-b"></a>
 ## 路径 B：换成自己的账号（约 10 分钟）
@@ -105,8 +76,8 @@ pnpm --filter @unimsg/server start
 
 - **变量层（不代表连通）**：后端启动日志出现 `运行模式: ...=real(auto) 收✓ 发✓`；`curl .../api/health` 的 `modes` 中该平台为 `real`；`/api/accounts` 中该平台 `configured=true / mode=real`。这些只说明 **env 变量填齐了**——**填假的 App ID 也会显示 `real` / 卡片 Tag「已配置（未验证）」**，不能当成"已连上"。
 - **连通层（这才是判据）**：`pnpm run doctor --platform=<平台>` 输出 `[PASS]` 且退出码 0（`✔ 自检通过：PASS x / FAIL 0`；0 = 全 PASS/SKIP，1 = 有 FAIL，2 = 参数错，3 = 自检异常）。若 doctor FAIL 而账号页显示 `real`，**以 doctor 为准**（典型：假凭据 `10003`、权限未开、租户策略 `21001`、网络 / 代理）。
-  - 注意：四个平台**都没填凭据**时，结论是「⚠ 尚未配置任何平台」而不是「✔ 自检通过」（退出码仍为 0）——这是提醒你去填账号，不是自检失败。
-  - 不知道命令在哪：账号页真实模式的卡片上就有可复制的 `pnpm run doctor --platform=<平台>`（提示语「变量齐了 ≠ 平台能连通」）。
+  - 注意：各平台**都没填凭据**时，结论是「⚠ 尚未配置任何平台」而不是「✔ 自检通过」（退出码仍为 0）——这是提醒你去填账号，不是自检失败。
+  - 也可以在「连接账号」页底部展开「连接诊断」并点击「一键自检」。如需单独检查某个平台，可运行 `pnpm run doctor --platform=<平台>`。
 
 外部限制要提前知道：飞书可能报 `21001`（租户级平台策略，需企业认证 / 合规租户，改代码与配置都无效）。微信走 RPA 通道、无官方 API 限制，但需本机**微信桌面端 3.9.x**（4.x 是 Qt 自绘界面、不暴露控件树：自动轮询不可用，可「按需拉取」）与桥就绪。doctor 会给中文修复建议；逐平台步骤见 [swap-accounts.md](swap-accounts.md)。
 改完 `.env` 必须**重启后端**；改了前端 `.env` 必须**重启 Vite**。账号页会在 `.env` 修改时间晚于服务启动时间时提示「.env 已修改，需要重启后端才生效」，看到就重启，不要反复改拼写。
@@ -123,7 +94,7 @@ pnpm --filter @unimsg/server start
 
 1. **后台一次性配置**（应用管理员）：用户身份权限（发送：`im:message`、`im:message.send_as_user`、`im:resource`；接收：以用户身份获取单聊 / 群聊消息权限 + 列会话 `im:chat:read`；持续授权：`offline_access`）→ 安全设置添加重定向 URL `http://localhost:3001/api/feishu/oauth/callback`（端口不同则以 `FEISHU_REDIRECT_URI` 为准）。**持续授权（自动续期）由用户身份权限 `offline_access`（后台名称「持续访问已授权的数据」）决定**：开通它并重新授权后，OAuth 会返回 `refresh_token` + `refresh_token_expires_in`；旧版控制台曾有「刷新 user_access_token」开关，新版已无此项（安全设置只有「重定向 URL」「IP 白名单」）。测试应用改动免审即时生效，正式应用需发布版本。
 2. `.env` 保持默认即可：`FEISHU_IDENTITY=auto`、`FEISHU_USER_RECEIVE=auto`（轮询间隔 `FEISHU_USER_RECEIVE_SECONDS=20`）。
-3. **重启后端** → 打开「平台账号」页 → 飞书卡片 → **「连接本人账号」** → 在飞书授权页用本人账号点同意。
+3. **重启后端** → 打开「连接账号」页 → 飞书卡片 → **「连接本人账号」** → 在飞书授权页用本人账号点同意。
 4. 成功信号：飞书卡片「身份 · 谁在收、谁在发」块里 **接收 = 本人、发送 = 本人**，并显示「已连接：<账号名>」；给本人发一条单聊消息，**5–30 秒内**出现在收件箱（标「本人账号接收」）；回复后对方收到**你本人**发的消息。
 5. 失败：授权报 `20027` / `20010` / `20029` 或收不到消息 → 按卡片 hint 与 [personal-identity.md §4.6](personal-identity.md#46-飞书本人身份常见报错) 处理；租户 `21001` 属平台策略（企业认证 / 合规租户之外无解），改配置无效。
 
@@ -146,7 +117,7 @@ pnpm --filter @unimsg/server start
    ```
 
 4. `.env` 保持默认：`DINGTALK_IDENTITY=auto`、`DINGTALK_USER_RECEIVE=auto`、`DINGTALK_USER_EVENT_KINDS=all-direct,at-me`（全部单聊 + @我）。
-5. **重启后端** → 「平台账号」页 → 钉钉卡片：已登录会直接显示**本人**身份与 dws 档案；未登录则点 **「连接本人账号」** → 在「连接钉钉本人账号」弹窗选 **「用浏览器登录（推荐）」**（本机：浏览器打开钉钉授权页，扫码 / 确认后自动完成，不用手输码；没弹出就点「打开授权页」）或 **「使用设备码登录（远程/无浏览器）」**（另一台设备打开授权链接、输入授权码，约 15 分钟内完成；过期点「重新获取授权码」）→ 成功后弹窗自动关闭（也可手动点「我已登录，刷新状态」）。
+5. **重启后端** → 「连接账号」页 → 钉钉卡片：已登录会直接显示**本人**身份与 dws 档案；未登录则点 **「连接本人账号」** → 在「连接钉钉本人账号」弹窗选 **「用浏览器登录（推荐）」**（本机：浏览器打开钉钉授权页，扫码 / 确认后自动完成，不用手输码；没弹出就点「打开授权页」）或 **「使用设备码登录（远程/无浏览器）」**（另一台设备打开授权链接、输入授权码，约 15 分钟内完成；过期点「重新获取授权码」）→ 成功后弹窗自动关闭（也可手动点「我已登录，刷新状态」）。
 6. 成功信号：身份块 **接收 = 本人、发送 = 本人**；手机钉钉给自己 / 同事发单聊消息 → 收件箱（标「本人账号接收」）；在 LinkHub 回复 → 对方收到**你本人**发的消息（带钉钉平台的 AI 发送角标，dws 默认行为，本项目不隐藏）。
 7. 失败：提示「未找到 dws」/ 组织未开 CLI 访问 / 换机器后未登录 → 按 [personal-identity.md §5.8](personal-identity.md#58-钉钉本人身份常见报错) 处理。
 
@@ -168,11 +139,11 @@ curl -H "Authorization: Bearer dev-token" http://127.0.0.1:3001/api/accounts
 ## 路径 E：个人版首次使用（白号 / 零账号）
 
 > 适用：**全新安装、没有任何平台账号或凭据**（白号）。目标：先能看演示，再逐步接入你自己的账号。
-> 白号默认状态：四个平台都是「演示模式 / Mock」（不会真实收发）、收件箱 0 条、钉钉 `dws` 已内置（未登录）、邮箱 0 个。
+> 白号默认状态：各平台均使用模拟数据（不会真实收发）、收件箱 0 条、钉钉 `dws` 已内置（未登录）、邮箱 0 个。
 > **重要变化**：平台应用凭据可以在页面里填了——「连接账号」页的 **「填写…应用凭据」** 会保存到本机 `linkhub-config.json`，**保存后需要重启后端 / 重开 App 才生效**；只有「钉钉/飞书本人身份登录」是热应用的（登录后立即生效，不用重启）。`.env` 里显式写过的值优先，页面不能覆盖（会提示）。
 
 1. **先跑起来**：桌面版双击启动；命令行版在 `unimsg-connector/` 下 `pnpm --filter @unimsg/server start` + `pnpm --filter @unimsg/web dev`。首次打开收件箱顶部会出现横幅 **「首次使用：先连接你自己的账号」**：点 **「去连接账号」** 进入连接页；也可以点 **「先体验演示」** 先注入示例消息看闭环；点 **「稍后再说」** 后横幅不再打扰（之后仍可从左侧导航 **「连接账号」** 进入）。
-2. **页面先看一遍**：顶部进度 **「已就绪 x / 4」**（白号是 `0 / 4`，待处理数 = 未就绪数），四张卡按 **邮箱 → 钉钉 → 飞书 → 微信** 排列。白号口径：**3 项可自助（邮箱、钉钉、微信）+ 1 项需管理员（飞书）**，不是四个平台都需要管理员。状态 Tag 含义：
+2. **页面先看一遍**：顶部进度 **「已就绪 x / 4」**。卡片按邮箱、钉钉、飞书和个人微信显示各自的状态及下一步。状态 Tag 含义：
 
 | 状态 Tag | 含义 | 白号时你会看到 |
 |---|---|---|
@@ -203,7 +174,7 @@ curl -H "Authorization: Bearer dev-token" http://127.0.0.1:3001/api/accounts
    - 重启后卡片变 **「需本人授权」** → 点 **「连接飞书本人账号」** → 浏览器里用本人飞书账号授权 → 回来自动刷新为「已就绪」（本人接收是轮询，5–30s 延迟、只读本人可见会话）。
    - 手填 `.env` 等价键：`FEISHU_APP_ID` / `FEISHU_APP_SECRET` / `FEISHU_VERIFY_TOKEN` / `FEISHU_ENCRYPT_KEY`（`.env` 优先于页面配置）。
    - 卡住：卡片不显示「连接飞书本人账号」= 凭据还没生效（确认已重启、缺哪些键见卡片 hints）；授权报错按 personal-identity §4.6；租户 `21001` 属平台策略。
-6. **微信（RPA 补充通道，无需管理员）**：微信个人版没有官方收发 API，按赛题 Supplemental 的 RPA 路径接入。你需要：Windows 上登录并打开**微信桌面端 3.9.x**（4.x 自绘界面不暴露控件树，读不到消息，只能发）→ `pip install pyautogui pyperclip pywin32 uiautomation` → 启动本地桥 `python scripts/wechat-rpa/rpa_bridge.py --mode rpa` → `.env` 设 `WECHAT_MODE=real`。**不需要任何平台凭据**；桥地址默认 `http://127.0.0.1:8787` 一般不用改。详见 [swap-accounts.md §5](swap-accounts.md)。
+6. **个人微信**：在同一台 Windows 电脑上安装 Python 和微信连接组件，打开并登录微信桌面端。在 LinkHub 的「连接账号」中点「连接微信」，连接后可直接进入微信收件箱。微信 3.9.x 可自动收消息。微信 4.x 先在微信里打开目标聊天，再点收件箱顶部的「导入微信聊天」。填写微信窗口顶部显示的聊天名称，选择单聊或群聊，再点「导入消息」。每次导入当前屏幕上可见的消息。安装命令见微信连接页的「高级设置」。
 7. **生效方式对照（白号最容易搞错）**：
 
 | 你改了什么 | 怎么生效 |
@@ -242,7 +213,7 @@ curl -H "Authorization: Bearer dev-token" http://127.0.0.1:3001/api/accounts
 |---|---|---|
 | `pnpm: command not found` | 没装 pnpm 或没进 PATH | `corepack enable` → **重开终端** → `pnpm -v` 确认；或 `npm i -g pnpm@9`（只跑 `corepack pnpm install` 不够：依赖装了但 `pnpm` 仍不在 PATH） |
 | 首次 install 成功，前端却报 `Cannot find module ... rollup` | 依赖目录不完整（少见；本机曾出现一次，重装未复现） | 在 `unimsg-connector/` 下执行 `pnpm install --force` 后重启 Vite |
-| 报 Node 版本 / `tsx` 不兼容 | Node < 20 | 装 Node 20 或 22 LTS，重开终端再试 |
+| 报 Node 版本或无法加载 `node:sqlite` | Node < 22.13 | 升级到 Node.js 22.13 或更高版本，重开终端 |
 | `启动失败：端口 3001 已被占用` | 上次进程没关 / 别的软件占用 | 先 `start.bat ports` 只读看占用者：是 LinkHub 就用 `start.bat restart`（只停自己的旧进程并重开，最安全）；是别的程序就改 `.env` 的 `SERVER_PORT=3101` 后重新 `start.bat`（它会自动同步前端 `VITE_API_BASE`，并用实际端口做健康检查）；手动起服务时再同步 `VITE_API_BASE`；确认占用者是 LinkHub 才用 `netstat -ano | findstr :3101` + `taskkill`（macOS/Linux 用 `lsof -i :3101` + `kill`）；e2e 用 `pnpm e2e -Port 3102` |
 | 配了账号，页面却全是 Mock | `.env` 放错目录（必须在 `unimsg-connector/.env`，仓库根的不加载）或变量名拼错（如 `FEISHU_APPID`） | 照 `.env.example` 检查拼写；`pnpm run doctor` 会提示「疑似拼错的变量」；改完**重启后端** |
 | 账号页显示「真实接口 / 已配置」，但实际发不出去 | **变量齐 ≠ 平台能连通**：假凭据 / 权限未开 / 租户策略 / 网络都会这样 | 以 `pnpm run doctor --platform=<平台>` 的 PASS/FAIL 为准；FAIL 会带错误码与修复建议。账号页只用来确认"填了/缺什么变量" |
@@ -259,7 +230,7 @@ curl -H "Authorization: Bearer dev-token" http://127.0.0.1:3001/api/accounts
 | 飞书本人接收收不到某个群 / 会话 | 只能读**本人可见**会话，读不到别人视角的消息 | 平台边界，无法绕过；确认该会话有本人参与、权限已开并重新授权 |
 | 钉钉提示「未找到 dws」/ 登录时提示组织未开启 CLI 访问 | 本机没装 dws；或企业管理员没开「CLI 访问管理」 | 按[路径 D](#path-d) 安装 dws；让管理员在钉钉开发者平台 →「CLI 访问管理」开启，或走 Custom App 模式 |
 | 钉钉设备授权页提示 `Invalid or expired user code` | 设备码已过期 / 已使用 / 登录流程已重启 | 本机改用「用浏览器登录（推荐）」；或点「重新获取授权码」拿新码并在有效期内输入，不要继续输旧码 |
-| 打开「连接账号」提示「授权中心暂不可用」 | 后端版本旧 / 改完 `.env` 没重启 | 重启后端到最新版本后再打开；也可先去「平台账号」页手动查看各平台状态 |
+| 打开「连接账号」提示「授权中心暂不可用」 | 后端版本旧 / 改完 `.env` 没重启 | 重启后端到最新版本后再打开 |
 | 页面里填完应用凭据，状态没变 | 应用凭据 / 运行模式**保存后必须重启** LinkHub 才生效（页面会显示「已保存，需要重启」） | 命令行版重启后端；桌面版菜单「文件 → 重启本地服务」或关闭 App 重开；然后点「我已重启，重新检测」 |
 | 邮箱保存了账号，但仍显示演示模式 | 账号未验证，或邮箱通道被显式 Mock | 先点「测试连接」验证（通过后标「已验证」并自动真实收信）；仍不行点「启用真实邮箱（自动开关）」；若 `.env` 写了 `MAIL_MODE=mock`，需改 `.env` 并重启 |
 | 连接账号页钉钉卡片显示「需安装」 | 本机没有 `dws` | 点「一键下载 dws 到 tools/」或运行 `pnpm run fetch:dws`（桌面版已内置 dws，正常不需要） |

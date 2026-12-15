@@ -42,7 +42,7 @@ describe('reply templates', () => {
   });
 
   it('变量替换：{对方称呼} → 联系人名；未知 → 空串，绝不外发占位符', () => {
-    expect(applyTemplateVariables('好的，没问题，{对方称呼}。', { contactName: '郑友佳' })).toBe('好的，没问题，郑友佳。');
+    expect(applyTemplateVariables('好的，没问题，{对方称呼}。', { contactName: '贺子晴' })).toBe('好的，没问题，贺子晴。');
     expect(applyTemplateVariables('好的，没问题，{对方称呼}。', {})).toBe('好的，没问题，。');
     expect(applyTemplateVariables('好的，没问题，{对方称呼}。', { contactName: '  ' })).toBe('好的，没问题，。');
   });

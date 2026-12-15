@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
+import { isSimulatedMessage } from '@unimsg/shared';
 import { App as AntApp, Button, Select, Tag } from 'antd';
-import { ArrowLeftOutlined, CopyOutlined, HistoryOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, CopyOutlined } from '@ant-design/icons';
 import { useAppState } from '../../hooks/useAppState';
 import { store } from '../../store';
 import type { TraceEntry } from '../../types';
@@ -42,8 +43,13 @@ const EVENT_META: Record<string, { label: string; color: string }> = {
   processing: { label: '处理中', color: 'var(--brand)' },
   replied: { label: '已回复', color: 'var(--text-2)' },
   sent: { label: '已发送', color: 'var(--brand)' },
+  sent_unverified: { label: '等待核对', color: 'var(--warning)' },
+  sync: { label: '回执同步', color: 'var(--success)' },
+  sync_ignored: { label: '忽略回执', color: 'var(--text-3)' },
   synced: { label: '已同步', color: 'var(--success)' },
   failed: { label: '发送失败', color: 'var(--danger)' },
+  todo_added: { label: '加入待办', color: 'var(--brand)' },
+  todo_updated: { label: '确认待办', color: 'var(--brand)' },
   done: { label: '标记完成', color: 'var(--text-2)' },
 };
 
@@ -51,33 +57,41 @@ function eventMeta(event: string) {
   return EVENT_META[event] ?? { label: event, color: 'var(--text-3)' };
 }
 
-export function TracePage() {
+export function TraceReplay({
+  traceId: requestedTraceId,
+  onTraceChange,
+}: {
+  traceId?: string;
+  onTraceChange: (traceId: string) => void;
+}) {
   const state = useAppState();
-  const { traceId } = useParams();
   const navigate = useNavigate();
   const { message: toast } = AntApp.useApp();
-  const [log, setLog] = useState<TraceEntry[]>([]);
-  const [loading, setLoading] = useState(false);
-
+  const firstTraceId = state.messages[0]?.traceId;
+  const [initialTraceId, setInitialTraceId] = useState(firstTraceId);
+  const [request, setRequest] = useState<{ traceId: string; log: TraceEntry[] | null }>();
+  const traceId = requestedTraceId ?? initialTraceId ?? firstTraceId;
   const selected = traceId ? state.messages.find((m) => m.traceId === traceId) : undefined;
+  const receiveRole = selected && (isSimulatedMessage(selected) ? 'mock' : selected.receivedAs);
+  const current = request?.traceId === traceId ? request : undefined;
+  const log = current?.log ?? [];
+  const loading = Boolean(traceId && !current);
+  const failed = current?.log === null;
 
   useEffect(() => {
-    if (!traceId && state.messages.length > 0) {
-      navigate(`/trace/${state.messages[0].traceId}`, { replace: true });
-    }
-  }, [traceId, state.messages, navigate]);
+    if (!initialTraceId && firstTraceId) setInitialTraceId(firstTraceId);
+  }, [initialTraceId, firstTraceId]);
 
   useEffect(() => {
     if (!traceId) return;
     let alive = true;
-    setLoading(true);
     store
       .getTrace(traceId)
       .then((result) => {
-        if (alive) setLog(result.log);
+        if (alive) setRequest({ traceId, log: result.log });
       })
-      .finally(() => {
-        if (alive) setLoading(false);
+      .catch(() => {
+        if (alive) setRequest({ traceId, log: null });
       });
     return () => {
       alive = false;
@@ -99,7 +113,7 @@ export function TracePage() {
     ? `${log.length} 条事件 · ${eventMeta(lastEvent.event).label} ${formatClock(lastEvent.at)}`
     : loading
       ? '加载中…'
-      : '暂无事件';
+      : failed ? '加载失败' : '暂无事件';
 
   async function copyLog() {
     const text = log
@@ -114,24 +128,18 @@ export function TracePage() {
   }
 
   return (
-    <div className="page trace-page">
-      <header className="page__head page__head--row">
-        <div>
-          <h1 className="page__title">
-            <HistoryOutlined /> 全链路回放
-          </h1>
-        </div>
-        <div className="trace-picker">
-          <Select
-            showSearch
-            value={traceId}
-            options={options}
-            onChange={(value) => navigate(`/trace/${value}`)}
-            placeholder="选择一条消息"
-            optionFilterProp="label"
-            style={{ width: 360 }}
-          />
-        </div>
+    <div className="trace-replay">
+      <header className="trace-replay__head">
+        <h2 className="trace-replay__title">全链路回放</h2>
+        <Select
+          aria-label="选择一条消息"
+          showSearch
+          value={traceId}
+          options={options}
+          onChange={onTraceChange}
+          placeholder="选择一条消息"
+          optionFilterProp="label"
+        />
       </header>
 
       {!selected ? (
@@ -153,54 +161,57 @@ export function TracePage() {
         />
       ) : (
         <div className="trace-layout">
-          <div className="trace-side">
-            <section className="surface-card trace-summary">
-              <div className="trace-summary__head">
-                <AvatarBadge name={selected.sender.name} platform={selected.platform} size={38} />
-                <div className="trace-summary__title">
-                  <div className="trace-summary__name">{selected.sender.name}</div>
-                  <div className="trace-summary__meta">
-                    <PlatformTag platform={selected.platform} small />
-                    <span>{formatDateTime(selected.createdAt)}</span>
-                  </div>
-                </div>
-                <StatusBadge status={selected.status} />
-              </div>
-
-              <p className="trace-summary__body">{selected.body}</p>
-
-              {/* 身份如实标注：接收身份 + 回写身份（Mock 明确写模拟） */}
-              {(selected.receivedAs || selected.delivery) && (
-                <div className="trace-summary__identity" aria-label="本条消息的身份">
-                  {selected.receivedAs && (
-                    <IdentityTag role={selected.receivedAs} action="receive" />
-                  )}
-                  {selected.delivery?.mode === 'mock' && (
-                    <IdentityTag role="mock" action="send" />
-                  )}
-                  {selected.delivery?.mode === 'real' && selected.delivery.identity && (
-                    <IdentityTag role={selected.delivery.identity} action="send" />
-                  )}
-                </div>
-              )}
-
-              <div className="trace-summary__foot">
-                <Tag className="mono-tag">{selected.traceId}</Tag>
-                <div className="trace-summary__actions">
-                  <Button
-                    size="small"
-                    icon={<ArrowLeftOutlined />}
-                    onClick={() => navigate(`/inbox/${selected.traceId}`)}
-                  >
-                    回到消息
-                  </Button>
-                  <Button size="small" icon={<CopyOutlined />} onClick={copyLog}>
-                    复制日志
-                  </Button>
+          <section className="surface-card trace-summary">
+            <div className="trace-summary__head">
+              <AvatarBadge name={selected.sender.name} platform={selected.platform} size={38} />
+              <div className="trace-summary__title">
+                <div className="trace-summary__name">{selected.sender.name}</div>
+                <div className="trace-summary__meta">
+                  <PlatformTag platform={selected.platform} small />
+                  <span>{formatDateTime(selected.createdAt)}</span>
                 </div>
               </div>
-            </section>
-          </div>
+              <StatusBadge status={selected.status} />
+            </div>
+
+            <p className="trace-summary__body">{selected.body}</p>
+
+            {/* 身份如实标注：接收身份 + 回写身份（Mock 明确写模拟） */}
+            {(receiveRole || selected.delivery) && (
+              <div className="trace-summary__identity" aria-label="本条消息的身份">
+                {receiveRole && (
+                  <IdentityTag role={receiveRole} action="receive" />
+                )}
+                {selected.delivery?.mode === 'mock' && (
+                  <IdentityTag role="mock" action="send" />
+                )}
+                {selected.delivery?.mode === 'real' && selected.delivery.identity && (
+                  <IdentityTag role={selected.delivery.identity} action="send" />
+                )}
+              </div>
+            )}
+
+            <div className="trace-summary__foot">
+              <Tag className="mono-tag">{selected.traceId}</Tag>
+              <div className="trace-summary__actions">
+                <Button
+                  size="small"
+                  icon={<ArrowLeftOutlined />}
+                  onClick={() => navigate(`/inbox/${encodeURIComponent(selected.traceId)}`)}
+                >
+                  回到消息
+                </Button>
+                <Button
+                  size="small"
+                  icon={<CopyOutlined />}
+                  onClick={copyLog}
+                  disabled={log.length === 0}
+                >
+                  复制日志
+                </Button>
+              </div>
+            </div>
+          </section>
 
           <DrawerSection
             className="drawer--flush"
@@ -208,7 +219,9 @@ export function TracePage() {
             summary={logSummary}
             defaultOpen
           >
-            {log.length === 0 && !loading ? (
+            {failed ? (
+              <EmptyState title="日志加载失败" description="请重新打开回放后再试。" />
+            ) : log.length === 0 && !loading ? (
               <EmptyState title="暂无日志" description="这条消息还没有产生闭环事件。" />
             ) : (
               <ol className="trace-events">

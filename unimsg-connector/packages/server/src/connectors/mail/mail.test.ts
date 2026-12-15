@@ -247,3 +247,11 @@ test('receive：附件元数据映射为消息附件，带真实体积与邮件 
   });
   assert.equal(plain.attachments, undefined);
 });
+
+
+test('buildMail：独立新邮件保留主题，不添加回复头', () => {
+  const raw = buildMail('me@qq.com', 'example@example.com', 'LinkHub 隔离测试 A', '正文', { messageId: 'new@l' });
+  const message = readMessage(raw);
+  assert.equal(message.subject, 'LinkHub 隔离测试 A');
+  assert.equal(message.inReplyTo, '');
+});

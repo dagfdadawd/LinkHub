@@ -5,7 +5,7 @@
  * 产物：desktop/dist/LinkHub/（双击 LinkHub.exe 即用）+ desktop/dist/LinkHub-<ver>-win-x64.zip
  *
  * 流程：
- *   1) web 构建：Vite 产出同源前端（VITE_API_BASE=/ + 随机本机 token，烤进 bundle）
+ *   1) web 构建：Vite 产出同源前端，启动时由本机服务提供单次临时凭证
  *   2) server 打包：esbuild 把 packages/server 打成单文件 server/server.cjs（内含 express/ws/dingtalk-stream/飞书 SDK）
  *   3) Electron 运行时：从 npmmirror 镜像下载 win32-x64 版（缓存在 desktop/.cache，不进仓库）
  *   4) 组装：electron 运行时 + resources/app（主进程/服务/前端/配置模板），electron.exe 改名 LinkHub.exe
@@ -14,7 +14,7 @@
  *
  * 用法（在 unimsg-connector/ 下）：pnpm app:build
  *   node desktop/scripts/build.mjs [--skip-web] [--skip-zip] [--zip-only]
- * 环境变量：ELECTRON_VERSION（默认 33.2.0）、ELECTRON_MIRROR（默认 npmmirror）
+ * 环境变量：ELECTRON_VERSION（默认 45.5.0，内置 Node 24.22，满足 server 的 node:sqlite 依赖）、ELECTRON_MIRROR（默认 npmmirror）
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -30,13 +30,12 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopRoot = path.resolve(here, '..');
 const unimsgRoot = path.resolve(desktopRoot, '..');
 const repoRoot = path.resolve(unimsgRoot, '..');
-const distRoot = path.join(desktopRoot, 'dist');
+const distRoot = path.resolve(desktopRoot, process.env.LINKHUB_DESKTOP_OUT_DIR || 'dist');
 const appDir = path.join(distRoot, 'app');
 const runtimeDir = path.join(distRoot, 'LinkHub');
 const cacheDir = path.join(desktopRoot, '.cache');
-const electronVersion = (process.env.ELECTRON_VERSION || '33.2.0').trim();
+const electronVersion = (process.env.ELECTRON_VERSION || '45.5.0').trim();
 const electronPlatform = 'win32-x64';
-const tokenPlaceholder = '__LINKHUB_DESKTOP_TOKEN__';
 
 /** 下载脚本：独立 node 进程执行，避免大文件下载阻塞构建主流程 */
 const DOWNLOAD_SCRIPT = `
@@ -69,7 +68,14 @@ function fail(msg) {
   process.exit(1);
 }
 function rmrf(target) {
-  fs.rmSync(target, { recursive: true, force: true });
+  if (!fs.existsSync(target)) return;
+  const base = fs.realpathSync(distRoot);
+  const actual = fs.realpathSync(target);
+  const rel = path.relative(base,actual);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || fs.lstatSync(target).isSymbolicLink() ||
+      !['app', 'LinkHub', 'LinkHub-Lite', path.join('LinkHub','resources','app')].includes(rel))
+    fail('输出目录不符合桌面构建布局，请换到一个独立空目录。');
+  fs.rmSync(actual, { recursive: true, force: true });
 }
 function copyDir(src, dest) {
   fs.mkdirSync(dest, { recursive: true });
@@ -94,21 +100,23 @@ function isBsdTar(bin) {
 }
 
 function resolveZipTool() {
-  if (process.platform === 'win32') {
-    const winTar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
-    if (fs.existsSync(winTar) && isBsdTar(winTar)) return { bin: winTar, kind: 'tar' };
-  }
   if (isBsdTar('tar')) return { bin: 'tar', kind: 'tar' };
-  if (process.platform !== 'win32') {
-    const probe = spawnSync('zip', ['-v'], { stdio: 'ignore' });
-    if (probe.status === 0) return { bin: 'zip', kind: 'zip' };
-  }
+  const probe = spawnSync('zip', ['-v'], { stdio: 'ignore' });
+  if (probe.status === 0) return { bin: 'zip', kind: 'zip' };
   return null;
 }
 
 /** 压缩 <cwd>/<entry> 为真正的 zip；找不到工具时给出可执行的报错而不是隐晦的 exit 128 */
 function createZip(outZip, cwd, entry) {
   if (fs.existsSync(outZip)) fs.rmSync(outZip);
+  if (process.platform === 'win32') {
+    // Windows bsdtar may store localized filenames in the system code page.
+    const source = path.join(cwd, entry).replaceAll("'", "''");
+    const destination = outZip.replaceAll("'", "''");
+    const ps = `$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory('${source}', '${destination}', [IO.Compression.CompressionLevel]::Optimal, $true, [Text.Encoding]::UTF8)`;
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { stdio: 'inherit' });
+    return;
+  }
   const tool = resolveZipTool();
   if (tool?.kind === 'zip') {
     execFileSync(tool.bin, ['-r', '-q', outZip, entry], { cwd, stdio: 'inherit' });
@@ -118,12 +126,7 @@ function createZip(outZip, cwd, entry) {
     execFileSync(tool.bin, ['-a', '-cf', outZip, '-C', cwd, entry], { stdio: 'inherit' });
     return;
   }
-  if (process.platform === 'win32') {
-    const ps = `Compress-Archive -LiteralPath '${path.join(cwd, entry).replaceAll("'", "''")}' -DestinationPath '${outZip.replaceAll("'", "''")}' -Force`;
-    execFileSync('powershell', ['-NoProfile', '-Command', ps], { stdio: 'inherit' });
-    return;
-  }
-  fail('找不到可用的 zip 工具：请安装 bsdtar 或 zip（Windows 可直接用系统自带 tar.exe / PowerShell）');
+  fail('找不到可用的 zip 工具：请安装 bsdtar 或 zip');
 }
 function walkFiles(dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -145,8 +148,6 @@ if (!fs.existsSync(path.join(unimsgRoot, 'package.json'))) fail(`找不到 monor
 const desktopPkg = JSON.parse(fs.readFileSync(path.join(desktopRoot, 'package.json'), 'utf8'));
 const appVersion = desktopPkg.version || '1.0.0';
 
-// 本机专用随机 token：web bundle 与内嵌 server 共用（只监听 127.0.0.1，不对外暴露）
-const token = `linkhub-desktop-${crypto.randomBytes(18).toString('hex')}`;
 
 // ---------------------------------------------------------------------------
 // 1) 前端构建（同源部署）
@@ -160,28 +161,33 @@ if (!zipOnly) {
   if (!skipWeb) {
     const webOut = path.join(appDir, 'web');
     const webCache = path.join(cacheDir, 'vite-cache');
-    log('web', '构建前端（VITE_API_BASE=/ 同源 + 本机 token）…');
-    const pnpm = process.env.LINKHUB_PNPM || (process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm');
-    const res = spawnSync(pnpm, ['--filter', '@unimsg/web', 'build'], {
-      cwd: unimsgRoot,
+    log('web', '构建桌面同源前端（运行时注入会话）…');
+    const pnpm = process.env.LINKHUB_PNPM;
+    const webDir = path.join(unimsgRoot, 'packages', 'web');
+    const vite = path.join(webDir, 'node_modules', 'vite', 'bin', 'vite.js');
+    const res = spawnSync(pnpm || process.execPath, pnpm ? ['--filter', '@unimsg/web', 'build'] : [vite, 'build'], {
+      cwd: pnpm ? unimsgRoot : webDir,
       stdio: 'inherit',
-      shell: process.platform === 'win32',
+      shell: Boolean(pnpm) && process.platform === 'win32',
       env: {
         ...process.env,
         VITE_API_BASE: '/',
-        VITE_API_TOKEN: token,
+        VITE_API_TOKEN: '',
+        VITE_SESSION_ONLY: 'true',
+        VITE_DESKTOP_LOCAL: 'true',
+        VITE_REVIEW: 'false',
         WEB_OUT_DIR: webOut,
         WEB_CACHE_DIR: webCache,
       },
     });
     if (res.status !== 0) fail(`前端构建失败（exit=${res.status}）。请确认已在 unimsg-connector 下执行过 pnpm install`);
     if (!fs.existsSync(path.join(webOut, 'index.html'))) fail('前端构建产物缺少 index.html');
-    const hasToken = walkFiles(webOut).some(
-      (f) => f.endsWith('.js') && fs.readFileSync(f, 'utf8').includes(token),
+    const hasBootstrap = walkFiles(webOut).some(
+      (f) => f.endsWith('.js') && fs.readFileSync(f, 'utf8').includes('linkhub-local-session'),
     );
     log('web', `完成：${walkFiles(webOut).length} 个文件`);
-    if (!hasToken) {
-      fail('构建产物里没有找到本次 token —— 说明 VITE_API_TOKEN 未生效（检查 packages/web 是否残留 .env 覆盖）');
+    if (!hasBootstrap) {
+      fail('未找到桌面会话引导代码，请重新生成前端。');
     }
   } else {
     log('web', '跳过（--skip-web）');
@@ -199,8 +205,8 @@ if (!zipOnly) {
     bundle: true,
     platform: 'node',
     format: 'cjs',
-    // Electron 33 内置 Node 20：target 固定 node20，避免用到 Electron 运行时不支持的语法
-    target: 'node20',
+    // 和服务端支持的最低 Node 主版本保持一致。
+    target: 'node22',
     outfile: serverOut,
     external: ['bufferutil', 'utf-8-validate'],
     define: { 'import.meta.url': '__IMPORT_META_URL__' },
@@ -216,8 +222,7 @@ if (!zipOnly) {
   // -------------------------------------------------------------------------
   log('app', '复制主进程 / 配置模板 / 图标…');
   const mainSrc = fs.readFileSync(path.join(desktopRoot, 'main.cjs'), 'utf8');
-  if (!mainSrc.includes(tokenPlaceholder)) fail('main.cjs 里找不到 token 占位符');
-  fs.writeFileSync(path.join(appDir, 'main.cjs'), mainSrc.replaceAll(tokenPlaceholder, token), 'utf8');
+  fs.writeFileSync(path.join(appDir, 'main.cjs'), mainSrc, 'utf8');
 
   for (const asset of ['icon.ico', 'icon.png']) {
     const src = path.join(desktopRoot, 'assets', asset);
@@ -229,18 +234,26 @@ if (!zipOnly) {
   }
 
   fs.mkdirSync(path.join(appDir, 'config'), { recursive: true });
-  fs.copyFileSync(path.join(unimsgRoot, '.env.example'), path.join(appDir, 'config', '.env.example'));
+  // 首启留空，避免示例值覆盖用户在图形界面保存的配置或默认订阅所有群。
+  const template = fs.readFileSync(path.join(unimsgRoot, '.env.example'), 'utf8')
+    .replace(/^([A-Z][A-Z0-9_]*=)/gm, '# $1');
+  fs.writeFileSync(path.join(appDir, 'config', '.env.example'), template, 'utf8');
+
+  fs.mkdirSync(path.join(appDir, 'scripts'), { recursive: true });
+  fs.copyFileSync(path.join(unimsgRoot, 'scripts', 'desktop-assist.ps1'), path.join(appDir, 'scripts', 'desktop-assist.ps1'));
+  const wechatDir = path.join('scripts', 'wechat-rpa');
+  fs.mkdirSync(path.join(appDir, wechatDir), { recursive: true });
+  fs.copyFileSync(path.join(unimsgRoot, wechatDir, 'rpa_bridge.py'), path.join(appDir, wechatDir, 'rpa_bridge.py'));
 
   // 可选：内置钉钉官方 CLI dws（个人版开箱即用；构建前先 `pnpm run fetch:dws`）。
-  // dws 运行时是一个 payload：dws.exe + 同名 DLL + skt.bin 配置，必须一起带上。
-  // 只复制已知 payload 文件（忽略运行期产生的锁文件 / PS 目录等），未内置时回退系统安装的 dws。
-  const bundledDwsDir = path.join(unimsgRoot, 'tools');
+  // dws.exe、运行时 DLL、skt.bin 一起分发。账号配置与下载清单留在构建机。
+  const bundledDwsDir = process.env.LINKHUB_DWS_DIST || path.join(unimsgRoot, 'tools');
   const bundledDwsExe = path.join(bundledDwsDir, 'dws.exe');
   fs.mkdirSync(path.join(appDir, 'tools'), { recursive: true });
   if (fs.existsSync(bundledDwsExe)) {
     const payloadFiles = fs
       .readdirSync(bundledDwsDir, { withFileTypes: true })
-      .filter((e) => e.isFile() && e.name !== '.dws-runtime.lock')
+      .filter((e) => e.isFile() && /^(?:dws\.exe|skt\.bin|[\w.-]+\.dll|LICENSE|NOTICE|dws-LICENSE\.txt|dws-NOTICE\.txt)$/i.test(e.name))
       .map((e) => e.name);
     for (const name of payloadFiles) {
       fs.copyFileSync(path.join(bundledDwsDir, name), path.join(appDir, 'tools', name));
@@ -273,7 +286,7 @@ if (!zipOnly) {
   // 3.5) 轻量版：跳过 Electron，组装「已签名 node.exe + App 模式浏览器」版本
   // -------------------------------------------------------------------------
   if (liteMode) {
-    const liteDir = buildLite(appDir, token, appVersion);
+    const liteDir = buildLite(appDir, appVersion);
     if (!skipZip) zipLite(liteDir, appVersion);
     printLiteSummary(liteDir, appVersion);
     process.exit(0);
@@ -318,7 +331,12 @@ if (!zipOnly) {
   rmrf(runtimeDir);
   fs.mkdirSync(runtimeDir, { recursive: true });
   try {
-    execFileSync('tar', ['-xf', zipCache, '-C', runtimeDir], { stdio: 'inherit' });
+    // Git Bash/MSYS 里 PATH 前排的 GNU tar 会把 `C:\...` 当远程主机（"Cannot connect to C:"），
+    // 优先用 System32 的 bsdtar（同 resolveZipTool 的探测逻辑），失败再走 PowerShell 兜底。
+    const winTar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+    const tarBin =
+      process.platform === 'win32' && fs.existsSync(winTar) && isBsdTar(winTar) ? winTar : 'tar';
+    execFileSync(tarBin, ['-xf', zipCache, '-C', runtimeDir], { stdio: 'inherit' });
   } catch {
     // 兜底：Windows PowerShell 解压（老系统没有 bsdtar 时）
     execFileSync(
@@ -395,14 +413,14 @@ if (!zipOnly) {
     `  · 数据目录：%APPDATA%\\LinkHub\\data（消息/令牌/水位，重装不丢）`,
     `  · 日志文件：%APPDATA%\\LinkHub\\logs\\server.log`,
     '',
-    '不填任何账号也能用：四平台自动 Mock，可完整走通「接收 → 处理 → 回写 → 回流 → 回放」演示。',
-    '接真实平台：打开「连接账号」页按向导逐项连接（邮箱 → 钉钉 → 飞书 → 企微）；也可按 .env 模板或 docs/personal-identity.md 填写。',
+    '不填任何账号也能用：四通道自动模拟，可完整走通「接收 → 处理 → 回写 → 回流 → 回放」演示。',
+    '接真实平台：打开「连接账号」，选择邮箱、钉钉、飞书或个人微信，按卡片指引操作。',
     '钉钉本人身份：包内已内置官方 dws CLI（tools/dws.exe，构建时通过 pnpm run fetch:dws 放入）；未内置时自动探测本机安装。',
     '飞书本人身份：桌面版固定使用 3901–3910 端口（LINKHUB_DESKTOP_PORTS 可覆盖），管理员只需在飞书开放平台',
     '「安全设置 → 重定向 URL」一次性登记 http://localhost:3901/api/feishu/oauth/callback ~ 3910 这一组，',
     '全公司所有员工机器通用（localhost 是每台机器各自的地址，不需要逐机登记）；授权报 20029 时页面会显示本次真实回调地址。',
     '',
-    '安全：本地服务只监听 127.0.0.1，使用每次构建随机生成的入密码牌；数据不上传任何服务器。',
+    '本地服务只监听 127.0.0.1，按启动会话生成随机令牌。真实通道和模型按配置处理数据。',
     '本包不含任何真实凭据；升级时直接替换程序目录即可，%APPDATA%\\LinkHub 配置与数据保留。',
     '',
   ].join('\r\n');
@@ -441,42 +459,32 @@ console.log('');
 
 function liteReadme(version) {
   return [
-    `LinkHub 桌面版（轻量版 v${version}）`,
-    '====================================',
+    'LinkHub 统一消息中心　决赛版 ' + version,
     '',
-    '启动：双击「启动 LinkHub.vbs」',
-    '  · 会以 App 模式打开一个独立窗口（无地址栏/标签页，任务栏是一扇独立窗口）；',
-    '  · 关闭该窗口 = 退出 App（后台本地服务会一并停止，不留后台进程）；',
-    '  · 不要直接关闭 node.exe 进程（任务管理器里可不看）；一切以窗口为准。',
+    '在 64 位 Windows 10 或 11 上完整解压，双击「启动 LinkHub.vbs」。如果系统未安装 VBScript，使用 Start-LinkHub.cmd。',
+    '程序使用内置 Node.js 启动本机服务，在 Edge 或 Chrome 中打开独立窗口。关闭窗口后本机服务随之停止。',
     '',
-    '为什么是「轻量版」而不是 exe：',
-    '  这台 Windows 开启了「智能应用控制」（Smart App Control），会拦截未签名的 exe。',
-    '  Electron 官方运行时没有数字签名，因此会被系统直接拦截（“应用程序控制策略已阻止此文件”）。',
-    '  轻量版改用系统已签名的 node.exe 跑本地服务、用已签名的 Edge/Chrome 以 App 模式开窗口，',
-    '  不需要关闭任何系统安全设置即可运行，效果接近普通桌面 App。',
+    '1. 快速体验',
+    '在收件箱点「体验三平台演练」。勾选两条参考消息并点「放入草稿」，转待办后编辑回复。',
+    '可选测试附件。回复后点更多操作，标记完成，查看消息全程记录。演练消息不会发给外部账号。',
     '',
-    '配置：%APPDATA%\\LinkHub\\.env',
-    '  · 首次启动自动创建（模板 = 包内 config\\.env.example）；',
-    '  · 数据目录：%APPDATA%\\LinkHub\\data（消息 / 飞书令牌 / 水位，重装不丢）；',
-    '  · 日志：%APPDATA%\\LinkHub\\logs（启动器 launcher.log + 服务 server.log）。',
+    '2. 使用已登录的客户端',
+    '点「桌面会话」，选择已登录的微信、飞书或钉钉。选中文本后点浮窗读取，核对预览再收录。',
+    '回复请在原客户端核对目标，点浮窗粘贴，自己点击客户端发送。回到 LinkHub 确认后显示为本人确认。',
+    '桌面助手只处理可复制文字，会替换剪贴板。不能把手动确认当作平台回执。',
     '',
-    '不填任何账号也能用：四平台自动 Mock，可完整走通「接收 → 处理 → 回写 → 回流 → 回放」演示。',
-    '接真实平台：打开「连接账号」页按向导逐项连接（邮箱 → 钉钉 → 飞书 → 企微）；也可按 .env 模板或 docs/personal-identity.md 填写。',
-    '钉钉本人身份：包内已内置官方 dws CLI（tools/dws.exe）；若构建时未执行 pnpm run fetch:dws，则自动探测本机安装。',
-    '飞书本人身份：桌面版固定使用 3901–3910 端口（LINKHUB_DESKTOP_PORTS 可覆盖），管理员在飞书开放平台',
-    '「安全设置 → 重定向 URL」一次性登记这组回调地址即可，全公司所有员工机器通用（localhost 是每台机器各自的地址）。',
+    '3. 使用接口',
+    '在「连接账号」配置平台并按提示重新打开。飞书的用户权限和群聊、钉钉的本人授权分别设置。',
+    '钉钉本人身份需要 dws、所在组织允许 CLI 及本人登录。若 tools 中未提供，请使用本机安装的官方 dws。',
+    '桌面版优先监听 127.0.0.1 的 3901 端口，占用时按顺序选到 3910。飞书回调必须在开发者后台精确登记。',
     '',
-    '安全：本地服务只监听 127.0.0.1，入密码牌在构建时随机生成；数据不上传任何服务器；',
-    '本包不含任何真实凭据。',
+    '数据与配置只使用 %APPDATA%\\LinkHub-Finals，和原版分开。请勿把该目录发送给其他人。',
+    '连接真实平台或模型后，相关数据将按所选服务处理。本包未内置任何参赛人员的账号或平台密钥。',
     '',
-    '想关闭「智能应用控制」用完整 Electron 版（可选）：',
-    '  Windows 设置 → 隐私和安全性 → Windows 安全中心 → 应用和浏览器控制 → 智能应用控制 → 关闭。',
-    '  注意该设置关闭后需重置系统才能重新开启。普通 Windows（未开启该功能）可直接运行 Electron 版。',
-    '',
-  ].join('\r\n');
+  ].join('\\r\\n');
 }
 
-function buildLite(appDirPath, buildToken, version) {
+function buildLite(appDirPath, version) {
   const liteRoot = path.join(distRoot, 'LinkHub-Lite');
   rmrf(liteRoot);
   fs.mkdirSync(liteRoot, { recursive: true });
@@ -489,9 +497,11 @@ function buildLite(appDirPath, buildToken, version) {
   const runtimeLite = path.join(liteRoot, 'runtime');
   fs.mkdirSync(runtimeLite, { recursive: true });
   fs.copyFileSync(nodeSrc, path.join(runtimeLite, 'node.exe'));
+  const nodeLicense = process.env.LINKHUB_NODE_LICENSE || path.join(path.dirname(nodeSrc), 'LICENSE');
+  if (fs.existsSync(nodeLicense)) fs.copyFileSync(nodeLicense, path.join(runtimeLite, 'LICENSE.txt'));
   log('lite', `内置运行时：${nodeSrc}（${(fs.statSync(path.join(runtimeLite, 'node.exe')).size / 1024 / 1024).toFixed(0)} MB，已签名）`);
 
-  const liteParts = ['server', 'web', 'config'];
+  const liteParts = ['server', 'web', 'config', 'scripts'];
   if (fs.existsSync(path.join(appDirPath, 'tools'))) liteParts.push('tools');
   for (const part of liteParts) {
     copyDir(path.join(appDirPath, part), path.join(liteRoot, part));
@@ -500,11 +510,12 @@ function buildLite(appDirPath, buildToken, version) {
   fs.copyFileSync(path.join(desktopRoot, 'assets', 'icon.ico'), path.join(liteRoot, 'assets', 'icon.ico'));
 
   const launcherSrc = fs.readFileSync(path.join(desktopRoot, 'launcher', 'launcher.ps1'), 'utf8');
-  if (!launcherSrc.includes(tokenPlaceholder)) fail('launcher.ps1 里找不到 token 占位符');
-  const launcherText = '\uFEFF' + launcherSrc.replaceAll(tokenPlaceholder, buildToken);
+  const launcherText = '\uFEFF' + launcherSrc.replace(/^\uFEFF/, '');
   fs.mkdirSync(path.join(liteRoot, 'launcher'), { recursive: true });
   fs.writeFileSync(path.join(liteRoot, 'launcher', 'launcher.ps1'), launcherText, 'utf8');
   fs.copyFileSync(path.join(desktopRoot, 'launcher', '启动 LinkHub.vbs'), path.join(liteRoot, '启动 LinkHub.vbs'));
+  fs.writeFileSync(path.join(liteRoot, 'Start-LinkHub.cmd'),
+    '@echo off\r\npowershell.exe -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0launcher\\launcher.ps1"\r\nif errorlevel 1 pause\r\n','ascii');
   fs.writeFileSync(path.join(liteRoot, 'README.txt'), liteReadme(version), 'utf8');
 
   log('lite', `完成：${liteRoot}`);
@@ -528,7 +539,7 @@ function printLiteSummary(liteRoot, version) {
   console.log('');
   console.log('  双击启动：' + path.join(liteRoot, '启动 LinkHub.vbs'));
   console.log('  轻量 zip ：' + path.join(distRoot, `LinkHub-Lite-${version}-win-x64.zip`));
-  console.log('  用户配置 ：%APPDATA%\\LinkHub\\.env');
+  console.log('  用户配置 ：%APPDATA%\\LinkHub-Finals\\.env');
   console.log('');
 }
 

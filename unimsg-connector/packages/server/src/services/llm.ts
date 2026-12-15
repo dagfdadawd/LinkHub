@@ -12,7 +12,7 @@
  *   并在仍被截断时放大输出预算重试一次；最终失败会带上可诊断的原因。
  * - 单测环境由 config 强制 mock，绝不在测试里外呼。
  */
-import { UnifiedMessage } from '@unimsg/shared';
+import { TODO_TITLE_MAX, suggestTodoByKeywords, type TodoSuggestion, type UnifiedMessage } from '@unimsg/shared';
 import { config } from '../config';
 import { delay } from './rateLimiter';
 
@@ -26,6 +26,7 @@ export type LlmResult =
       confidence: number;
       summary: string;
       replyDraft: string;
+      todoSuggestion?: TodoSuggestion;
       /** llm = 真实模型给出；rules = 内置规则（含真实调用失败后的回退） */
       source: 'llm' | 'rules';
       /** 仅 source=llm：按 confidence 划分的精度档，低档仍采用模型结果 */
@@ -58,6 +59,8 @@ const SYSTEM_PROMPT = [
   '字段：intent（必须是 待办/咨询/通知/未分类 之一）、',
   'confidence（0 到 1 的小数，如实反映把握程度）、',
   'summary（不超过 40 字的中文摘要）、replyDraft（可直接发送的中文回复草稿）。',
+  '意图为待办且原文有明确行动时，输出 todo 对象：title 是简短的行动标题，evidence 是逐字摘录的连续原文。',
+  '若 evidence 包含明确的截止时间，另输出 deadlineText，逐字摘录该时间表述。其余情况省略 deadlineText，禁止推算日期。没有明确行动时 todo 为 null。',
   '按信息量自适应，绝不编造事实：',
   '① 信息充分（有明确事项、时间或问题）时，summary 写明具体事项，replyDraft 给针对性强、可直接发送的完整回复；',
   '② 信息不足（只有一个数字、问候、表情或含糊短语）时，intent 用「未分类」并给低 confidence，',
@@ -136,11 +139,28 @@ function extractJson(text: string): Record<string, unknown> | undefined {
   return undefined;
 }
 
+function readTodoSuggestion(value: unknown, body: string): TodoSuggestion | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const raw = value as Record<string, unknown>;
+  const title = typeof raw.title === 'string' ? raw.title.trim() : '';
+  const evidence = typeof raw.evidence === 'string' ? raw.evidence.trim() : '';
+  if (!title || title.length > TODO_TITLE_MAX || !evidence || evidence.length > 180 || !body.includes(evidence)) {
+    return undefined;
+  }
+  const deadlineText = typeof raw.deadlineText === 'string' ? raw.deadlineText.trim() : '';
+  return {
+    title,
+    evidence,
+    ...(deadlineText && evidence.includes(deadlineText) ? { deadlineText } : {}),
+  };
+}
+
 interface RawAnalysis {
   intent: Intent;
   confidence: number;
   summary: string;
   replyDraft: string;
+  todoSuggestion?: TodoSuggestion;
   latencyMs: number;
   tokens?: number;
 }
@@ -175,6 +195,7 @@ export class LlmService {
     // 绝不把已经生成好的 AI 建议丢掉换成关键词规则。
     if (!real.ok) return this.fallback(body, real.reason);
 
+    const precision = real.data.confidence >= this.o.minConfidence ? 'high' : 'low';
     return {
       ok: true,
       intent: real.data.intent,
@@ -182,7 +203,8 @@ export class LlmService {
       summary: real.data.summary,
       replyDraft: real.data.replyDraft,
       source: 'llm',
-      precision: real.data.confidence >= this.o.minConfidence ? 'high' : 'low',
+      precision,
+      todoSuggestion: precision === 'high' ? real.data.todoSuggestion : undefined,
       provider: this.o.provider,
       model: this.o.model,
       latencyMs: Date.now() - started,
@@ -201,7 +223,8 @@ export class LlmService {
 
     let intent: Intent = '未分类';
     let confidence = 0.4;
-    if (/周报|待办|任务|提醒|截止|deadline/i.test(body)) { intent = '待办'; confidence = 0.92; }
+    const todoSuggestion = suggestTodoByKeywords(body);
+    if (todoSuggestion) { intent = '待办'; confidence = 0.92; }
     else if (/[?？]|怎么|如何|为什么|吗/.test(body)) { intent = '咨询'; confidence = 0.8; }
     else if (/通知|公告|会议|安排/.test(body)) { intent = '通知'; confidence = 0.78; }
 
@@ -210,7 +233,7 @@ export class LlmService {
       intent === '待办' ? '收到，我会在截止前完成。'
       : intent === '咨询' ? '收到，我确认后回复你。'
       : '收到。';
-    return { ok: true, intent, confidence, summary, replyDraft, source: 'rules' };
+    return { ok: true, intent, confidence, summary, replyDraft, source: 'rules', todoSuggestion };
   }
 
   private async callReal(body: string): Promise<{ ok: true; data: RawAnalysis } | { ok: false; reason: string }> {
@@ -321,6 +344,7 @@ export class LlmService {
           confidence,
           summary,
           replyDraft,
+          todoSuggestion: intent === '待办' ? readTodoSuggestion(obj.todo, body) : undefined,
           latencyMs: Date.now() - started,
           tokens: Number.isFinite(tokens) ? tokens : undefined,
         },

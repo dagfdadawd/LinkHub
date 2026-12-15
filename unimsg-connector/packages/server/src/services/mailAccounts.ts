@@ -166,6 +166,7 @@ export function saveMailAccountsFile(file: string, accounts: StoredMailAccount[]
 export interface MailAccountsStoreOptions {
   /** 本地账号文件（默认按 DATA_DIR 解析；单测注入临时文件） */
   file?: string;
+  isolated?: boolean;
   /** 账号变化后回调（生产=邮箱轮询热加载；默认不做事） */
   onChange?: (reason: string) => void;
   log?: (line: string) => void;
@@ -183,13 +184,15 @@ export class MailAccountsStore {
   private fileAccounts: StoredMailAccount[] = [];
   private issues: string[] = [];
   private initialized = false;
+  private readonly isolated: boolean;
   private readonly onChange: (reason: string) => void;
   private readonly log: (line: string) => void;
   private readonly warn: (line: string) => void;
 
   constructor(opts: MailAccountsStoreOptions = {}) {
     this.file = opts.file ?? mailAccountsFilePath();
-    this.envAccounts = [...config.mail.accounts];
+    this.isolated = opts.isolated ?? false;
+    this.envAccounts = this.isolated ? [] : [...config.mail.accounts];
     this.onChange = opts.onChange ?? (() => undefined);
     this.log = opts.log ?? ((line) => console.log(line));
     this.warn = opts.warn ?? ((line) => console.warn(line));
@@ -214,7 +217,7 @@ export class MailAccountsStore {
     const sources: Record<string, MailAccountSource> = {};
     for (const account of this.envAccounts) sources[account.key] = 'env';
     for (const account of this.fileAccounts) sources[account.key] = 'file';
-    const accounts = [...config.mail.accounts];
+    const accounts = this.isolated ? [...this.fileAccounts] : [...config.mail.accounts];
     return {
       accounts,
       masked: accounts.map((account) => this.maskedOf(account, sources[account.key] ?? 'env')),
@@ -266,6 +269,7 @@ export class MailAccountsStore {
     if (envConflict) {
       warnings.push(`账号 key「${account.key}」也存在于 .env：本地导入的配置已覆盖 .env（如需统一请直接改 .env 并删除本地账号）`);
     }
+    const previous = [...this.fileAccounts];
     const index = this.fileAccounts.findIndex((a) => a.key === account.key);
     if (index >= 0) {
       // 重新保存视为「配置可能变了」：验证状态作废，需要重新测试连接（诚实：不拿旧验证冒充新配置）
@@ -276,7 +280,7 @@ export class MailAccountsStore {
       warnings.push('账号已保存但未验证：请点「测试连接」验证后才会真实收信（未验证账号不会算「已就绪」）。');
     }
     // 先落盘再生效：写盘失败时不改变运行中的账号列表
-    this.persist();
+    try { this.persist(); } catch (e) { this.fileAccounts = previous; throw e; }
     this.applyMerged();
     for (const warning of warnings) this.warn(`[mail] ${warning}`);
     this.log(`[mail] 已保存邮箱账号「${account.label}」<${maskMailAddress(account.address)}>（本地文件，热加载）`);
@@ -288,7 +292,7 @@ export class MailAccountsStore {
   accountOf(key: string): StoredMailAccount | undefined {
     const normalized = key.trim().toLowerCase();
     if (!normalized) return undefined;
-    const merged = [...config.mail.accounts];
+    const merged = this.isolated ? this.fileAccounts : config.mail.accounts;
     const params = merged.find((a) => a.key === normalized);
     if (!params) return undefined;
     const stored = this.fileAccounts.find((a) => a.key === normalized);
@@ -308,8 +312,9 @@ export class MailAccountsStore {
     const index = this.fileAccounts.findIndex((a) => a.key === normalized);
     if (index < 0) throw new MailAccountsError(`本地没有找到邮箱账号「${normalized}」（可能已删除）`, 'not-found');
     const verifiedAt = new Date().toISOString();
-    this.fileAccounts[index] = { ...this.fileAccounts[index]!, verifiedAt };
-    this.persist();
+    const previous = this.fileAccounts[index]!;
+    this.fileAccounts[index] = { ...previous, verifiedAt };
+    try { this.persist(); } catch (e) { this.fileAccounts[index] = previous; throw e; }
     this.applyMerged();
     this.log(`[mail] 邮箱账号「${this.fileAccounts[index]!.label}」已验证（${verifiedAt}）`);
     this.onChange('验证邮箱账号');
@@ -329,7 +334,7 @@ export class MailAccountsStore {
     const index = this.fileAccounts.findIndex((a) => a.key === normalized);
     if (index < 0) throw new MailAccountsError(`本地没有找到邮箱账号「${normalized}」（可能已删除）`, 'not-found');
     const [removed] = this.fileAccounts.splice(index, 1);
-    this.persist();
+    try { this.persist(); } catch (e) { this.fileAccounts.splice(index, 0, removed!); throw e; }
     this.applyMerged();
     this.log(`[mail] 已删除本地邮箱账号「${removed!.label}」<${maskMailAddress(removed!.address)}>（热加载）`);
     this.onChange('删除邮箱账号');
@@ -360,6 +365,7 @@ export class MailAccountsStore {
       }
       merged.set(account.key, account);
     }
+    if (this.isolated) return;
     const list = [...merged.values()];
     config.mail.accounts.splice(0, config.mail.accounts.length, ...list);
     // 未显式 MAIL_ENABLED=false 时：有账号就自动启用轮询（个人版导入账号后无需再改 .env）

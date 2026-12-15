@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Platform } from '@unimsg/shared';
 import { config } from '../config';
-import { dispatchFeishuStreamEvent, startFeishuStream } from './feishuStream';
+import { dispatchFeishuReadEvent, dispatchFeishuStreamEvent, startFeishuStream } from './feishuStream';
 
 test('dispatchFeishuStreamEvent 把长连接事件送入 FEISHU 的 onPlatformEvent', async () => {
   const calls: Array<{ platform: Platform; data: unknown }> = [];
@@ -36,4 +36,13 @@ test('startFeishuStream 缺少飞书凭据时返回 null（不建立长连接）
     config.platforms.feishu.appId = savedId;
     config.platforms.feishu.appSecret = savedSecret;
   }
+});
+
+test('飞书 SDK 已读事件和回调使用同一信封', async () => {
+  const payload = { message_id_list: ['om_sent'] };
+  const svc = { onPlatformEvent: async (platform: Platform, data: unknown) => {
+    assert.equal(platform, Platform.FEISHU);
+    assert.deepEqual(data, { header: { event_type: 'im.message.message_read_v1' }, event: payload });
+  } } as any;
+  await dispatchFeishuReadEvent(svc, payload);
 });
