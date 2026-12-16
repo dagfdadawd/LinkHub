@@ -1034,7 +1034,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
           <Button
             type="primary"
             icon={<DownloadOutlined />}
-            href="/downloads/LinkHub-Lite-1.2.0-win-x64.zip"
+            href={`/downloads/LinkHub-Lite-1.2.0-win-x64.zip${typeof window !== 'undefined' ? window.location.search : ''}`}
             target="_blank"
             rel="noreferrer"
           >
@@ -1252,9 +1252,9 @@ function WeChatAssistantCard() {
   }, []);
   const how = (
     <div style={{ maxWidth: 280, lineHeight: 1.8 }}>
-      1. 复制下面的口令。<br />
-      2. 在你电脑上打开「微信助手」，把口令粘进去。<br />
-      3. 保持它开着：别人发你微信会出现在这里；你在这发，也从你的微信发出去。
+      1. 点右边「下载微信助手」，下载后解压。<br />
+      2. 双击解压出来的「微信助手」，会弹出一个小窗口；把下面的连接码贴进去，点「开始」。<br />
+      3. 小窗口放着别关：别人发你微信会出现在这里；你在这发，也从你的微信发出去。
     </div>
   );
   return (
@@ -1275,12 +1275,17 @@ function WeChatAssistantCard() {
       </div>
       <div style={{ marginTop: 8, fontSize: 13, lineHeight: 1.9, color: '#444' }}>
         1. 复制下面的口令。<br />
-        2. 在你电脑上打开「微信助手」，把口令粘进去。<br />
+        2. 双击解压出来的「微信助手」，会弹出一个小窗口；把下面的连接码贴进去，点「开始」。<br />
         3. 保持它开着：别人发你微信会出现在这里；你在这发，也从你的微信发出去。
+      </div>
+      <div style={{ marginTop: 10 }}>
+        <Button size="small" type="primary" icon={<DownloadOutlined />} href={`/downloads/wechat-helper.zip${typeof window !== 'undefined' ? window.location.search : ''}`} target="_blank" rel="noreferrer">
+          下载微信助手
+        </Button>
       </div>
       {info?.token && (
         <div style={{ marginTop: 8, fontSize: 13 }}>
-          口令：<Typography.Text code copyable={{ text: info.token }}>{info.token}</Typography.Text>
+          连接码（别发给别人）：<Typography.Text code copyable={{ text: info.token }}>{info.token}</Typography.Text>
         </div>
       )}
     </div>

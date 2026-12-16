@@ -239,7 +239,7 @@ export function MailAccountForm({
         <Form.Item
           name="authCode"
           label="授权码"
-          extra="授权码不是邮箱登录密码。按上方说明生成后粘贴，再点「测试连接」。改动邮箱或授权码后需重新测试。"
+          extra="不是邮箱登录密码，是按上面三步生成的那串码。"
           rules={[{ required: true, message: '请填写邮箱授权码（不是登录密码）' }]}
         >
           <Input.Password placeholder="粘贴邮箱授权码" autoComplete="off" />

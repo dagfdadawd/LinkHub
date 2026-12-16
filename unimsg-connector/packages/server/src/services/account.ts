@@ -12,7 +12,6 @@ import { dingtalkAccountReady, dingtalkReceiveStatus, type DingtalkReceiveStatus
 import { mailAccountSummary } from '../config/runtime';
 import { peekMailAccounts } from './mailAccounts';
 import { resolveIdentity } from './identity';
-import { feishuOwnerReady } from '../connectors/feishuUserAuth';
 import { peekWechatBridgeStatus, warmWechatBridge } from './wechatBridge';
 
 export interface MailAccountView {
@@ -76,19 +75,23 @@ export function listAccounts(): AccountView[] {
     const mail = accounts.length > 0;
     const dingtalk = dingtalkAccountReady();
     const receiver = dingtalkReceiveStatus();
-    const feishu = feishuOwnerReady();
+    const feishuView = resolveIdentity(Platform.FEISHU);
+    const feishuLinked = Boolean(feishuView.user.linked);
     return [
       { platform: Platform.DINGTALK, label: '钉钉', configured: dingtalk, policy: 'user', mode: dingtalk ? 'real' : 'mock',
         canReceive: receiver.canReceive, receiveState: receiver.state, canSend: dingtalk, missing: [],
         warnings: dingtalk && !receiver.canReceive ? [receiver.hint] : [], reason: receiver.hint,
         identity: { ...resolveIdentity(Platform.DINGTALK), receiveHint: receiver.hint } },
+      { platform: Platform.FEISHU, label: '飞书', configured: feishuLinked, policy: 'user', mode: feishuLinked ? 'real' : 'mock',
+        canReceive: feishuLinked, canSend: feishuLinked, missing: [], warnings: [],
+        reason: feishuLinked ? '本账号的飞书已连接' : '请先连接自己的飞书账号',
+        identity: feishuView },
+      { platform: Platform.WECHAT, label: '微信', configured: true, policy: 'user', mode: 'real',
+        canReceive: true, canSend: true, missing: [], warnings: [],
+        reason: '通过你的「微信助手」收发' },
       { platform: Platform.MAIL, label: '邮箱', configured: mail, policy: 'auto', mode: mail ? 'real' : 'mock',
         canReceive: mail, canSend: mail, missing: [], warnings: [], reason: mail ? '本账号的邮箱已连接' : '请先连接并验证自己的邮箱',
         accounts: accounts.map((a) => ({ ...mailAccountSummary(a), address: maskAddress(a.address), mode: 'real' as const })) },
-      { platform: Platform.FEISHU, label: '飞书', configured: feishu, policy: 'user', mode: feishu ? 'real' : 'mock',
-        canReceive: feishu, canSend: feishu, missing: [], warnings: [],
-        reason: feishu ? '本账号的飞书已连接' : '请先填写飞书应用凭据并连接本人账号',
-        identity: resolveIdentity(Platform.FEISHU) },
     ];
   }
   return Object.values(Platform).map((platform) => {

@@ -174,3 +174,9 @@ unimsg-connector/scripts/wechat-rpa/outbox/
 # Python 运行时缓存（RPA 桥脚本 + 其单测）
 __pycache__/
 *.pyc
+
+# 交接资料（含部署口令、密钥，禁止入库）
+修改与重新部署说明.md
+LinkHub-源码交付-*.zip
+# 安装包（体积大，走网站下载目录发布，不入库）
+unimsg-connector/packages/web/public/downloads/

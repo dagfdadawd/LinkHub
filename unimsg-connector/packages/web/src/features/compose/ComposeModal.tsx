@@ -16,7 +16,7 @@ import { CheckSquareOutlined, PaperClipOutlined, SearchOutlined, SendOutlined, U
 import { FILE_LIMITS, Platform, TODO_TITLE_MAX } from '../../types';
 import type { ComposeRequest, IdentityRole, SendCapabilities } from '../../types';
 import type { AccountInfo, ContactDirectory, MailAccountInfo } from '../../services/api';
-import { PLATFORM_META, formatRelative } from '../../utils/format';
+import { PLATFORM_META, formatRelative, platformMeta } from '../../utils/format';
 import { buildConversations } from '../../utils/conversations';
 import { UserOutlined } from '@ant-design/icons';
 import { useAppState } from '../../hooks/useAppState';
@@ -172,11 +172,12 @@ export function ComposeModal({
   const isolated = state.health?.accountIsolation === true;
   const linkedForSend = !isolated || (platform === Platform.DINGTALK && userAvailable)
     || (platform === Platform.MAIL && mailAccounts.length > 0)
-    || (platform === Platform.FEISHU && userAvailable);
+    || (platform === Platform.FEISHU && userAvailable)
+    || platform === Platform.WECHAT;
   useEffect(() => {
-    if (isolated && platform !== Platform.DINGTALK && platform !== Platform.MAIL && platform !== Platform.FEISHU) setPlatform(Platform.DINGTALK);
+    if (isolated && platform !== Platform.DINGTALK && platform !== Platform.MAIL && platform !== Platform.FEISHU && platform !== Platform.WECHAT) setPlatform(Platform.DINGTALK);
   }, [isolated, platform]);
-  const requiresWechatConfirmation = platform === Platform.WECHAT && !mockChannel;
+  const requiresWechatConfirmation = platform === Platform.WECHAT && !mockChannel && !isolated;
   const isGroup = recipientType === 'group';
   const allowContactSearch = !isGroup && !mockChannel && (platform === Platform.FEISHU || platform === Platform.DINGTALK);
   const contactQuery = allowContactSearch ? contactInput.trim() : '';
@@ -405,7 +406,7 @@ export function ComposeModal({
       footer={
         <div className="compose-footer">
           <span className="compose-footer__recipient" role="status">
-            {!linkedForSend ? '请先到「连接账号」授权此平台' : recipientLabel ? <>收件人 <strong>{recipientLabel}</strong></> : '请选择收件人'}
+            {!linkedForSend ? '请先到「连接账号」授权此平台' : recipientLabel ? <>收件人 <strong>{recipientLabel}</strong></> : ''}
           </span>
           <Space>
             <Button onClick={onClose}>取消</Button>
@@ -429,7 +430,7 @@ export function ComposeModal({
           <Select
             value={platform}
             options={state.health?.accountIsolation
-              ? PLATFORM_OPTIONS.filter(({ value }) => value === Platform.DINGTALK || value === Platform.MAIL || value === Platform.FEISHU)
+              ? PLATFORM_OPTIONS.filter(({ value }) => value === Platform.DINGTALK || value === Platform.MAIL || value === Platform.FEISHU || value === Platform.WECHAT)
               : PLATFORM_OPTIONS}
             onChange={(v) => {
               setPlatform(v as Platform);
@@ -754,16 +755,6 @@ export function ComposeModal({
           )}
         </div>
 
-        {cap && (
-          <Alert
-            type={mockChannel ? 'info' : 'success'}
-            showIcon
-            message={mockChannel ? '演示模式：只是模拟发送，对方收不到'
-              : effectiveSend === 'user' && !userAvailable ? '还没授权：先到「连接账号」完成授权'
-                : '真实发送：对方会真的收到'}
-            description={cap.note ?? '发送后可以在收件箱里看到这条记录。'}
-          />
-        )}
       </Space>
     </Modal>
   );

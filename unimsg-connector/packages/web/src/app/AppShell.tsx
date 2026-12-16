@@ -779,7 +779,7 @@ export function AppShell() {
             <Tooltip title="下载 Windows 桌面版（微信、全平台都在本机跑）">
               <a
                 className="icon-btn"
-                href="/downloads/LinkHub-Lite-1.2.0-win-x64.zip"
+                href={`/downloads/LinkHub-Lite-1.2.0-win-x64.zip${typeof window !== 'undefined' ? window.location.search : ''}`}
                 target="_blank"
                 rel="noreferrer"
                 aria-label="获取桌面版"
