@@ -89,6 +89,9 @@ export const KNOWN_ENV_KEYS: readonly string[] = [
   'DINGTALK_IDENTITY',
   'DINGTALK_USER_RECEIVE',
   'DINGTALK_USER_EVENT_KINDS',
+  // 钉钉历史聊天记录回填（启动/登录后自动只读拉取，见 services/dingtalkHistory.ts）
+  'DINGTALK_HISTORY_BACKFILL_HOURS',
+  'DINGTALK_HISTORY_MAX_ITEMS',
   'DINGTALK_WATCH_GROUPS',
   'DWS_BIN',
   'DWS_PROFILE',

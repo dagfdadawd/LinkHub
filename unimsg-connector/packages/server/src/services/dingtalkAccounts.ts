@@ -7,6 +7,7 @@ import { config } from '../config';
 import { dingtalkPersonalClient, disposeDingtalkAccounts, scopedDingtalkReady } from '../connectors/dingtalkPersonal';
 import { DingtalkPersonalStream } from '../stream/dingtalkPersonalStream';
 import type { MessageService } from './message';
+import { autoImportDingtalkHistory, dingtalkHistoryBackfillHours } from './dingtalkHistory';
 import {
   dingtalkAccountAvailable, dingtalkAccountScope, dingtalkAccountsEnabled,
   currentDingtalkOwner, hasDingtalkBinding, requireDingtalkOwner,
@@ -19,6 +20,8 @@ type Account = {
   ownerId: string;
   stream?: DingtalkPersonalStream;
   startFailed?: boolean;
+  /** 本次登录周期是否已触发过历史回填（退出/失效后重置） */
+  historyTriggered?: boolean;
   tail: Promise<void>;
 };
 const accounts = new Map<string, Account>();
@@ -96,9 +99,19 @@ async function reconcile(account: Account, force = false): Promise<void> {
     }
     const client = dingtalkPersonalClient();
     const status = await client.authStatus({ force });
-    if (!status.authenticated || !scopedDingtalkReady() || config.identity.dingtalk.receive === false
-      || config.identity.dingtalk.eventKinds.length === 0) return stopStream(account);
+    if (!status.authenticated || !scopedDingtalkReady()) {
+      account.historyTriggered = false;
+      return stopStream(account);
+    }
     account.startFailed = false;
+    if (config.identity.dingtalk.receive === false
+      || config.identity.dingtalk.eventKinds.length === 0) return stopStream(account);
+    // 登录成功/启动后自动补一次最近 N 小时历史（DINGTALK_HISTORY_BACKFILL_HOURS>0 时），
+    // 与实时事件订阅相互独立；失败只记日志，不影响收信。收信关闭时不自动回填（可用接口手动导）。
+    if (dingtalkHistoryBackfillHours() > 0 && !account.historyTriggered && service) {
+      account.historyTriggered = true;
+      void autoImportDingtalkHistory(service, account.ownerId);
+    }
     if (account.stream) return;
     await client.getSelfOpenDingtalkId().catch(() => undefined);
     if (!service || accounts.get(account.ownerId) !== account || !scopedDingtalkReady()) return;
@@ -134,6 +147,7 @@ export async function logoutDingtalkAccount(): Promise<void> {
   const account = getAccount();
   await serialize(account, async () => {
     await stopStream(account);
+    account.historyTriggered = false;
     await dingtalkPersonalClient().logout();
   });
 }

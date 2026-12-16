@@ -16,6 +16,7 @@ import { webhookRouter, type WebhookRequest } from './routes/webhook';
 import { messagesRouter } from './routes/messages';
 import { feishuOAuthCallbackRouter, feishuOAuthRouter } from './routes/feishuOAuth';
 import { dingtalkPersonalRouter } from './routes/dingtalkPersonal';
+import { dingtalkHistoryRouter } from './routes/dingtalkHistory';
 import { onboardingRouter } from './routes/onboarding';
 import { wechatPullRouter } from './routes/wechatPull';
 import { wechatAgentAgentRouter, wechatAgentMeRouter } from './routes/wechatAgent';
@@ -147,6 +148,7 @@ export function createApp(svc: MessageService, options: CreateAppOptions = {}) {
   if (!accountIsolationEnabled()) app.use(['/api/feishu', '/api/dingtalk/personal', '/api/mail/accounts'], apiAuth, ownerOnly(svc));
   app.use('/api', apiAuth, feishuOAuthRouter(svc)); // Bearer 鉴权：发起飞书用户授权 / 保存应用凭据
   app.use('/api', apiAuth, dingtalkPersonalRouter()); // Bearer 鉴权：钉钉本人身份（dws 登录/状态/注销）
+  app.use('/api', apiAuth, dingtalkHistoryRouter(svc)); // Bearer 鉴权：钉钉聊天记录历史回填（只读拉取）
   app.use('/api', apiAuth, onboardingRouter(svc)); // Bearer 鉴权：授权中心/首次使用向导聚合视图
   app.use('/api', apiAuth, mailAccountsRouter(options.mailAccounts)); // Bearer 鉴权：邮箱账号运行时导入（个人版）
   app.use('/api', apiAuth, appConfigRouter(ownerOnly(svc)));

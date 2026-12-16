@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Platform, MsgStatus, type UnifiedMessage } from '@unimsg/shared';
+import { Platform, MsgStatus, type AutoRule, type UnifiedMessage } from '@unimsg/shared';
 import { InMemoryRepository } from '../db/repository';
 import { connectors } from '../connectors/registry';
 import { LlmService, type LlmResult } from './llm';
@@ -708,4 +708,109 @@ test('snooze：设置 / 取消稍后处理，写 trace 并广播 message.updated
   assert.equal(repo.get(message.traceId)!.snoozedUntil, undefined, '取消 = 清空字段');
 
   await assert.rejects(() => svc.snooze('not-exist', '2026-11-23T09:00:00.000Z'), /not found/);
+});
+
+// ---------- 历史回填安全性：不触发自动回复 / AI 云分析 ----------
+
+/** 记录 analyze 调用次数的 LLM：用来证明历史消息不会触发富化。 */
+class CountingLlm extends LlmService {
+  calls = 0;
+  constructor() { super({ mode: 'mock' }); }
+  async analyze(): Promise<LlmResult> {
+    this.calls += 1;
+    return { ok: true, intent: '待办', confidence: 0.9, summary: '摘要', replyDraft: '收到。', source: 'llm' };
+  }
+}
+
+const autoRule: AutoRule = {
+  id: 'rule-history-test', platform: Platform.FEISHU, keyword: '', replyText: '自动回复：已收到',
+  priority: 0, enabled: true, hitCount: 0, createdAt: new Date().toISOString(),
+};
+
+/** 假自动回复端口：记录 match / recordHit 是否被调用。 */
+function spyAutoReply() {
+  const port = {
+    matchCalls: 0,
+    recordHitCalls: 0,
+    match(_platform: Platform, _text: string): AutoRule | undefined {
+      port.matchCalls += 1;
+      return autoRule;
+    },
+    recordHit(_id: string): AutoRule | undefined {
+      port.recordHitCalls += 1;
+      return { ...autoRule, hitCount: 1 };
+    },
+  };
+  return port;
+}
+
+function historyIncoming(overrides: Partial<UnifiedMessage> = {}): UnifiedMessage {
+  const now = new Date().toISOString();
+  return {
+    traceId: 'trace-history-1',
+    platform: Platform.FEISHU,
+    externalId: 'om_history_1',
+    sender: { id: 'ou_peer', name: '对方' },
+    conversation: { id: 'oc_1', type: 'p2p' },
+    type: 'text',
+    body: '能开个发票吗',
+    receivedAs: 'user',
+    direction: 'in',
+    status: MsgStatus.RECEIVED,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+test('ingestUnified：importedHistory 历史消息只入库，不触发自动回复与 AI/OCR 富化', async () => {
+  const repo = new InMemoryRepository();
+  const llm = new CountingLlm();
+  const autoReply = spyAutoReply();
+  const events: string[] = [];
+  const svc = new MessageService(
+    repo, connectors, llm, new OcrService(), new RateLimiter(3, 5), (e) => events.push(e.type), autoReply,
+  );
+
+  const { message } = await svc.ingestUnified(Platform.FEISHU, historyIncoming({ importedHistory: true }));
+  // 富化与自动回复都是异步/后台触发；留一小段时间窗口确认它们确实没有被调用。
+  await wait(100);
+
+  assert.equal(message.importedHistory, true, '历史标记要原样保留在入库消息上');
+  assert.equal(repo.list().length, 1);
+  assert.equal(autoReply.matchCalls, 0, '历史消息不得匹配自动回复规则');
+  assert.equal(autoReply.recordHitCalls, 0, '历史消息不得记自动回复命中');
+  assert.equal(llm.calls, 0, '历史消息不得调用 AI 模型');
+  assert.equal(repo.get(message.traceId)!.intent, undefined, '历史消息不做意图识别');
+  const log = repo.getLoopLog(message.traceId);
+  assert.ok(log.some((e) => e.event === 'received'), '仍走正常 received trace');
+  assert.equal(log.some((e) => e.event === 'auto_reply'), false, '不得写 auto_reply trace');
+  assert.equal(log.some((e) => e.event === 'enrich_failed'), false);
+  const history = log.find((e) => e.event === 'history_import');
+  assert.ok(history, '非微信历史导入应写 history_import trace');
+  assert.match(history!.detail ?? '', /不触发自动回复或自动云端分析/);
+  assert.equal(events.filter((t) => t === 'message.received').length, 1);
+});
+
+test('ingestUnified：普通消息（非 importedHistory）仍触发自动回复与富化', async () => {
+  const repo = new InMemoryRepository();
+  const llm = new CountingLlm();
+  const autoReply = spyAutoReply();
+  const svc = new MessageService(
+    repo, connectors, llm, new OcrService(), new RateLimiter(3, 5), () => {}, autoReply,
+  );
+
+  const { message } = await svc.ingestUnified(
+    Platform.FEISHU,
+    historyIncoming({ traceId: 'trace-normal-1', externalId: 'om_normal_1' }),
+  );
+  await waitFor(() => repo.get(message.traceId)?.intent === '待办');
+
+  assert.equal(autoReply.matchCalls, 1, '普通消息仍要匹配自动回复规则');
+  assert.equal(autoReply.recordHitCalls, 1, '命中后仍要记自动回复命中');
+  assert.ok(llm.calls >= 1, '普通消息仍要做 AI 富化');
+  assert.equal(repo.get(message.traceId)!.intentSource, 'llm');
+  const events = repo.getLoopLog(message.traceId).map((e) => e.event);
+  assert.ok(events.includes('auto_reply'), '普通消息命中规则后仍写 auto_reply trace');
+  assert.equal(events.includes('history_import'), false, '普通消息不得被误标为历史导入');
 });

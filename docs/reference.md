@@ -400,6 +400,8 @@ LinkHub 的账号只回答一个问题：**这台机器上「我是谁」**。�
 | `DINGTALK_IDENTITY` | 钉钉身份策略：`auto`（默认，dws 已登录就用本人，否则机器人）/ `bot` / `user`（未登录显式报错） |
 | `DINGTALK_USER_RECEIVE` | 钉钉本人接收开关：`auto` / `true` / `false` |
 | `DINGTALK_USER_EVENT_KINDS` | 钉钉个人事件订阅范围（逗号分隔）：`all-direct`（全部单聊，默认）、`at-me`（@我，默认）、`all-group`（全部群消息，量大默认不开）；**`group` / `sender` 暂不支持**（需要 dws 目标参数，本期不做），配了会被**忽略并在启动日志告警**、回退默认范围，不会导致重启 |
+| `DINGTALK_HISTORY_BACKFILL_HOURS` | 钉钉历史回填：启动/登录成功后自动用 dws 拉取最近 N 小时（1–720，默认 `0` 关闭）的会话记录；只导别人发来的消息，不触发自动回复/AI。见 [history-import.md](history-import.md) |
+| `DINGTALK_HISTORY_MAX_ITEMS` | 钉钉历史回填单会话最多拉取条数（默认 `2000`，最大 `5000`） |
 | `DWS_BIN` | dws 可执行文件（默认 `dws`，在 PATH 中）；可带参数，如 `node scripts/fake-dws.mjs`（离线演示 / 测试） |
 | `DWS_PROFILE` | 指定 dws 登录档案（多账号时用，一般留空） |
 | `DWS_AUTH_TIMEOUT_MS` / `DWS_SEND_TIMEOUT_MS` | dws 登录 / 发送命令超时（毫秒，默认 `15000` / `30000`） |

@@ -439,6 +439,12 @@ export class MessageService {
         : '手动导入微信记录，不触发自动回复或自动云端分析。');
       return { message: received, duplicate: false };
     }
+    // 历史导入（任何平台，例如飞书首次回填 N 小时）：只入库存档，
+    // 不触发自动回复，也不花 AI/OCR 云调用；普通增量消息仍走下面的流程。
+    if (incoming.importedHistory) {
+      writeTrace(this.repo, incoming, 'history_import', '历史消息导入：不触发自动回复或自动云端分析。');
+      return { message: received, duplicate: false };
+    }
     if (incoming.desktop) {
       writeTrace(this.repo, incoming, incoming.direction === 'out' ? 'desktop_confirmed' : 'desktop_selected',
         incoming.direction === 'out' ? '由用户在原客户端发送后自行确认，无平台回执。' : '用户在桌面客户端选择并确认收录。仅本机处理。');

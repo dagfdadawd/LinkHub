@@ -38,6 +38,7 @@ import { resetDirectoryCache } from './services/contactDirectory';
 import { accountIsolationEnabled, platformAccountOwner } from './services/platformAccountIsolation';
 import { startDingtalkAccounts, stopDingtalkAccounts } from './services/dingtalkAccounts';
 import { reconcileFeishuAccounts, stopAllFeishuAccounts } from './services/feishuAccounts';
+import { autoImportDingtalkHistory } from './services/dingtalkHistory';
 import { usableIsolatedMail } from './services/isolatedMailAccounts';
 
 const isolated = accountIsolationEnabled();
@@ -310,6 +311,8 @@ if (identityChannels) void (async () => {
   for (const line of identityStartupLines()) console.log(line);
   // ① 启动 warm 之后对齐一次
   await identityChannels.reconcile();
+  // 钉钉历史回填（DINGTALK_HISTORY_BACKFILL_HOURS>0 时）：启动后自动补最近 N 小时，不阻塞启动
+  void autoImportDingtalkHistory(svc);
   // 登录子进程结束（通常是浏览器授权成功）→ 若尚无机器人凭据且身份策略为 auto，
   // 自动热应用「仅本人身份」（未完成授权/未登录则什么都不改），再对齐接收通道
   dingtalkPersonalClient().setLoginFinishedHandler(() => {
@@ -317,6 +320,8 @@ if (identityChannels) void (async () => {
     void (async () => {
       await maybeAutoEnableDingtalkPersonalIdentity('dws 登录会话结束').catch(() => undefined);
       reconcileIdentityChannels('钉钉登录会话结束');
+      // 登录成功后再补一次历史（首次启动时 dws 可能还没登录）
+      void autoImportDingtalkHistory(svc);
     })();
   });
   // ⑥ 兜底定时 reconcile（unref：不阻塞进程退出）

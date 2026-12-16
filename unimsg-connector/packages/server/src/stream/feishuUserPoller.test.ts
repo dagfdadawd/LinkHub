@@ -97,6 +97,7 @@ test('planChatPolling：首轮只立基线；已知会话拉增量；受 chatLim
   assert.deepEqual(plan.baseline.map((c) => c.chatId), ['oc_a']);
   assert.deepEqual(plan.fetch.map((f) => f.chat.chatId), ['oc_b']);
   assert.equal(plan.fetch[0]!.sinceMs, 1000);
+  assert.equal(plan.fetch[0]!.backfill, false, '已有水位的增量项不是回填');
 });
 
 test('planChatPolling：回溯模式从 N 小时前拉；chatLimit 按最久未检查优先', () => {
@@ -105,12 +106,26 @@ test('planChatPolling：回溯模式从 N 小时前拉；chatLimit 按最久未�
   assert.equal(plan.baseline.length, 0);
   assert.equal(plan.fetch.length, 1);
   assert.equal(plan.fetch[0]!.sinceMs, now - 24 * 3600_000);
+  assert.equal(plan.fetch[0]!.backfill, true, '无水位且 backfillHours>0 的回溯项标记 backfill');
 
   const busy = emptyState();
   busy.chats.oc_a = now - 1000;
   busy.chats.oc_b = now - 9000;
   const pick = planChatPolling([chatA, chatB], busy, { now, chatLimit: 1, backfillHours: 0 });
   assert.equal(pick.fetch[0]!.chat.chatId, 'oc_b', '最久没检查的会话优先');
+  assert.equal(pick.fetch[0]!.backfill, false);
+});
+
+test('planChatPolling：同一轮回填项 backfill=true，已有水位的增量项 backfill=false', () => {
+  const now = 48 * 3600_000;
+  const state = emptyState();
+  state.chats.oc_b = now - 1000;
+  const plan = planChatPolling([chatA, chatB], state, { now, chatLimit: 10, backfillHours: 24 });
+  assert.equal(plan.baseline.length, 0);
+  assert.deepEqual(plan.fetch.map((f) => [f.chat.chatId, f.backfill]), [
+    ['oc_a', true],
+    ['oc_b', false],
+  ]);
 });
 
 test('多会话轮转时安静群不会占满名额，新联系人首句可入库', async () => {
@@ -260,6 +275,59 @@ test('pollFeishuUserOnce：水位内的消息算「已见过」直接跳过，�
   assert.equal(second.alreadySeen, 2);
   assert.equal(second.added, 0);
   assert.equal(ingested2.length, 0, '不重复 ingest → 不写 redelivered trace、不触发全量落盘');
+});
+
+test('pollFeishuUserOnce：回填消息带 importedHistory，已有水位的增量消息不带', async () => {
+  const now = 48 * 3600_000;
+  const state = emptyState();
+  const ingested: UnifiedMessage[] = [];
+  await pollFeishuUserOnce({
+    state,
+    getToken: async () => 'u-token',
+    ingest: async (msg) => {
+      ingested.push(msg);
+      return { duplicate: false };
+    },
+    fetchChats: (async () => ({ chats: [chatA], pages: 1, truncated: false })) as any,
+    // 首次回填：无水位 + backfillHours>0 → 拉回的两条历史消息都应打标
+    fetchMessages: (async () => ({
+      messages: [
+        rawMsg('om_hist_1', now - 2 * 3600_000),
+        rawMsg('om_hist_2', now - 1 * 3600_000),
+      ],
+      pages: 1,
+    })) as any,
+    getSelfInfo: async () => ({ openId: 'ou_self' }),
+    now: () => now,
+    chatLimit: 10,
+    backfillHours: 24,
+  });
+  assert.equal(ingested.length, 2);
+  assert.ok(ingested.every((m) => m.importedHistory === true), '回填批次拉回的消息必须带 importedHistory');
+  const watermark = state.chats.oc_a!;
+  assert.equal(watermark, now - 1 * 3600_000);
+
+  const incremental: UnifiedMessage[] = [];
+  await pollFeishuUserOnce({
+    state,
+    getToken: async () => 'u-token',
+    ingest: async (msg) => {
+      incremental.push(msg);
+      return { duplicate: false };
+    },
+    fetchChats: (async () => ({ chats: [chatA], pages: 1, truncated: false })) as any,
+    fetchMessages: (async () => ({
+      messages: [rawMsg('om_new_1', watermark + 1000)],
+      pages: 1,
+    })) as any,
+    getSelfInfo: async () => ({ openId: 'ou_self' }),
+    now: () => now + 60_000,
+    chatLimit: 10,
+    backfillHours: 24,
+  });
+  assert.equal(incremental.length, 1);
+  assert.equal(incremental[0]!.externalId, 'om_new_1');
+  assert.equal(incremental[0]!.importedHistory, undefined, '已有水位的增量消息不得标记 importedHistory');
 });
 
 test('pollFeishuUserOnce：权限错误 → 抛错并把中文修复提示写进身份 hint', async () => {

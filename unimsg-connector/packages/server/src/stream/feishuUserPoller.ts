@@ -152,8 +152,12 @@ export function saveUserReceiveState(file: string, state: FeishuUserReceiveState
 export interface ChatPollPlan {
   /** 首轮需要「立基线」的会话：只记当前时间为水位，不拉历史 */
   baseline: FeishuChat[];
-  /** 需要拉增量的会话（按最久未检查优先，数量受 chatLimit 限制） */
-  fetch: { chat: FeishuChat; sinceMs: number }[];
+  /**
+   * 需要拉取消息的会话（按最久未检查优先，数量受 chatLimit 限制）。
+   * `backfill=true`：该会话没有水位且 backfillHours>0，本批是从 now-N 小时回溯的历史；
+   * 调用方据此给消息打 `importedHistory`，不触发自动回复/AI 云分析。
+   */
+  fetch: { chat: FeishuChat; sinceMs: number; backfill: boolean }[];
 }
 
 /**
@@ -169,13 +173,13 @@ export function planChatPolling(
 ): ChatPollPlan {
   const now = opts.now;
   const baseline: FeishuChat[] = [];
-  const candidates: { chat: FeishuChat; sinceMs: number; known: boolean }[] = [];
+  const candidates: { chat: FeishuChat; sinceMs: number; backfill: boolean }[] = [];
   for (const chat of chats) {
     const mark = state.chats[chat.chatId];
     if (typeof mark === 'number' && mark > 0) {
-      candidates.push({ chat, sinceMs: mark, known: true });
+      candidates.push({ chat, sinceMs: mark, backfill: false });
     } else if (opts.backfillHours > 0) {
-      candidates.push({ chat, sinceMs: now - opts.backfillHours * 3600_000, known: true });
+      candidates.push({ chat, sinceMs: now - opts.backfillHours * 3600_000, backfill: true });
     } else {
       baseline.push(chat);
     }
@@ -189,7 +193,7 @@ export function planChatPolling(
     (state.checkedAt?.[a.chat.chatId] ?? 0) - (state.checkedAt?.[b.chat.chatId] ?? 0)
     || a.sinceMs - b.sinceMs || a.chat.chatId.localeCompare(b.chat.chatId));
   const remaining = Math.max(0, opts.chatLimit - baselinePicked.length);
-  const fetch = candidates.slice(0, remaining).map((c) => ({ chat: c.chat, sinceMs: c.sinceMs }));
+  const fetch = candidates.slice(0, remaining).map((c) => ({ chat: c.chat, sinceMs: c.sinceMs, backfill: c.backfill }));
   return { baseline: baselinePicked, fetch };
 }
 
@@ -317,6 +321,9 @@ export async function pollFeishuUserOnce(deps: PollUserOnceDeps): Promise<PollUs
           if (Number.isFinite(t) && t > maxMark) maxMark = t;
           continue;
         }
+        // 回溯批次是历史消息：打标后入库会跳过自动回复与 AI/OCR 云分析；
+        // 已有水位的增量批次保持原样。
+        if (item.backfill) msg.importedHistory = true;
         const r = await deps.ingest(msg);
         if (r.duplicate) result.duplicates += 1;
         else {
