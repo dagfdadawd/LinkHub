@@ -173,6 +173,34 @@ export interface FeishuOAuthStart {
   redirectUri?: string;
 }
 
+/** 手动回填飞书历史记录（最近 N 天）的结果摘要 */
+export interface FeishuHistoryImportResult {
+  days: number;
+  hours: number;
+  conversations: number;
+  fetchedMessages: number;
+  added: number;
+  duplicates: number;
+  skipped: number;
+  failedConversations: number;
+  durationMs: number;
+  errors: string[];
+}
+
+/** 手动回填钉钉历史记录的结果摘要 */
+export interface DingtalkHistoryImportResult {
+  ownerId?: string;
+  hours: number;
+  conversations: number;
+  fetchedMessages: number;
+  added: number;
+  duplicates: number;
+  skipped: number;
+  failedConversations: number;
+  durationMs: number;
+  errors: string[];
+}
+
 /** 钉钉登录方式：auto=后端决定（优先浏览器 loopback，失败回退设备码）；browser=本机浏览器；device=远程/无浏览器设备码 */
 export type DingtalkLoginMode = 'auto' | 'browser' | 'device';
 
@@ -634,6 +662,10 @@ export interface MessageApi {
   feishuReadiness?(): Promise<import('@unimsg/shared').FeishuReadiness>;
   feishuAppStatus?(): Promise<{ configured: boolean; appId: string; hasSecret: boolean; redirectUri: string }>;
   feishuAppSave?(input: { appId: string; appSecret: string }): Promise<{ configured: boolean; appId: string; hasSecret: boolean; redirectUri: string }>;
+  /** 手动回填飞书最近 N 天历史消息（只导本人可见、别人发来的；不会自动回复/花 AI 分析） */
+  feishuHistoryImport?(input: { days: number }): Promise<FeishuHistoryImportResult>;
+  /** 手动回填钉钉最近 N 天历史消息（只导本人可见、别人发来的；不会自动回复/花 AI 分析） */
+  dingtalkHistoryImport?(input: { hours: number }): Promise<DingtalkHistoryImportResult>;
   wechatAgentMe?(): Promise<{ token: string; online: boolean; pending: number }>;
   feishuOAuthStart(): Promise<FeishuOAuthStart>;
   /**

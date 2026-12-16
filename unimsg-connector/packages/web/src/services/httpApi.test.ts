@@ -452,6 +452,28 @@ describe('HttpApi', () => {
     expect(init.method).toBe('POST');
   });
 
+  it('历史导入：飞书传 days、钉钉传 hours，POST 到各自接口并解包 data', async () => {
+    const fn = mockFetch(
+      jsonResponse({ ok: true, data: { days: 7, hours: 168, conversations: 1, fetchedMessages: 2, added: 1, duplicates: 1, skipped: 0, failedConversations: 0, durationMs: 5, errors: [] } }),
+      jsonResponse({ ok: true, data: { hours: 720, conversations: 1, fetchedMessages: 2, added: 2, duplicates: 0, skipped: 0, failedConversations: 0, durationMs: 5, errors: [] } }),
+    );
+    const api = new HttpApi(BASE, TOKEN);
+
+    const f = await api.feishuHistoryImport({ days: 7 });
+    const d = await api.dingtalkHistoryImport({ hours: 720 });
+
+    expect(f.added).toBe(1);
+    expect(d.added).toBe(2);
+    const [fUrl, fInit] = callArgs(fn, 0);
+    const [dUrl, dInit] = callArgs(fn, 1);
+    expect(fUrl).toBe(`${BASE}/api/feishu/history-import`);
+    expect(fInit.method).toBe('POST');
+    expect(JSON.parse(String(fInit.body))).toEqual({ days: 7 });
+    expect(dUrl).toBe(`${BASE}/api/dingtalk/personal/history-import`);
+    expect(dInit.method).toBe('POST');
+    expect(JSON.parse(String(dInit.body))).toEqual({ hours: 720 });
+  });
+
   it('accounts：原样透传 identity 身份视图（前端只渲染，不自行猜测）', async () => {
     mockFetch(jsonResponse({
       ok: true,

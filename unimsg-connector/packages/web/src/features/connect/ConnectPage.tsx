@@ -54,6 +54,7 @@ import { PersonalIdentityModal } from '../accounts/PersonalIdentityModal';
 import { FeishuOAuthHelp } from '../accounts/FeishuOAuthHelp';
 import { useFeishuOAuth } from '../accounts/useFeishuOAuth';
 import { MailAccountForm } from './MailAccountForm';
+import { HistoryImportPanel } from './HistoryImportPanel';
 import { mailProviderLabel } from './mailProviders';
 import { AppConfigModal } from './AppConfigModal';
 import { RestartNotice } from './RestartNotice';
@@ -911,6 +912,12 @@ function ConnectSetup({ owner }: { owner: boolean }) {
               canCheckFeishu={!state.demoMode && Boolean(services.api.feishuReadiness)}
               onRefresh={mainActions.some((a) => a.id.endsWith('-status')) ? undefined : refreshAll}
             />
+            {(step.id === 'feishu' || step.id === 'dingtalk') && ready && (
+              <HistoryImportPanel
+                platform={step.id === 'feishu' ? 'feishu' : 'dingtalk'}
+                onDone={() => void load(true)}
+              />
+            )}
             {wechat && !blocked && (
               <Button size="small" type="primary" onClick={() => openAppConfig('wechat')}>
                 {ready ? '管理微信' : '连接微信'}

@@ -35,13 +35,26 @@ const hoisted = vi.hoisted(() => {
     wechatBridgeStatus: vi.fn(async () => ({ bridge: { reachable: false } })),
     mailAccountVerify: vi.fn(),
   };
-  return { state, store, authStatus: vi.fn() };
+  return {
+    state, store, authStatus: vi.fn(),
+    feishuHistoryImport: vi.fn(),
+    dingtalkHistoryImport: vi.fn(),
+  };
 });
 
 vi.mock('../../hooks/useAppState', () => ({
   useAppState: () => hoisted.state,
 }));
-vi.mock('../../store', () => ({ store: hoisted.store, services: { api: { authStatus: hoisted.authStatus } } }));
+vi.mock('../../store', () => ({
+  store: hoisted.store,
+  services: {
+    api: {
+      authStatus: hoisted.authStatus,
+      feishuHistoryImport: hoisted.feishuHistoryImport,
+      dingtalkHistoryImport: hoisted.dingtalkHistoryImport,
+    },
+  },
+}));
 
 import { ConnectPage } from './ConnectPage';
 import {
@@ -369,6 +382,41 @@ describe('连接账号页（授权中心）渲染', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /刷新状态/ }));
     await waitFor(() => expect(hoisted.store.refreshOnboarding).toHaveBeenCalledTimes(2));
+  });
+
+  it('已连接的飞书、钉钉卡片可自助导入最近 7 天 / 30 天历史记录', async () => {
+    hoisted.store.refreshOnboarding.mockResolvedValue(onboardingView({
+      steps: [
+        step('feishu', 'ready', { summary: '飞书已连接，消息以你本人身份收发。' }),
+        step('dingtalk', 'ready', { summary: '钉钉已连接，消息以你本人身份收发。' }),
+      ],
+    }));
+    hoisted.feishuHistoryImport.mockResolvedValue({
+      days: 7, hours: 168, conversations: 2, fetchedMessages: 10, added: 4,
+      duplicates: 3, skipped: 3, failedConversations: 0, durationMs: 80, errors: [],
+    });
+    hoisted.dingtalkHistoryImport.mockResolvedValue({
+      hours: 720, conversations: 3, fetchedMessages: 20, added: 6,
+      duplicates: 10, skipped: 4, failedConversations: 1, durationMs: 90, errors: ['读取会话失败'],
+    });
+    renderPage();
+
+    const feishu = await showSetup('feishu');
+    const feishuPanel = await within(feishu).findByTestId('history-import-feishu');
+    expect(within(feishuPanel).getByText(/只导别人发来的，历史消息不会自动回复/)).toBeInTheDocument();
+    fireEvent.click(within(feishuPanel).getByRole('button', { name: '导入最近 7 天' }));
+    await waitFor(() => expect(hoisted.feishuHistoryImport).toHaveBeenCalledWith({ days: 7 }));
+    expect(await within(feishuPanel).findByRole('status'))
+      .toHaveTextContent('最近 7 天新入库 4 条，重复 3 条，跳过 3 条');
+    fireEvent.click(within(feishuPanel).getByRole('button', { name: '导入最近 30 天' }));
+    await waitFor(() => expect(hoisted.feishuHistoryImport).toHaveBeenLastCalledWith({ days: 30 }));
+
+    const dingtalk = await showSetup('dingtalk');
+    const dingtalkPanel = await within(dingtalk).findByTestId('history-import-dingtalk');
+    fireEvent.click(within(dingtalkPanel).getByRole('button', { name: '导入最近 30 天' }));
+    await waitFor(() => expect(hoisted.dingtalkHistoryImport).toHaveBeenCalledWith({ hours: 720 }));
+    expect(await within(dingtalkPanel).findByRole('status'))
+      .toHaveTextContent('最近 30 天新入库 6 条，重复 10 条，跳过 4 条，1 个会话没拉成功');
   });
 
   it('邮箱账号列表：脱敏地址 + 来源标签；只有本地账号可删除', async () => {

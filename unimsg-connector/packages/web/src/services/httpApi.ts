@@ -30,9 +30,11 @@ import type {
   ContactDirectory,
   DoctorReport,
   PublicUser,
+  DingtalkHistoryImportResult,
   DingtalkLoginOptions,
   DingtalkLoginStart,
   DingtalkPersonalStatus,
+  FeishuHistoryImportResult,
   FeishuOAuthStart,
   HealthInfo,
   InjectPlatform,
@@ -480,6 +482,25 @@ export class HttpApi implements MessageApi {
 
   async dingtalkPersonalLogout(): Promise<void> {
     await this.request('/api/dingtalk/personal/logout', { method: 'POST', body: '{}' });
+  }
+
+  async feishuHistoryImport(input: { days: number }): Promise<FeishuHistoryImportResult> {
+    // 30 天历史可能要拉很多会话/分页，单独放宽超时；后端已按账号范围处理历史消息标记与去重。
+    const r = await this.request<{ data: FeishuHistoryImportResult }>(
+      '/api/feishu/history-import',
+      { method: 'POST', body: JSON.stringify(input) },
+      { timeoutMs: 180_000 },
+    );
+    return r.data;
+  }
+
+  async dingtalkHistoryImport(input: { hours: number }): Promise<DingtalkHistoryImportResult> {
+    const r = await this.request<{ data: DingtalkHistoryImportResult }>(
+      '/api/dingtalk/personal/history-import',
+      { method: 'POST', body: JSON.stringify(input) },
+      { timeoutMs: 180_000 },
+    );
+    return r.data;
   }
 
   async onboarding(): Promise<OnboardingView> {
