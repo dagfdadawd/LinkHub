@@ -171,7 +171,7 @@ describe('平台开通指引：本人连接、恢复和权限边界', () => {
     expect(screen.getByRole('link', { name: /网易邮箱开通图解/ }).getAttribute('href')).toContain('help.mail.126.com');
     // 本机档仍保留 QQ/网易的详细设置路径说明。
     rerender(<PlatformSetupGuide step={step('mail')} isolated={false} dwsAvailable />);
-    expect(screen.getByText(/左侧「账号与安全」→「安全设置」/)).toHaveTextContent('IMAP/SMTP');
+    expect(screen.getByText(/「账号与安全」→「安全设置」/)).toHaveTextContent('POP3/IMAP/SMTP');
     expect(screen.getByText(/已开不用关/)).toHaveTextContent('生成授权码');
     expect(screen.getByText(/收信和发信都通过后/)).toHaveTextContent('保存账号');
     expect(screen.getByRole('link', { name: /开通图解/ })).toHaveAttribute('href', 'https://help.mail.qq.com/detail/106/985');

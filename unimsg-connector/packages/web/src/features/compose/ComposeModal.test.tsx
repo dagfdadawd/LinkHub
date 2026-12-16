@@ -195,7 +195,7 @@ describe('ComposeModal（统一入口主动发送）', () => {
     expect(screen.getByTestId('compose-send')).toBeEnabled();
 
     fireEvent.click(screen.getByRole('radio', { name: '群聊' }));
-    expect(screen.getByText('请选择收件人')).toBeInTheDocument();
+    expect(document.querySelector('.compose-footer__recipient')?.textContent).toBe('');
     expect(screen.getByText('选择群聊')).toBeInTheDocument();
     expect(screen.getByLabelText('发送文本')).toHaveValue('请查收周报');
     expect(screen.getByTestId('compose-send')).toBeDisabled();
@@ -298,7 +298,7 @@ describe('ComposeModal（统一入口主动发送）', () => {
     expect(screen.queryByRole('button', { name: /小陈/ })).not.toBeInTheDocument();
     expect(screen.getByText('未找到符合条件的联系人。')).toBeInTheDocument();
     fireEvent.change(input, { target: { value: '' } });
-    expect(screen.getByText('请选择收件人')).toBeVisible();
+    expect(document.querySelector('.compose-footer__recipient')?.textContent).toBe('');
     expect(screen.getByTestId('compose-send')).toBeDisabled();
     expect(compose).not.toHaveBeenCalled();
   });

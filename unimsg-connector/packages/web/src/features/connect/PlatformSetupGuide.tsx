@@ -96,7 +96,7 @@ function mailGuide(step: OnboardingStep, isolated: boolean): Guide {
     steps: [
       ...(unverified ? ['先验证已保存的账号，不用重复添加。测试只会登录，不会发邮件。验证失败再按下面的步骤检查授权码。'] : []),
       '先点「添加邮箱账号」，选择你的服务商。选好后会显示对应的网页版入口、按键名称和设置路径。',
-      `QQ：网页右上点「设置」，再点${QQ_MAIL_AUTH_PATH}。`,
+      `QQ：打开网页版，${QQ_MAIL_AUTH_PATH}。`,
       '没开服务先点「开启服务」；已开不用关，直接点「生成授权码」，按 QQ 邮箱提示验证身份。',
       `网易 163／126／yeah：点${NETEASE_MAIL_AUTH_PATH}，开通 IMAP/SMTP；已开通就点「新增授权密码」。`,
       '回到 LinkHub 表单填完整邮箱地址和授权码，不用输入邮箱登录密码。',

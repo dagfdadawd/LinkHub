@@ -11,12 +11,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Dayjs } from 'dayjs';
 import { isSimulatedMessage } from '@unimsg/shared';
-import { Alert, App as AntApp, Button, Checkbox, Input, Modal, Radio, Select, Space, Tag } from 'antd';
+import { App as AntApp, Button, Checkbox, Input, Modal, Radio, Select, Space, Tag } from 'antd';
 import { CheckSquareOutlined, PaperClipOutlined, SearchOutlined, SendOutlined, UploadOutlined } from '@ant-design/icons';
 import { FILE_LIMITS, Platform, TODO_TITLE_MAX } from '../../types';
 import type { ComposeRequest, IdentityRole, SendCapabilities } from '../../types';
 import type { AccountInfo, ContactDirectory, MailAccountInfo } from '../../services/api';
-import { PLATFORM_META, formatRelative, platformMeta } from '../../utils/format';
+import { PLATFORM_META, formatRelative } from '../../utils/format';
 import { buildConversations } from '../../utils/conversations';
 import { UserOutlined } from '@ant-design/icons';
 import { useAppState } from '../../hooks/useAppState';

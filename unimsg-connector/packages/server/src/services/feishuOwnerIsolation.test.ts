@@ -202,9 +202,8 @@ test('隔离档：listAccounts / sendCapabilities / 发送守卫随账号就绪�
   // A：已授权 → 飞书真实可用
   const a = feishuAccount(OWNER_A);
   assert.deepEqual(a.accounts.map((account) => account.platform), [
-    Platform.DINGTALK, Platform.MAIL, Platform.FEISHU,
+    Platform.DINGTALK, Platform.FEISHU, Platform.WECHAT, Platform.MAIL,
   ]);
-  assert.equal(a.accounts.some((account) => account.platform === Platform.WECHAT), false);
   assert.equal(a.ready, true);
   assert.equal(a.feishu.configured, true);
   assert.equal(a.feishu.mode, 'real');
@@ -219,7 +218,7 @@ test('隔离档：listAccounts / sendCapabilities / 发送守卫随账号就绪�
   assert.equal(a.real, true);
   assert.equal(a.mock, false);
   assert.deepEqual(a.capabilities.map((cap) => cap.platform), [
-    Platform.DINGTALK, Platform.MAIL, Platform.FEISHU,
+    Platform.DINGTALK, Platform.MAIL, Platform.FEISHU, Platform.WECHAT,
   ]);
   assert.equal(a.capabilities.find((cap) => cap.platform === Platform.FEISHU)?.mode, 'real');
   assert.doesNotMatch(JSON.stringify(a.accounts), /token-a|secret-a/, '账号视图不得下发令牌/密钥');
