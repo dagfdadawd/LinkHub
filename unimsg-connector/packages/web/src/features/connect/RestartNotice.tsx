@@ -47,8 +47,8 @@ export function RestartNotice({
         <div className="restart-notice__body">
           <span>
             {detected
-              ? '检测到配置文件在 LinkHub 上次启动后被修改过；当前运行的 LinkHub 还在用启动时读到的配置，重新打开后才会生效。'
-              : '应用凭据只在 LinkHub 启动时读取。桌面版请用菜单「配置 → 重新加载」；开发版请重启后台服务。'}
+              ? '重新打开 LinkHub，回来点「我已重新打开，重新检测」。'
+              : '桌面版点「配置 → 重新加载」。使用网页版，请管理员重启服务后再检测。'}
           </span>
           <span className="restart-notice__row">
             <span>给管理员的重启命令：</span>

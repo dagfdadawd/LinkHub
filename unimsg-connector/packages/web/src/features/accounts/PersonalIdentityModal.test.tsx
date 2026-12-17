@@ -156,12 +156,12 @@ describe('隔离部署仅用本人设备码', () => {
   it('换号不显示初次授权的自动完成提示，明确要求刷新并核对新账号', async () => {
     vi.spyOn(store, 'dingtalkPersonalLogin').mockResolvedValue(deviceStart());
     renderModal({ deviceOnly: true, identity: linkedIdentity() });
-    expect(screen.getByTestId('dingtalk-self-test')).toHaveTextContent('接收还没就绪');
+    expect(screen.getByTestId('dingtalk-self-test')).toHaveTextContent('若收不到消息');
     fireEvent.click(screen.getByRole('button', { name: /重新登录（换账号）/ }));
     fireEvent.click(await screen.findByTestId('login-device'));
     const steps = await screen.findByTestId('device-login-steps');
     expect(steps).toHaveTextContent('确认显示的是新账号');
-    expect(screen.queryByText(/正在自动检测登录状态/)).toBeNull();
+    expect(screen.queryByText(/正在等待钉钉确认/)).toBeNull();
   });
 
   it('设备码缺链接时只提示恢复操作，不展示无法完成的步骤', async () => {
@@ -180,7 +180,7 @@ describe('隔离部署仅用本人设备码', () => {
     const login = vi.spyOn(store, 'dingtalkPersonalLogin').mockResolvedValue(deviceStart());
     renderModal({ deviceOnly: true, pollIntervalMs: 60_000 });
     fireEvent.click(await screen.findByRole('button', { name: /生成钉钉授权码/ }));
-    expect(await screen.findByText('确认钉钉本人授权')).toBeInTheDocument();
+    expect(await screen.findByText('在钉钉确认登录')).toBeInTheDocument();
     expect(login).toHaveBeenCalledWith({ mode: 'device' });
     expect(screen.getByTestId('open-auth-url')).toHaveAttribute('href', deviceStart().url);
     expect(screen.getByTestId('open-auth-url')).toHaveAttribute('rel', 'noopener noreferrer');
@@ -193,7 +193,7 @@ describe('隔离部署仅用本人设备码', () => {
     const login = vi.spyOn(store, 'dingtalkPersonalLogin').mockResolvedValue(deviceStart());
     const status = vi.spyOn(store, 'dingtalkPersonalStatus').mockResolvedValue(statusBase({ available: false }));
     const { onRefresh } = renderModal({ deviceOnly: true, pollIntervalMs: 60_000 });
-    expect(await screen.findByText('服务器的钉钉登录工具还没就绪')).toBeInTheDocument();
+    expect(await screen.findByText('请管理员开通钉钉登录')).toBeInTheDocument();
     expect(screen.queryByText(DWS_DOWNLOAD_URL)).toBeNull();
     expect(screen.queryByText(/下载 Windows|DWS_BIN|生成钉钉授权码/)).toBeNull();
     status.mockResolvedValue(statusBase());
@@ -207,7 +207,7 @@ describe('隔离部署仅用本人设备码', () => {
     vi.spyOn(store, 'dingtalkPersonalStatus').mockRejectedValue(new ApiError('只有「主人账号」能改。', 403));
     renderModal({ deviceOnly: true, pollIntervalMs: 60_000 });
     expect(await screen.findByText('服务器还没有开放个人连接')).toBeInTheDocument();
-    expect(screen.getByText(/核对账号隔离设置/)).toBeInTheDocument();
+    expect(screen.getByText(/请管理员允许你连接个人账号/)).toBeInTheDocument();
     expect(screen.queryByText(/主人账号|切换到这套/)).toBeNull();
   });
 
@@ -218,7 +218,7 @@ describe('隔离部署仅用本人设备码', () => {
     const login = vi.spyOn(store, 'dingtalkPersonalLogin').mockResolvedValue(browserStart());
     renderModal({ deviceOnly: true, pollIntervalMs: 60_000 });
     fireEvent.click(await screen.findByRole('button', { name: /生成钉钉授权码/ }));
-    expect(await screen.findByText(/服务器未能生成钉钉授权码/)).toBeInTheDocument();
+    expect(await screen.findByText(/没能生成钉钉授权码/)).toBeInTheDocument();
     expect(login).toHaveBeenCalledWith({ mode: 'device' });
     expect(screen.queryByTestId('login-active-browser')).toBeNull();
     expect(screen.queryByTestId('open-auth-url')).toBeNull();
@@ -245,11 +245,11 @@ describe('PersonalIdentityModal（钉钉本人账号连接引导）', () => {
     });
     const { onRefresh } = renderModal({ identity });
 
-    expect(screen.getByText('这台电脑还没装钉钉官方登录工具')).toBeInTheDocument();
+    expect(screen.getByText('请先安装钉钉登录工具')).toBeInTheDocument();
     expect(screen.getByText(DWS_DOWNLOAD_URL)).toBeInTheDocument();
     expect(screen.getByText(DWS_BIN_EXAMPLE)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /用浏览器登录/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: /使用设备码登录/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /使用授权码登录/ })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /重新检测/ }));
     expect(onRefresh).toHaveBeenCalledTimes(1);
@@ -269,15 +269,15 @@ describe('PersonalIdentityModal（钉钉本人账号连接引导）', () => {
     });
     renderModal({ identity, mockMode: true });
 
-    expect(await screen.findByRole('button', { name: /用浏览器登录（推荐）/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /使用设备码登录/ })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /用浏览器登录/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /使用授权码登录/ })).toBeInTheDocument();
     expect(screen.queryByTestId('personal-only-steps')).toBeNull();
     expect(screen.queryByText(/还差一步/)).toBeNull();
 
     // 关键：没有任何下载地址 / 环境变量写法
     expect(screen.queryByText(DWS_DOWNLOAD_URL)).toBeNull();
     expect(screen.queryByText(DWS_BIN_EXAMPLE)).toBeNull();
-    expect(screen.queryByText('这台电脑还没装钉钉官方登录工具')).toBeNull();
+    expect(screen.queryByText('请先安装钉钉登录工具')).toBeNull();
   });
 
   it('未探测（演示模式）但状态接口确认没装工具：才显示安装引导', async () => {
@@ -289,7 +289,7 @@ describe('PersonalIdentityModal（钉钉本人账号连接引导）', () => {
       hint: '当前钉钉为模拟模式：不会探测 dws',
     });
     renderModal({ identity, mockMode: true });
-    expect(await screen.findByText('这台电脑还没装钉钉官方登录工具')).toBeInTheDocument();
+    expect(await screen.findByText('请先安装钉钉登录工具')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /用浏览器登录/ })).toBeNull();
   });
 
@@ -311,25 +311,25 @@ describe('PersonalIdentityModal（钉钉本人账号连接引导）', () => {
     vi.spyOn(store, 'dingtalkPersonalStatus').mockResolvedValue(statusBase());
     renderModal();
 
-    expect(await screen.findByRole('button', { name: /用浏览器登录（推荐）/ })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /用浏览器登录/ })).toBeInTheDocument();
     expect(
-      screen.getByRole('button', { name: /使用设备码登录（远程\/无浏览器）/ }),
+      screen.getByRole('button', { name: /使用授权码登录/ }),
     ).toBeInTheDocument();
     // 本人登录只引导使用自己的账号，不要求先创建企业应用。
-    expect(screen.getByText(/用本人的钉钉账号登录，不用创建应用/)).toBeInTheDocument();
+    expect(screen.getByText(/请在钉钉官方页面登录/)).toBeInTheDocument();
     expect(screen.queryByText(/机器人通道兜底/)).toBeNull();
     expect(screen.getByText(/不接触你的密码/)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /用浏览器登录（推荐）/ }));
+    fireEvent.click(screen.getByRole('button', { name: /用浏览器登录/ }));
     await waitFor(() => expect(login).toHaveBeenCalledWith({ mode: 'browser' }));
 
     expect(await screen.findByTestId('login-active-browser')).toBeInTheDocument();
     // 评审卡点 2：浏览器模式下给 4 步编号引导，不再把授权链接/终端命令平铺出来
     const steps = screen.getByTestId('browser-login-steps');
-    expect(within(steps).getByText(/如果打开的是开发者后台/)).toBeInTheDocument();
+    expect(within(steps).getByText(/在钉钉页面登录/)).toBeInTheDocument();
     expect(within(steps).getByText(/「同意」/)).toBeInTheDocument();
     expect(within(steps).getByText(/钉钉卡片会刷新/)).toBeInTheDocument();
-    expect(within(steps).getByText(/请让组织管理员允许使用钉钉命令行工具/)).toBeInTheDocument();
+    expect(within(steps).getByText(/组织未开通？点「立即申请」/)).toBeInTheDocument();
     expect(steps).toHaveTextContent('批准后回这里点「重新发起」');
     expect(steps).not.toHaveTextContent('重新获取授权码');
     expect(screen.getByText(/只能在运行 LinkHub 的这台电脑上打开/)).toBeInTheDocument();
@@ -363,7 +363,7 @@ describe('PersonalIdentityModal（钉钉本人账号连接引导）', () => {
     renderModal();
     await flush(10);
 
-    fireEvent.click(screen.getByRole('button', { name: /使用设备码登录（远程\/无浏览器）/ }));
+    fireEvent.click(screen.getByRole('button', { name: /使用授权码登录/ }));
     await flush(10);
     expect(login).toHaveBeenCalledWith({ mode: 'device' });
 
@@ -373,7 +373,7 @@ describe('PersonalIdentityModal（钉钉本人账号连接引导）', () => {
     // 有效期 3 秒，推进 3.5 秒后进入过期态
     await flush(3_500);
     expect(screen.getByText('授权码已过期，请重新获取')).toBeInTheDocument();
-    expect(screen.getByText(/登录流程已过期/)).toBeInTheDocument();
+    expect(screen.getByText(/本次登录已过期/)).toBeInTheDocument();
     expect(screen.getByText(/不要继续使用旧码/)).toBeInTheDocument();
     expect(screen.queryByTestId('open-auth-url')).toBeNull();
     expect(screen.queryByTestId('device-login-steps')).toBeNull();
@@ -418,7 +418,7 @@ describe('PersonalIdentityModal（钉钉本人账号连接引导）', () => {
     );
     renderModal();
 
-    expect(await screen.findByText('没有拿到设备码')).toBeInTheDocument();
+    expect(await screen.findByText('还没收到授权码')).toBeInTheDocument();
     expect(screen.queryByTestId('open-auth-url')).toBeNull();
     expect(screen.queryByTestId('device-login-steps')).toBeNull();
     expect(screen.getByRole('button', { name: /我已登录，刷新状态/ })).toBeInTheDocument();
@@ -442,7 +442,7 @@ describe('PersonalIdentityModal（钉钉本人账号连接引导）', () => {
     const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
     renderModal();
 
-    fireEvent.click(await screen.findByRole('button', { name: /使用设备码登录/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /使用授权码登录/ }));
     expect(await screen.findByTestId('login-active-device')).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('open-auth-url'));
@@ -464,9 +464,9 @@ describe('PersonalIdentityModal（钉钉本人账号连接引导）', () => {
     vi.spyOn(store, 'dingtalkPersonalStatus').mockResolvedValue(statusBase());
     renderModal();
 
-    fireEvent.click(await screen.findByRole('button', { name: /用浏览器登录（推荐）/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /用浏览器登录/ }));
     expect(await screen.findByTestId('login-active-browser')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /改用设备码登录/ }));
+    fireEvent.click(screen.getByRole('button', { name: /改用授权码登录/ }));
 
     await waitFor(() => expect(login).toHaveBeenLastCalledWith({ mode: 'device', force: true }));
     expect(await screen.findByTestId('login-active-device')).toBeInTheDocument();
@@ -493,17 +493,17 @@ describe('PersonalIdentityModal（钉钉本人账号连接引导）', () => {
     expect(screen.getByRole('button', { name: /我已登录，刷新状态/ })).toBeInTheDocument();
   });
 
-  it('已连接本人账号：展示 dws 档案名与注销入口，注销后刷新并关闭', async () => {
+  it('已登录钉钉：展示 dws 档案名与注销入口，注销后刷新并关闭', async () => {
     const logout = vi.spyOn(store, 'dingtalkPersonalLogout').mockResolvedValue();
     const identity = linkedIdentity();
     const { onClose, onRefresh } = renderModal({ identity });
 
-    expect(screen.getByText(/已连接本人账号/)).toBeInTheDocument();
+    expect(screen.getByText(/已登录钉钉/)).toBeInTheDocument();
     expect(screen.getByText('钉钉 · 陈晓')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /重新登录（换账号）/ })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /注\s*销/ }));
-    await screen.findByText('注销钉钉本人身份？');
+    await screen.findByText('退出当前钉钉账号？');
     const confirm = await waitFor(() => {
       const el = document.querySelector('.ant-popconfirm');
       if (!el) throw new Error('popconfirm 未渲染');
@@ -524,8 +524,8 @@ describe('PersonalIdentityModal（钉钉本人账号连接引导）', () => {
     renderModal({ identity: linkedIdentity() });
 
     fireEvent.click(screen.getByRole('button', { name: /重新登录（换账号）/ }));
-    expect(await screen.findByRole('button', { name: /用浏览器登录（推荐）/ })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /用浏览器登录（推荐）/ }));
+    expect(await screen.findByRole('button', { name: /用浏览器登录/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /用浏览器登录/ }));
     await waitFor(() => expect(login).toHaveBeenCalledWith({ mode: 'browser' }));
   });
 
@@ -539,18 +539,18 @@ describe('PersonalIdentityModal（钉钉本人账号连接引导）', () => {
     vi.spyOn(store, 'dingtalkPersonalStatus').mockResolvedValue(statusBase());
     renderModal();
 
-    fireEvent.click(await screen.findByRole('button', { name: /用浏览器登录（推荐）/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /用浏览器登录/ }));
 
-    expect(await screen.findByText('拉起登录失败')).toBeInTheDocument();
+    expect(await screen.findByText('无法启动钉钉登录')).toBeInTheDocument();
     expect(screen.getByText(/当前 dws 版本不支持该登录方式/)).toBeInTheDocument();
   });
 
   it('平台 Mock 模式：允许先登录本人账号，并如实提示登录后还需启用「仅用本人身份」（P1-1）', async () => {
     vi.spyOn(store, 'dingtalkPersonalStatus').mockResolvedValue(statusBase());
     renderModal({ mockMode: true });
-    expect(await screen.findByText(/钉钉当前是演示模式：可以先登录本人账号/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /用浏览器登录（推荐）/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /使用设备码登录（远程\/无浏览器）/ })).toBeInTheDocument();
+    expect(await screen.findByText(/正在演示，请先登录钉钉/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /用浏览器登录/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /使用授权码登录/ })).toBeInTheDocument();
   });
 
   it('打开时识别 LinkHub 主人账号限制，不再展示无效的授权方式', async () => {
@@ -560,7 +560,7 @@ describe('PersonalIdentityModal（钉钉本人账号连接引导）', () => {
 
     expect(await screen.findByText('需要 LinkHub 主人账号')).toBeInTheDocument();
     expect(screen.getByText(/请切换到这套 LinkHub 的主人账号/)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /用浏览器登录|使用设备码登录/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /用浏览器登录|使用授权码登录/ })).toBeNull();
     expect(login).not.toHaveBeenCalled();
   });
 
@@ -568,9 +568,9 @@ describe('PersonalIdentityModal（钉钉本人账号连接引导）', () => {
     vi.spyOn(store, 'dingtalkPersonalStatus').mockResolvedValue(statusBase());
     vi.spyOn(store, 'dingtalkPersonalLogin').mockRejectedValue(new ApiError('只有「主人账号」能改。', 403));
     renderModal();
-    fireEvent.click(await screen.findByRole('button', { name: /使用设备码登录/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /使用授权码登录/ }));
     expect(await screen.findByText('需要 LinkHub 主人账号')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /使用设备码登录/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /使用授权码登录/ })).toBeNull();
   });
 
   it('后端未返回身份状态：给出刷新按钮，不假装已连接', () => {

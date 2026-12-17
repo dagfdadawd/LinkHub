@@ -115,16 +115,13 @@ export function clearFeishuOAuthPending(storage: OAuthStorage | undefined): void
 export const FEISHU_OPEN_PLATFORM_URL = 'https://open.feishu.cn/app';
 
 /** 未完成面板标题：结论先行，把飞书页面上的真实错误码写出来 */
-export const FEISHU_OAUTH_UNFINISHED_TITLE = '飞书授权未完成：最常见是 20029 重定向 URL 有误';
+export const FEISHU_OAUTH_UNFINISHED_TITLE = '飞书还没连上，请按提示重试';
 
-/** 20029 的修复正文：把「哪个地址填到哪里」一次说清 */
 export const FEISHU_OAUTH_REDIRECT_GUIDE =
-  '飞书开放平台只认已登记的回调地址。请打开 飞书开放平台 → 你的应用 → 开发配置 → '
-  + '安全设置 → 重定向 URL，把下面这个地址原样添加（含端口、路径，不加结尾斜杠），'
-  + '保存后回 LinkHub 重试。测试应用保存即生效，正式应用需重新发布版本。';
+  '看到「20029 重定向 URL 有误」？点「复制地址」，把地址发给飞书管理员。';
 
 /** 拿不到本次回调地址（刷新 / state 丢失）时的兜底：不编造地址，告诉用户点哪里会得到 */
-export const FEISHU_OAUTH_REDIRECT_URI_FALLBACK = '点「重新授权」后这里会显示本次的真实回调地址';
+export const FEISHU_OAUTH_REDIRECT_URI_FALLBACK = '点「重新授权」获取本次的真实回调地址';
 
 export interface FeishuOAuthReason {
   /** 飞书错误码；「应用未发布」这类没有错误码，前端不编造 */
@@ -141,23 +138,23 @@ export const FEISHU_OAUTH_COMMON_REASONS: FeishuOAuthReason[] = [
   {
     code: '20027',
     title: '权限不足',
-    reason: '应用的用户身份权限缺 offline_access / im:resource。',
-    action: '到 开发配置 → 权限管理 → 用户身份权限 勾选这两项（要发消息再勾 im:message.send_as_user），保存并发布版本。',
+    reason: '应用缺少权限',
+    action: '请管理员检查收发消息的权限并重新发布应用。',
   },
   {
     code: '20010',
     title: '不在应用可用范围',
-    reason: '你的飞书账号不在这个应用的可用范围内。',
-    action: '让企业管理员在 版本管理与发布 → 可用范围 里把你的账号加进去。',
+    reason: '应用还没开放给你',
+    action: '请管理员把你加入应用的可用范围。',
   },
   {
-    title: '应用未发布 / 测试应用未启用',
-    reason: '改完配置没有发布新版本，或测试应用没有启用。',
-    action: '测试应用在开发配置里启用后保存即生效；正式应用需到 版本管理与发布 创建并发布版本。',
+    title: '应用未发布',
+    reason: '应用还不能使用',
+    action: '请管理员发布正式版，或启用测试应用。',
   },
   {
-    title: '授权码过期 / 已被使用',
-    reason: '授权页停留太久，或同一个授权链接被重复使用。',
-    action: '回 LinkHub 点「重新授权」拿新链接，10 分钟内完成授权。',
+    title: '链接失效',
+    reason: '链接已过期或用过',
+    action: '点「重新授权」，用新链接登录。',
   },
 ];

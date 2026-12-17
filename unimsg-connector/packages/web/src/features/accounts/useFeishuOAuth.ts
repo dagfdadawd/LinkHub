@@ -66,7 +66,7 @@ export function useFeishuOAuth(options: { onLinked?: () => void } = {}): FeishuO
         clearFeishuOAuthPending(storage);
         setUnfinished(false);
         setRedirectUri(undefined);
-        message.success('飞书本人身份已连接');
+        message.success('飞书已连接。去「收件箱」查看消息。');
         onLinkedRef.current?.();
       } else {
         setUnfinished(true);
@@ -117,12 +117,12 @@ export function useFeishuOAuth(options: { onLinked?: () => void } = {}): FeishuO
         // 弹窗被拦截：绝不整页跳走（会丢失上下文，失败回来也没有提示）；
         // 改为展示可点击链接 + 可复制 URL，用户点一下仍在浏览器手势内，能正常打开。
         setFallbackUrl(url);
-        message.warning('浏览器拦截了飞书授权窗口，请点页面上的「打开飞书授权页」继续');
+        message.warning('请点「打开飞书授权页」继续登录');
       }
     } catch (e) {
       tab?.close();
       clearFeishuOAuthPending(storage);
-      message.error(e instanceof Error ? e.message : '获取飞书授权地址失败');
+      message.error(e instanceof Error ? e.message : '打不开飞书授权页，请稍后再试');
     } finally {
       connectingRef.current = false;
       setConnecting(false);

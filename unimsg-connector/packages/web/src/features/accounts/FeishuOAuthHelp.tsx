@@ -54,7 +54,7 @@ export function FeishuOAuthHelp({
         description={
           <div className="feishu-oauth-help">
             <p className="feishu-oauth-help__guide">
-              授权页没能自动打开。点下面的按钮或复制链接，在新标签里完成授权；完成后回到本页会自动刷新状态。
+              点「打开飞书授权页」，登录并同意授权，再回到这里。
             </p>
             <div className="feishu-oauth-help__uri">
               <Button type="primary" size="small" href={fallbackUrl} target="_blank" rel="noreferrer">
@@ -113,12 +113,16 @@ export function FeishuOAuthHelp({
       message={FEISHU_OAUTH_UNFINISHED_TITLE}
       description={
         <div className="feishu-oauth-help" data-testid="feishu-oauth-unfinished">
-          <p className="feishu-oauth-help__guide">{FEISHU_OAUTH_REDIRECT_GUIDE}</p>
           <p className="feishu-oauth-help__guide">
-            下面的地址要填进飞书后台（普通用户不用管，可直接复制发给企业管理员）。
+            {redirectUri ? FEISHU_OAUTH_REDIRECT_GUIDE : '先点「重新授权」，再到飞书页面确认。'}
+          </p>
+          <p className="feishu-oauth-help__guide">
+            {redirectUri
+              ? '请管理员在飞书应用的「安全设置 → 重定向 URL」中原样添加地址。保存后再点「重新授权」。'
+              : '如果看到「20029 重定向 URL 有误」，请管理员检查飞书应用的登录地址。'}
           </p>
           <div className="feishu-oauth-help__uri">
-            <span className="feishu-oauth-help__label">本次的回调地址：</span>
+            <span className="feishu-oauth-help__label">需登记的地址：</span>
             {redirectUri ? (
               <Typography.Text className="mono" code data-testid="feishu-oauth-redirect-uri">
                 {redirectUri}
@@ -144,7 +148,7 @@ export function FeishuOAuthHelp({
                   {reason.code ? `${reason.code} ` : ''}
                   {reason.title}
                 </strong>
-                ：{reason.reason} → {reason.action}
+                {' '}{reason.action}
               </li>
             ))}
           </ul>

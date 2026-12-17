@@ -115,7 +115,7 @@ export function MailAccountForm({
       if (request !== revision.current) return;
       setResult(res);
       if (res.ok) setVerifiedRevision(request);
-      if (res.ok) message.success(res.message ?? '邮箱连接测试通过');
+      if (res.ok) message.success(res.message ?? '测试通过，请点「保存账号」');
       else message.error(res.message ?? '邮箱连接测试失败，请检查授权码与服务器地址');
     } catch (e) {
       if (request !== revision.current) return;
@@ -140,7 +140,7 @@ export function MailAccountForm({
       const confirmed = await new Promise<boolean>((resolve) => {
         modal.confirm({
           title: '还没有通过连接测试',
-          content: '保存后账号会标记为「未验证」，需要在保存后的账号旁点「测试验证」，通过后才会真实收信。仍要保存吗？',
+          content: '现在保存还不能收信。稍后请在邮箱旁点「验证邮箱」。要先保存吗？',
           okText: '仍然保存',
           cancelText: '再测试一次',
           onOk: () => resolve(true),
@@ -159,8 +159,8 @@ export function MailAccountForm({
       });
       message.success(
         testedOk
-          ? '邮箱账号已保存并生效（已通过测试验证，可直接真实收信；第一次只从新邮件开始收，不会导入历史邮件）。'
-          : '邮箱账号已保存为未验证账号：在账号列表点「测试验证」，通过后才会真实收信（第一次只从新邮件开始收，不会导入历史邮件）。',
+          ? '邮箱已保存。等账号旁显示「可收信」后，再发一封新邮件试试。'
+          : '邮箱已保存。请点账号旁的「验证邮箱」开启收信。',
       );
       form.resetFields();
       form.setFieldsValue({
@@ -191,7 +191,7 @@ export function MailAccountForm({
             </a>
           )}
           {provider === 'qq' && (
-            <a href={QQ_MAIL_AUTH_GUIDE} target="_blank" rel="noopener noreferrer">查看 QQ 邮箱官方开通图解<ExportOutlined /></a>
+            <a href={QQ_MAIL_AUTH_GUIDE} target="_blank" rel="noopener noreferrer">查看 QQ 邮箱图解<ExportOutlined /></a>
           )}
         </div>
       )}
@@ -216,12 +216,12 @@ export function MailAccountForm({
         <div className="mail-form__grid">
           <Form.Item
             name="provider"
-            label="服务商"
-            rules={[{ required: true, message: '请选择邮箱服务商' }]}
+            label="邮箱类型"
+            rules={[{ required: true, message: '请选择邮箱类型' }]}
           >
             <Select
               options={MAIL_PROVIDERS.filter((p) => !isolated || p.value !== 'custom').map((p) => ({ value: p.value, label: p.label }))}
-              placeholder="选择邮箱服务商"
+              placeholder="选择邮箱类型"
             />
           </Form.Item>
           <Form.Item
@@ -239,8 +239,8 @@ export function MailAccountForm({
         <Form.Item
           name="authCode"
           label="授权码"
-          extra="不是邮箱登录密码，是按上面三步生成的那串码。"
-          rules={[{ required: true, message: '请填写邮箱授权码（不是登录密码）' }]}
+          extra="粘贴邮箱生成的授权码或专用密码。请勿输入登录密码。"
+          rules={[{ required: true, message: '请粘贴邮箱生成的授权码' }]}
         >
           <Input.Password placeholder="粘贴邮箱授权码" autoComplete="off" />
         </Form.Item>
@@ -303,12 +303,12 @@ export function MailAccountForm({
             <div>
               <div>
                 {result.ok
-                  ? (result.message ?? '收信 / 发信服务器都登录成功。')
-                  : (result.message ?? '请检查邮箱地址、授权码（不是登录密码）和邮箱服务商的收信设置。')}
+                  ? (result.message ?? '请点「保存账号」完成连接。')
+                  : (result.message ?? '请检查邮箱地址和授权码。')}
               </div>
               {!result.ok && (
                 <div className="mail-form__hint-source">
-                  请核对邮箱地址、授权码（不是登录密码）和收信服务器；如果是部署配置里的旧账号，请让管理员修改后重新打开 LinkHub。
+                  请确认网页版邮箱已开启收信服务。授权码过期时，生成新码再试。
                 </div>
               )}
               {result.details && result.details.length > 0 && (
@@ -335,7 +335,7 @@ export function MailAccountForm({
         >
           测试连接
         </Button>
-        <span className="mail-form__test-note">测试会真实连接一次邮箱服务器（不会保存账号）</span>
+        <span className="mail-form__test-note">只检查连接，不发邮件，也不保存账号。</span>
         <Button
           type="primary"
           icon={<SaveOutlined />}
@@ -352,7 +352,7 @@ export function MailAccountForm({
         )}
       </div>
       <div className="mail-form__note">
-        <LinkOutlined /> 测试和保存会把授权码发给当前 LinkHub 服务，保存后由服务端保管。请只在可信的服务上操作。验证通过后只接收新邮件，不导入历史邮件。
+        <LinkOutlined /> 测试和保存会把授权码发给当前 LinkHub 服务，保存后由它保管。请只在可信的服务上操作。只接收新邮件。
       </div>
     </div>
   );

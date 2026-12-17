@@ -5,7 +5,7 @@ import { FeishuSetupGuide } from './FeishuSetupGuide';
 
 const redirectUri = 'https://demo.example.test/api/feishu/oauth/callback';
 const scopes = ['im:message.send_as_user', 'im:message.p2p_msg:get_as_user', 'im:chat:read', 'offline_access'];
-const oauth = { id: 'feishu-oauth', kind: 'api', label: '连接飞书本人账号' } as const;
+const oauth = { id: 'feishu-oauth', kind: 'api', label: '连接飞书' } as const;
 const admin = { id: 'feishu-admin-checklist', kind: 'copy', label: '复制给企业管理员的开通清单' } as const;
 
 function fixture(patch: Partial<OnboardingStep> = {}): OnboardingStep {
@@ -16,12 +16,12 @@ function fixture(patch: Partial<OnboardingStep> = {}): OnboardingStep {
 describe('飞书开通：区分员工本人、应用管理员和机主', () => {
   it('应用已经就绪，告诉本人去哪里登录、怎么回来，故障说明按需展开', () => {
     render(<FeishuSetupGuide step={fixture()} />);
-    expect(screen.getByText(/点「连接飞书本人账号」/)).toHaveTextContent('个人登录不在后台');
-    expect(screen.getByText(/在飞书官方页扫码或登录/)).toBeVisible();
-    expect(screen.getByText(/飞书本人账号已授权/)).toHaveTextContent('刷新状态');
+    expect(screen.getByText('点「连接飞书」。')).toBeVisible();
+    expect(screen.getByText(/在飞书页面扫码或登录/)).toBeVisible();
+    expect(screen.getByText(/回到这里，确认显示「已连接」/)).toHaveTextContent('刷新状态');
     expect(screen.getByTestId('connect-admin-steps-feishu')).not.toBeVisible();
     for (const link of screen.getAllByRole('link', { hidden: true })) expect(link).not.toBeVisible();
-    expect(screen.queryByRole('button', { name: /连接飞书本人账号/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /连接飞书/ })).toBeNull();
     fireEvent.click(screen.getByText(/授权页没打开/));
     expect(screen.getByText(/弹窗被拦/)).toHaveTextContent('打开飞书授权页');
     expect(screen.getByText(/20027 或/)).toHaveTextContent('发布新版本');
@@ -31,7 +31,7 @@ describe('飞书开通：区分员工本人、应用管理员和机主', () => {
 
   it('未开通时可转交清单；只有管理员步骤里有后台入口、当前实例的动态清单及返回路径', () => {
     render(<FeishuSetupGuide step={fixture({ state: 'needs_admin', actions: [admin] })} />);
-    expect(screen.getByText(/复制给企业管理员的开通清单/)).toHaveTextContent('普通成员不用进开发者后台');
+    expect(screen.getByText(/点「复制开通清单」/)).toHaveTextContent('把清单发给飞书管理员');
     fireEvent.click(screen.getByText(/管理员：权限/));
     const steps = screen.getByTestId('connect-admin-steps-feishu');
     expect(steps).toBeVisible();
@@ -78,8 +78,8 @@ describe('飞书开通：区分员工本人、应用管理员和机主', () => {
 
   it('已授权不等于收发成功；检查会话后仍须双端验证，未选择普通发言的群需要 @本人', () => {
     render(<FeishuSetupGuide step={fixture({ state: 'ready', actions: [] })} />);
-    expect(screen.getByText('本人已授权，再核对实际收发')).toBeVisible();
-    fireEvent.click(screen.getByText(/怎样确认飞书本人真的能收发/));
+    expect(screen.getByText('试着收发一条飞书消息')).toBeVisible();
+    fireEvent.click(screen.getByText(/如何检查私聊和群聊收发/));
     expect(screen.getByText(/在此卡片展开/)).toHaveTextContent('不读正文，也不会发消息');
     expect(screen.getByText(/查找可接收的群/)).toHaveTextContent('接收普通发言的群');
     expect(screen.getByText(/两个不同编号/)).toHaveTextContent('@你');
@@ -97,7 +97,7 @@ describe('飞书开通：区分员工本人、应用管理员和机主', () => {
   it('只读账号不显示授权、管理、刷新及凭据步骤，即使服务端混入动作', () => {
     const { container } = render(<FeishuSetupGuide step={fixture({ detail: { readOnly: true }, hints: ['请机主设置'] })} onRefresh={vi.fn()} />);
     expect(screen.getByText('请机主设置')).toBeVisible();
-    expect(container).not.toHaveTextContent(/App Secret|飞书接入检查|连接飞书本人账号|管理员：权限/);
+    expect(container).not.toHaveTextContent(/App Secret|飞书接入检查|连接飞书|管理员：权限/);
     expect(screen.queryByRole('button')).toBeNull();
     expect(screen.queryByRole('link')).toBeNull();
   });
@@ -109,19 +109,19 @@ describe('飞书开通：区分员工本人、应用管理员和机主', () => {
     expect(screen.getByText('请管理员开启接收')).toBeVisible();
     expect(container).not.toHaveTextContent(/重新授权|填写飞书|创建企业自建应用/);
     rerender(<FeishuSetupGuide step={{ ...blocked, actions: [oauth] }} />);
-    expect(screen.getByText(/修复后/)).toHaveTextContent('重新授权飞书本人账号');
+    expect(screen.getByText(/修复后/)).toHaveTextContent('重新授权飞书');
   });
 
   it('已授权但缺凭据、需切换真实模式或部署方禁用分别说明，不要求重复授权', () => {
     const step = fixture({ state: 'needs_admin', actions: [admin], detail: { identity: { linked: true } } });
     const { rerender } = render(<FeishuSetupGuide step={step} />);
-    expect(screen.getByText(/本人已授权，请机主补齐/)).toBeVisible();
+    expect(screen.getByText(/请机主补齐飞书应用信息/)).toBeVisible();
     expect(screen.getByText(/无需重复登录/)).toBeVisible();
     rerender(<FeishuSetupGuide step={{ ...step, actions: [{ id: 'feishu-mode-real', kind: 'api', label: '改为真实模式' }] }} />);
-    expect(screen.getByText(/现在不会真实收发/)).toHaveTextContent('请机主点下方「改为真实模式」');
+    expect(screen.getByText(/点下方「改为真实模式」/)).toHaveTextContent('重新打开 LinkHub');
     rerender(<FeishuSetupGuide step={{ ...step, state: 'mock', actions: [] }} />);
-    expect(screen.getByText(/现在不会真实收发/)).toHaveTextContent('请部署维护人');
-    expect(screen.queryByText(/怎样确认飞书本人真的能收发/)).toBeNull();
+    expect(screen.getByText(/请管理员关闭演示模式/)).toHaveTextContent('重新打开 LinkHub');
+    expect(screen.queryByText(/如何检查私聊和群聊收发/)).toBeNull();
   });
 
   it('只在点刷新时调用父级检测；错误不泄露诊断信息，可重试', async () => {

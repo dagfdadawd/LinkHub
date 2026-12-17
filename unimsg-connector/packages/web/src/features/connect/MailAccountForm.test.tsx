@@ -40,11 +40,11 @@ afterEach(() => vi.restoreAllMocks());
 describe('邮箱添加表单（个人版核心）', () => {
   it('默认 QQ 预设 + 授权码是 password 输入 + 显示服务商设置页说明', () => {
     renderForm();
-    expect(screen.getByLabelText('服务商')).toBeInTheDocument();
+    expect(screen.getByLabelText('邮箱类型')).toBeInTheDocument();
     expect(screen.getByLabelText('邮箱地址')).toBeInTheDocument();
     expect(screen.getByLabelText('授权码')).toHaveAttribute('type', 'password');
     expect(screen.getByText(/「账号与安全」→「安全设置」/)).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /查看 QQ 邮箱官方开通图解/ })).toHaveAttribute('href', 'https://help.mail.qq.com/detail/106/985');
+    expect(screen.getByRole('link', { name: /查看 QQ 邮箱图解/ })).toHaveAttribute('href', 'https://help.mail.qq.com/detail/106/985');
     // 高级设置默认收起，但表单值已按 QQ 预设填好（展开后可见）
     fireEvent.click(screen.getByText('高级设置（收信 / 发信服务器，一般不用改）'));
     expect(screen.getByLabelText('收信服务器地址')).toHaveValue('imap.qq.com');
@@ -53,7 +53,7 @@ describe('邮箱添加表单（个人版核心）', () => {
 
   it('切换服务商自动带出对应服务器；Gmail 提示应用专用密码', async () => {
     renderForm();
-    fireEvent.mouseDown(screen.getByLabelText('服务商'));
+    fireEvent.mouseDown(screen.getByLabelText('邮箱类型'));
     fireEvent.click(await screen.findByTitle('Gmail'));
     await waitFor(() => {
       expect(screen.getByText(/打开 Google 账号/)).toBeInTheDocument();
@@ -134,7 +134,7 @@ describe('邮箱添加表单（个人版核心）', () => {
       expect.objectContaining({ verify: true }),
     );
     expect(screen.queryByText('还没有通过连接测试')).not.toBeInTheDocument();
-    expect(await screen.findByText(/已通过测试验证，可直接真实收信/)).toBeInTheDocument();
+    expect(await screen.findByText(/等账号旁显示「可收信」后/)).toBeInTheDocument();
   });
 
   it('必填校验：地址 / 授权码为空时不调用后端', async () => {
@@ -142,13 +142,13 @@ describe('邮箱添加表单（个人版核心）', () => {
     fireEvent.click(screen.getByRole('button', { name: /保存账号/ }));
 
     expect(await screen.findByText('请填写邮箱地址')).toBeInTheDocument();
-    expect(screen.getByText('请填写邮箱授权码（不是登录密码）')).toBeInTheDocument();
+    expect(screen.getByText('请粘贴邮箱生成的授权码')).toBeInTheDocument();
     expect(hoisted.store.mailAccountCreate).not.toHaveBeenCalled();
   });
 
   it('自定义服务商要求填 IMAP / SMTP 服务器', async () => {
     renderForm();
-    fireEvent.mouseDown(screen.getByLabelText('服务商'));
+    fireEvent.mouseDown(screen.getByLabelText('邮箱类型'));
     fireEvent.click(await screen.findByTitle('自定义 / 企业邮箱'));
     fireEvent.click(screen.getByText('高级设置（收信 / 发信服务器，一般不用改）'));
     fireEvent.change(screen.getByLabelText('邮箱地址'), { target: { value: 'me@company.com' } });
@@ -229,10 +229,10 @@ describe('邮箱测试必须对应当前输入', () => {
     fillBasic();
     fireEvent.click(screen.getByRole('button', { name: /测试连接/ }));
     expect(await screen.findByText('连接测试通过')).toBeInTheDocument();
-    fireEvent.mouseDown(screen.getByLabelText('服务商'));
+    fireEvent.mouseDown(screen.getByLabelText('邮箱类型'));
     fireEvent.click(await screen.findByTitle('Outlook / Microsoft 365'));
     expect(screen.queryByTestId('mail-test-result')).not.toBeInTheDocument();
-    expect(screen.getByText(/Outlook 现在不支持授权码登录/)).toBeInTheDocument();
+    expect(screen.getByText(/此处无法用授权码连接 Outlook/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /查看微软连接要求/ })).toHaveAttribute('href', expect.stringContaining('support.microsoft.com/'));
     expect(screen.getByText(/授权码发给当前 LinkHub 服务/)).toBeInTheDocument();
     expect(screen.queryByText(/只发送给本机/)).toBeNull();

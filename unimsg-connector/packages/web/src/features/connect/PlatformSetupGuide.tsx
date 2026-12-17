@@ -5,7 +5,7 @@ import { ExportOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { OnboardingStep } from '../../services/api';
 import { services } from '../../store';
 import { FeishuSetupGuide } from './FeishuSetupGuide';
-import { NETEASE_MAIL_AUTH_GUIDE, NETEASE_MAIL_AUTH_PATH, QQ_MAIL_AUTH_GUIDE, QQ_MAIL_AUTH_PATH } from './mailProviders';
+import { NETEASE_MAIL_AUTH_GUIDE, QQ_MAIL_AUTH_GUIDE } from './mailProviders';
 
 interface GuideProps {
   step: OnboardingStep;
@@ -39,124 +39,104 @@ export function mailReceiveViews(step?: OnboardingStep): MailReceiveView[] {
     Boolean(row && typeof row === 'object' && typeof row.key === 'string')) : [];
 }
 
-function mailGuide(step: OnboardingStep, isolated: boolean): Guide {
-  // 连接被部署策略禁用的情况已由 blockedGuide 单独处理。
-  const unverified = Number(step.detail?.unverifiedCount) > 0;
+function mailGuide(step: OnboardingStep): Guide {
   const mailboxes = mailReceiveViews(step);
-  if (mailboxes.some(({ receiveState }) => receiveState === 'pending')) return {
-    title: '授权已通过 · 等待首次收件检查',
+  const unverified = Number(step.detail?.unverifiedCount) > 0;
+  if (mailboxes.some((a) => a.receiveState === 'failed')) return {
+    title: '先检查收信失败的邮箱',
     steps: [
-      '不用重新登录。LinkHub 会先记下邮箱的当前进度，不会导入历史邮件。',
-      '稍等一轮后点「刷新状态」。看到对应邮箱「收信已就绪」，再发一封新邮件验证。',
+      '点下方「再查一次连接」。其他能收信的邮箱不用改。',
+      '仍然失败？按下方邮箱旁的提示检查设置。',
     ],
+    help: mailHelp,
   };
-  if (!mailboxes.some(({ receiveState }) => receiveState === 'ready') &&
-      mailboxes.some(({ receiveState }) => receiveState === 'failed' || receiveState === 'disabled')) return {
-    title: '邮箱已授权 · 收信尚未就绪',
-    steps: ['查看对应邮箱旁的原因。若服务器关闭了收信，请联系部署维护人；处理后回来点「刷新状态」。'],
+  if (step.state === 'needs_admin' || mailboxes.some((a) => a.receiveState === 'disabled')) return {
+    title: '请管理员开启邮箱收发',
+    steps: ['请管理员检查下方标记异常的邮箱。处理完成后，点「刷新状态」。'],
   };
-  if (step.state === 'ready') return {
-    title: '邮箱已就绪，接下来去收件箱',
+  if (mailboxes.some((a) => a.receiveState === 'pending')) return {
+    title: '正在检查收信，不用重新登录',
     steps: [
-      '首次连接会先记录当前进度，之前的邮件不会补入。等首次检查完成后，再用一封新邮件验证。',
-      unverified ? '另有邮箱尚未验证，在对应账号旁点「测试验证」，通过后才会收信。'
-        : '没收到？核对下方的邮箱地址和状态。若授权码失效，请在邮箱服务商处重新生成，再更新该邮箱。',
+      '稍后点「刷新状态」。等邮箱显示「可收信」后，再发一封新邮件试试。',
+      '只接收连接后的新邮件，之前的邮件不会导入。',
     ],
   };
   if (step.state === 'mock') return {
-    title: '邮箱仍是演示模式',
+    title: '演示模式不会收发真实邮件',
+    steps: ['请管理员开启邮箱收发，再点「刷新状态」。'],
+  };
+  if (unverified) return {
+    title: '验证已添加的邮箱',
     steps: [
-      isolated ? '请联系部署维护人检查服务器的邮件通道。' : '请按卡片里的模式提示开启真实邮箱；如配置被锁定，请联系部署维护人。',
-      '回到「连接账号」核对状态，再测试邮箱。演示成功不代表真实邮件已送达。',
+      '找出下方标有「未验证」的邮箱，点旁边的「验证邮箱」。没有按钮时，请联系管理员。',
+      '验证只检查连接，不会发邮件。验证通过后再检查收信状态。',
     ],
   };
-  if (isolated) {
-    if (unverified) return {
-      title: '还差一步：验证邮箱',
-      steps: [
-        '在邮箱旁边点「测试验证」，通过后才会开始收信。',
-        '验证只是登录检查，不会发邮件。',
-      ],
-    };
-    return {
-      title: '三步连上你的邮箱',
-      steps: [
-        '点「添加邮箱账号」，选你的邮箱（QQ、163 或其他）。',
-        '照页面给的链接登录邮箱网页版，在设置里打开「收发信服务」，点「生成授权码」（网易邮箱叫「授权密码」）。',
-        '把那串码粘贴回来，点「测试连接」，通过后保存。',
-      ],
-      help: <>
-        <HelpLink href={QQ_MAIL_AUTH_GUIDE}>QQ 邮箱开通图解</HelpLink>
-        {' · '}<HelpLink href={NETEASE_MAIL_AUTH_GUIDE}>网易邮箱开通图解</HelpLink>
-      </>,
-    };
-  }
+  if (step.state === 'ready') return {
+    title: '用一封新邮件试试',
+    steps: ['用另一个邮箱发一封邮件到下方地址，再到「收件箱」查看。之前的邮件不会导入。'],
+  };
   return {
-    title: unverified ? '已保存 · 在邮箱旁点「测试验证」' : '本人操作 · 准备邮箱授权码',
+    title: '三步连上你的邮箱',
     steps: [
-      ...(unverified ? ['先验证已保存的账号，不用重复添加。测试只会登录，不会发邮件。验证失败再按下面的步骤检查授权码。'] : []),
-      '先点「添加邮箱账号」，选择你的服务商。选好后会显示对应的网页版入口、按键名称和设置路径。',
-      `QQ：打开网页版，${QQ_MAIL_AUTH_PATH}。`,
-      '没开服务先点「开启服务」；已开不用关，直接点「生成授权码」，按 QQ 邮箱提示验证身份。',
-      `网易 163／126／yeah：点${NETEASE_MAIL_AUTH_PATH}，开通 IMAP/SMTP；已开通就点「新增授权密码」。`,
-      '回到 LinkHub 表单填完整邮箱地址和授权码，不用输入邮箱登录密码。',
-      '点「测试连接」，收信和发信都通过后点「保存账号」。首次只接收连接后新到的邮件。',
+      '点「添加邮箱账号」，选择你用的邮箱。',
+      '按提示打开邮箱网页版，生成授权码。不要填邮箱登录密码。',
+      '回来填邮箱地址和授权码，点「测试连接」。通过后点「保存账号」。',
     ],
-    help: <>
-      <HelpLink href={QQ_MAIL_AUTH_GUIDE}>QQ 邮箱官方开通图解</HelpLink>
-      {' · '}<HelpLink href={NETEASE_MAIL_AUTH_GUIDE}>网易邮箱官方授权码说明</HelpLink>
-      {' · '}如果只开了 POP3，仍要打开 IMAP。授权码只填入可信的 LinkHub 表单，不是邮箱密码。
-    </>,
+    help: mailHelp,
   };
 }
 
+const mailHelp = <>
+  <HelpLink href={QQ_MAIL_AUTH_GUIDE}>QQ 邮箱授权码怎么找</HelpLink>
+  {' · '}<HelpLink href={NETEASE_MAIL_AUTH_GUIDE}>网易邮箱授权码怎么找</HelpLink>
+</>;
+
 function dingGuide(step: OnboardingStep, isolated: boolean, available: boolean): Guide {
   if (step.state === 'ready') return {
-    title: '钉钉已就绪',
-    steps: ['去「新建发送」选钉钉，核对当前发送身份后再选联系人。要换账号，打开「管理钉钉本人账号」。'],
+    title: '试着给同事发一条消息',
+    steps: ['点「新建发送」，选钉钉和联系人。请对方回复，再到「收件箱」查看。'],
   };
   if (!available || step.state === 'needs_install') return {
-    title: isolated ? '这台服务器还没准备好钉钉登录' : '先让 LinkHub 检测到钉钉登录工具',
+    title: isolated ? '请管理员开通钉钉登录' : '先安装钉钉登录工具',
     steps: isolated ? [
-      '你自己的电脑不用装任何东西。',
-      '把这句话告诉维护这个网站的人：服务器上需要装钉钉的官方登录工具。装好后回来点「再查一次连接」。',
+      '请管理员在服务器上安装钉钉的官方登录工具。你的电脑不用安装。',
+      '管理员处理后，点「再查一次连接」。',
     ] : [
-      '在运行 LinkHub 的电脑上打开下方「进阶设置与排查」，按安装提示准备官方工具 dws。',
-      '装好后重新检测，再登录钉钉本人账号。如果你用的是远程服务器，请让部署维护人安装。',
+      '在运行 LinkHub 的电脑上，按下方官方说明安装登录工具。',
+      '重新打开 LinkHub，点「刷新状态」。需要帮助时，展开「进阶设置与排查」。',
     ],
-    help: !isolated && <HelpLink href="https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/blob/main/README_zh.md">钉钉官方安装与授权说明</HelpLink>,
+    help: !isolated && <HelpLink href="https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/blob/main/README_zh.md">钉钉官方安装说明</HelpLink>,
   };
   if (!isolated && step.actions.some((a) => a.id === 'dingtalk-enable-personal-only')) return {
-    title: '本人已授权，但真实收发还没开启',
-    steps: ['点「启用本人身份模式」，完成后再检查状态。无需重复扫码。'],
+    title: '已登录，不用再扫码',
+    steps: ['点「启用我的钉钉账号」，再点「刷新状态」。'],
   };
   if (isolated) return {
-    title: '三步连上你的钉钉',
+    title: '用授权码连接钉钉',
     steps: [
-      '点「登录钉钉本人账号」，再点「生成钉钉授权码」。',
-      '用手机钉钉打开弹窗里的授权页，输入那串授权码，点确认。',
-      '回到这个页面等它自动变成「已连接」，不用再点别的。',
+      '点「登录钉钉」，再点「生成钉钉授权码」。',
+      '点「打开授权页」，核对授权码，选择组织并确认。',
+      '回到这里查看连接状态。授权码过期就重新获取。',
     ],
     help: <details>
       <summary>提示没有权限？</summary>
-      <p>说明你们公司还没开通这个功能。把这句话发给管理员：请在钉钉开发者后台打开「CLI 访问管理」，允许你的组织使用。</p>
+      <p>请钉钉管理员在「CLI 访问管理」里允许你所在的组织使用，再重新登录。</p>
     </details>,
   };
   return {
-    title: '本人操作 · 授权自己的钉钉',
+    title: '用手机钉钉扫码登录',
     steps: [
       ...(step.detail?.receiveEnabled === false
-        ? ['服务器已关闭接收。授权后只能发送，如需接收消息请联系部署维护人。'] : []),
-      isolated
-        ? '点「登录钉钉本人账号 → 生成钉钉授权码」，点弹窗里的「打开授权页」，核对自动带入的授权码；输入框空白才手动粘贴。'
-        : '点下方的本人账号登录，选「用浏览器登录」扫码。远程访问时选「使用设备码登录」，点「打开授权页」，核对授权码，空白才手动粘贴。',
-      '选对组织后确认授权。若组织没开通 CLI 访问权限，在官方页点「立即申请」；等管理员批准后，回来重新登录。',
-      '回到 LinkHub 等待自动检测。未更新就点「我已登录，刷新状态」；取消后可重试，超时请重新获取授权码。',
+        ? ['授权后只能发送消息。如需收消息，请联系管理员。'] : []),
+      '点下方的登录按钮，选「用浏览器登录」。',
+      '用手机钉钉扫码，选对组织并确认。回到这里查看连接状态。',
     ],
     help: <details>
-      <summary>没看到「立即申请」或仍被拒绝？</summary>
-      <p>请企业管理员在钉钉开发者平台打开「CLI 访问管理」，确认目标组织允许你使用。不要把授权码转给他人。</p>
-      <HelpLink href="https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/blob/main/README_zh.md">钉钉官方授权与审批说明</HelpLink>
+      <summary>打不开登录页，或提示没有权限？</summary>
+      <p>如果 LinkHub 在另一台电脑上运行，选「使用授权码登录」。</p>
+      <p>组织未开通时点「立即申请」。请管理员在「CLI 访问管理」中开通，再重新登录。不要转发授权码。</p>
+      <HelpLink href="https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/blob/main/README_zh.md">钉钉官方授权说明</HelpLink>
     </details>,
   };
 }
@@ -171,8 +151,8 @@ function IsolatedFeishuAppForm({ redirectUri, initialAppId = '', edit = false }:
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const save = async () => {
-    if (!appId.trim()) { setErr('App ID 要填。'); return; }
-    if (!appSecret.trim()) { setErr('App Secret 要填。'); return; }
+    if (!appId.trim()) { setErr('请填写 App ID。'); return; }
+    if (!appSecret.trim()) { setErr('请填写 App Secret。'); return; }
     setBusy(true); setErr('');
     try {
       await services.api.feishuAppSave?.({ appId: appId.trim(), appSecret: appSecret.trim() });
@@ -185,13 +165,13 @@ function IsolatedFeishuAppForm({ redirectUri, initialAppId = '', edit = false }:
   };
   return (
     <div style={{ marginTop: 8, maxWidth: 420 }}>
-      {edit && <div style={{ fontSize: 12, color: '#8c8c8c', marginBottom: 6 }}>为了安全，App Secret 不会显示，请重新填写。</div>}
+      {edit && <div style={{ fontSize: 12, color: '#8c8c8c', marginBottom: 6 }}>请重新填写 App Secret。已保存的密钥不会显示。</div>}
       <Input placeholder="App ID" value={appId} onChange={(e) => setAppId(e.target.value)} style={{ marginBottom: 6 }} />
       <Input.Password placeholder="App Secret" value={appSecret} onChange={(e) => setAppSecret(e.target.value)} style={{ marginBottom: 6 }} />
       <Button type="primary" size="small" loading={busy} onClick={() => void save()}>保存</Button>
       {redirectUri && (
         <div style={{ marginTop: 8, fontSize: 12, lineHeight: 1.6 }}>
-          管理员还要在飞书应用后台把「重定向 URL」填成这个地址：
+          请管理员在飞书「安全设置 → 重定向 URL」中添加此地址。
           <div style={{ wordBreak: 'break-all' }}>
             <Typography.Text code copyable={{ text: redirectUri }}>{redirectUri}</Typography.Text>
           </div>
@@ -225,7 +205,7 @@ function IsolatedFeishuAppEditor({ redirectUri }: { redirectUri?: string }) {
   if (!open) {
     return (
       <div style={{ marginTop: 8 }}>
-        <Button size="small" onClick={() => void startEdit()}>修改应用凭据</Button>
+        <Button size="small" onClick={() => void startEdit()}>修改应用信息</Button>
       </div>
     );
   }
@@ -242,28 +222,28 @@ function IsolatedFeishuAppEditor({ redirectUri }: { redirectUri?: string }) {
 function feishuIsolatedGuide(step: OnboardingStep): Guide {
   if (step.state === 'ready') return {
     title: '飞书已连接',
-    steps: ['去收件箱查看飞书消息。要换账号，点「重新授权飞书本人账号」。'],
+    steps: ['去收件箱查看飞书消息。要换账号，点「重新授权飞书」。'],
   };
   if (step.detail?.configured === false) return {
-    title: '先填你们公司飞书应用的凭据',
+    title: '请飞书管理员填写以下两项',
     steps: [
-      '找公司的飞书管理员：让他给一个「自建应用」的 App ID 和 App Secret（管理员在 open.feishu.cn 建，不用你操作）。',
-      '把拿到的两个值填在下面，点「保存」。',
-      '保存后再点「连接飞书本人账号」，用你的飞书登录点同意。',
+      '在飞书自建应用的「凭证与基础信息」中找到 App ID 和 App Secret。',
+      '分别填到下方，点「保存」。请勿在聊天中发送密钥。',
+      '回到这里点「连接飞书」，登录后点「同意」。',
     ],
   };
   const redirectUri = typeof step.detail?.redirectUri === 'string' ? step.detail.redirectUri : '';
   return {
-    title: '三步连上你的飞书',
+    title: '登录飞书并确认',
     steps: [
-      '点「连接飞书本人账号」，会打开飞书授权页。',
-      '用你的飞书账号登录，点「同意」。',
-      '回到这个页面等它自动变成「已连接」。',
+      '点「连接飞书」。',
+      '登录飞书，核对组织和账号后点「同意」。',
+      '回到这里，确认飞书显示「已连接」。',
     ],
     help: redirectUri ? (
       <details>
         <summary>飞书报「重定向 URL 有误」怎么办？</summary>
-        <p>1. 复制下面这串地址。2. 发给公司的飞书管理员，请他在飞书后台打开这个应用 →「安全设置」→「重定向 URL」→ 粘贴保存（只做一次）。3. 回来再点一次「连接飞书本人账号」。</p>
+        <p>复制下方地址，请飞书管理员把它添加到「安全设置 → 重定向 URL」。保存后再连接飞书。</p>
         <Typography.Text code copyable={{ text: redirectUri }} style={{ wordBreak: 'break-all' }}>{redirectUri}</Typography.Text>
       </details>
     ) : undefined,
@@ -271,36 +251,59 @@ function feishuIsolatedGuide(step: OnboardingStep): Guide {
 }
 
 function wechatGuide(step: OnboardingStep): Guide {
-  const ready = step.state === 'ready';
-  const bridge = step.detail?.bridge as { receiveMode?: string } | undefined;
-  const pull = bridge?.receiveMode === 'pull';
-  return {
-    title: ready ? (pull ? '微信已连接 · 按需导入' : '微信已连接 · 去收件箱查看') : '本机操作 · 登录 Windows 微信',
+  if (step.state !== 'ready') return {
+    title: '先登录电脑版微信',
     steps: [
-      ...(ready ? [] : [
-        '没安装微信？在运行 LinkHub 的那台 Windows 电脑打开下方下载页，点「下载」并安装。已经安装就直接打开。',
-        '按微信提示扫码并在手机确认，等到电脑出现聊天列表。回到这里点「连接微信」。如果显示「等待微信就绪」，确认主窗口已登录，再点「重新检测」。',
-      ]),
-      ...(ready && !pull ? ['打开微信收件箱，查看新到的消息；需要取当前窗口时也可按下方步骤导入。'] : []),
-      '打开并放大目标聊天，回到「收件箱 → 导入微信聊天 → 读取当前窗口」。按微信顶部填写聊天名称，选单聊或群聊，再点「导入消息」。本次只提取当前可见内容。',
-      '窗口没读到？保持辅助程序已连接，在微信里复制带昵称和时间的记录，选「手动粘贴」。辅助程序离线时请先重新连接。',
+      '在这台 Windows 电脑上打开微信，用手机扫码确认。没安装就点下方下载链接。',
+      '看到聊天列表后，保持微信打开，回来点「连接微信」。',
     ],
-    help: !ready && <HelpLink href="https://pc.weixin.qq.com/">打开 Windows 微信官方下载页</HelpLink>,
+    help: <HelpLink href="https://pc.weixin.qq.com/">打开 Windows 微信官方下载页</HelpLink>,
+  };
+  const bridge = step.detail?.bridge as { receiveMode?: string } | undefined;
+  if (bridge?.receiveMode !== 'pull') return {
+    title: '去「收件箱」查看新消息',
+    steps: ['保持电脑版微信打开。发送前，请核对微信窗口里的聊天名称。'],
+  };
+  return {
+    title: '把当前聊天导入收件箱',
+    steps: [
+      '在微信中打开要导入的聊天，放大窗口。只能读取屏幕上可见的消息。',
+      '在「收件箱」点「导入微信聊天」→「读取当前窗口」。',
+      '填聊天名称，选单聊或群聊，点「导入消息」。没读到就复制聊天记录，选「手动粘贴」。',
+    ],
   };
 }
 
 function blockedGuide(step: OnboardingStep, isolated: boolean): Guide | undefined {
-  // 卡片标题已经显示 summary。保留服务端的具体修复方法，不凭登录状态另造授权入口。
-  if (step.detail?.personalBlocked === true || step.detail?.readOnly === true ||
-      (isolated && (step.state === 'error' || step.state === 'needs_admin'))) {
-    const hints = step.hints.filter(Boolean);
-    if (hints.length) return { title: '接下来怎么办', steps: hints };
-    if (step.state === 'error') return { title: '连接状态暂时不可用', steps: ['稍后重新检测，若仍失败请联系部署维护人。'] };
-    if (step.detail?.personalBlocked === true) return {
-      title: '本人收发尚未就绪', steps: ['无需重复授权。请让部署维护人检查收发设置，处理后重新检测。'],
+  if (step.detail?.readOnly === true) {
+    return { title: '请机主设置', steps: ['连接完成后，点「刷新状态」。'] };
+  }
+  if (step.detail?.personalBlocked === true) {
+    if (step.actions.some((a) => a.id === 'dingtalk-enable-personal-only')) return {
+      title: '启用已登录的账号',
+      steps: ['点「启用我的钉钉账号」。如果无法修改，请联系管理员。'],
     };
-    if (isolated && step.id === 'dingtalk' && step.detail?.readOnly !== true) return dingGuide(step, true, false);
-    return { title: '需要维护人处理', steps: ['请将卡片上的状态告知部署维护人，处理完成后再回这里检测。'] };
+    if (step.actions.some((a) => a.id === 'feishu-oauth')) return {
+      title: '请管理员检查飞书收信权限',
+      steps: ['管理员开通权限并发布后，点「重新授权飞书」。'],
+    };
+    if (step.state === 'error') return {
+      title: '先刷新，不用再登录',
+      steps: ['点页面上方的「刷新状态」。仍收不到消息，请管理员检查' + step.label + '的收信设置。'],
+    };
+    return {
+      title: '联系管理员开通收发',
+      steps: ['请管理员检查你的' + step.label + '账号能否收发消息。处理后点「刷新状态」。'],
+    };
+  }
+  if (!isolated) return;
+  if (step.state === 'error') return {
+    title: '稍后再试',
+    steps: ['点「刷新状态」。如果仍然失败，请联系管理员。'],
+  };
+  if (step.state === 'needs_admin') {
+    if (step.id === 'dingtalk') return dingGuide(step, true, false);
+    return { title: '请管理员开启' + step.label + '连接', steps: ['管理员处理后，点「刷新状态」。'] };
   }
 }
 
@@ -313,7 +316,7 @@ export function PlatformSetupGuide({ step, isolated, dwsAvailable, onRefresh, ca
     return <FeishuSetupGuide step={step} onRefresh={onRefresh} canCheck={canCheckFeishu} />;
   }
   const guide = blocked ?? (
-    step.id === 'mail' ? mailGuide(step, isolated)
+    step.id === 'mail' ? mailGuide(step)
       : step.id === 'dingtalk' ? dingGuide(step, isolated, dwsAvailable)
       : step.id === 'feishu' ? feishuIsolatedGuide(step)
       : wechatGuide(step)
@@ -343,7 +346,7 @@ export function PlatformSetupGuide({ step, isolated, dwsAvailable, onRefresh, ca
     {guide.help && <div>{guide.help}</div>}
     {onRefresh && <Button size="small" type="link" loading={busy} icon={<ReloadOutlined />}
       onClick={() => void refresh()}>再查一次连接</Button>}
-    {refreshFailed && <span role="alert">暂时没读到状态，请检查 LinkHub 服务后再试。</span>}
+    {refreshFailed && <span role="alert">暂时没读到状态，请稍后再试。</span>}
   </section>;
 }
 

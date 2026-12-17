@@ -5,9 +5,9 @@
  * 每一步都给可复制命令 / 可点链接，并自动轮询登录状态，不让用户在「登录了但页面没反应」里猜。
  *
  * 登录方式（2026-11 实测修正）：
- *  - **用浏览器登录（推荐）**：dws 起本机 loopback 回调（127.0.0.1），浏览器扫码/账号登录后自动完成，
+ *  - **用浏览器登录**：dws 起本机 loopback 回调（127.0.0.1），浏览器扫码/账号登录后自动完成，
  *    **不用手输设备码**；必须在运行 LinkHub 的这台机器上打开授权页。
- *  - **使用设备码登录（远程/无浏览器）**：用于服务器 / SSH / 容器；设备码有时效，过期必须重新获取，
+ *  - **使用授权码登录**：用于服务器 / SSH / 容器；设备码有时效，过期必须重新获取，
  *    否则钉钉页面会提示「Invalid or expired user code」。
  *
  * 平台事实（如实标注，不假装零配置）：
@@ -48,12 +48,11 @@ export const DWS_DOWNLOAD_URL = 'https://github.com/DingTalk-Real-AI/dingtalk-wo
 export const DWS_BIN_EXAMPLE = 'DWS_BIN=C:\\Tools\\dws.exe';
 
 /** 授权成功后的统一 toast（docs 与本文件保持一致） */
-export const DINGTALK_SUCCESS_TOAST = '钉钉本人授权完成，请在「连接账号 → 钉钉」核对收发状态。';
+export const DINGTALK_SUCCESS_TOAST = '钉钉已登录。请回「连接账号」查看收发状态。';
 
 /** 设备码模式的有效期说明（避免用户继续输入过期码） */
 export const DEVICE_CODE_TTL_HINT =
-  '设备码有有效期（见下方倒计时，通常 15 分钟）。过期后请点「重新获取授权码」，'
-  + '不要继续输入旧码，否则钉钉页面会提示「授权码无效或已过期」。';
+  '请在倒计时结束前确认。过期后点「重新获取授权码」。';
 
 const COPY_TOOLTIPS: [string, string] = ['复制命令', '已复制'];
 const COPY_CODE_TOOLTIPS: [string, string] = ['复制授权码', '已复制'];
@@ -160,7 +159,7 @@ function formatExpiry(value?: string): string {
 function WhyLogin() {
   return (
     <div className="personal-modal__hint">
-      用本人的钉钉账号登录，不用创建应用。只在钉钉官方页确认权限，LinkHub 不接触你的密码。
+      请在钉钉官方页面登录。LinkHub 不接触你的密码。
     </div>
   );
 }
@@ -430,7 +429,7 @@ export function PersonalIdentityModal({
       });
       if (deviceOnly && (!start.started || start.mode !== 'device')) {
         setActive(undefined);
-        setError('服务器未能生成钉钉授权码。请重试；若仍失败，请部署维护人检查服务器是否支持设备码登录。');
+        setError('没能生成钉钉授权码。请重试，仍失败请联系管理员。');
         setPhase('error');
         return;
       }
@@ -438,14 +437,14 @@ export function PersonalIdentityModal({
       setNow(Date.now());
       if (start.started === false) {
         // 后端把 dws 的启动失败/回退原因放在 instructions 里：不假装在等，直接给可操作提示
-        setError(start.instructions || '登录未能自动启动，请重试；或在终端手动执行登录命令（高级）。');
+        setError(start.instructions || '请重新点击登录。仍打不开时，请联系管理员。');
         setPhase('error');
       } else {
         setPhase('waiting');
       }
     } catch (e) {
       if (isOwnerRequired(e)) setOwnerRequired(true);
-      setError(e instanceof Error ? e.message : '拉起钉钉登录失败，请稍后重试');
+      setError(e instanceof Error ? e.message : '无法打开钉钉登录页，请稍后再试');
       setPhase('error');
     } finally {
       setStartingMode(undefined);
@@ -471,7 +470,7 @@ export function PersonalIdentityModal({
       if (status.authenticated) {
         // 换账号视图里旧 token 仍是 authenticated：登录流程没结束前别急着报成功
         if (linked && status.loginInProgress) {
-          toast.info('登录流程仍在进行：请先在浏览器 / 设备上完成钉钉授权，再刷新状态');
+          toast.info('请先在钉钉页面确认授权，再刷新状态');
           return;
         }
         successClose();
@@ -483,11 +482,11 @@ export function PersonalIdentityModal({
         setNow(Date.now());
         attemptedRef.current = true;
         setPhase('waiting');
-        toast.info('登录流程仍在进行：完成授权后会自动刷新，也可以再点一次「我已登录，刷新状态」');
+        toast.info('正在等待钉钉确认，完成后会自动刷新');
         return;
       }
       setPhase('timeout');
-      toast.info('还没检测到登录：请先在浏览器 / 设备完成钉钉授权，再点「我已登录，刷新状态」');
+      toast.info('请在钉钉页面完成授权，再点「我已登录，刷新状态」');
     } catch (e) {
       if (isOwnerRequired(e)) setOwnerRequired(true);
       else toast.error(e instanceof Error ? e.message : '刷新状态失败，请检查 LinkHub 是否在运行');
@@ -505,7 +504,7 @@ export function PersonalIdentityModal({
           if (status.authenticated) { successClose(); return; }
           setProbeMissing(status.available === false);
           onRefreshRef.current?.();
-          if (status.available === false) toast.warning('服务器的钉钉登录工具仍未就绪，请联系部署维护人。');
+          if (status.available === false) toast.warning('仍无法登录钉钉，请联系管理员。');
           else toast.info('已重新查询服务器状态，请查看钉钉卡片。');
         } catch (e) {
           if (isOwnerRequired(e)) setOwnerRequired(true);
@@ -514,7 +513,7 @@ export function PersonalIdentityModal({
         return;
       }
       onRefreshRef.current?.();
-      toast.success('已重新检测，请查看账号卡片上的身份状态');
+      toast.success('已检查，请查看钉钉连接状态');
     } finally {
       setRefreshing(false);
     }
@@ -523,7 +522,7 @@ export function PersonalIdentityModal({
   async function logout(): Promise<void> {
     try {
       await store.dingtalkPersonalLogout();
-      toast.success('已退出你的钉钉账号，需要以本人身份收发时请重新授权。');
+      toast.success('已退出钉钉。重新登录后可继续使用。');
       onRefreshRef.current?.();
       onCloseRef.current();
     } catch (e) {
@@ -534,8 +533,8 @@ export function PersonalIdentityModal({
   function renderInstall(): ReactNode {
     if (deviceOnly) return (
       <Space direction="vertical" size="middle">
-        <Alert type="warning" showIcon message="服务器的钉钉登录工具还没就绪"
-          description="请部署维护人检查服务器上的 dws 是否支持设备码登录。你不需要在自己的电脑安装工具，处理后回这里重新检测。" />
+        <Alert type="warning" showIcon message="请管理员开通钉钉登录"
+          description="你的电脑不用安装工具。管理员开通后，点「重新检测服务器」。" />
         <Button icon={<ReloadOutlined />} loading={refreshing} onClick={() => void refreshDetection()}>
           重新检测服务器
         </Button>
@@ -546,8 +545,8 @@ export function PersonalIdentityModal({
         <Alert
           type="warning"
           showIcon
-          message="这台电脑还没装钉钉官方登录工具"
-          description="请在运行 LinkHub 的电脑上安装钉钉官方工具。检测通过后还需你本人授权，再检查收发状态。"
+          message="请先安装钉钉登录工具"
+          description="请在运行 LinkHub 的电脑上安装。装好后回来登录。"
         />
         <ol className="personal-modal__steps">
           <li>
@@ -585,7 +584,7 @@ export function PersonalIdentityModal({
       <Space direction="vertical" size="middle" style={{ width: '100%' }}>
         <div className="personal-modal__linked">
           <Tag color="success" icon={<CheckCircleFilled />}>
-            已连接本人账号
+            已登录钉钉
           </Tag>
           <span className="personal-modal__linked-name">{user?.displayName ?? '当前登录用户'}</span>
         </div>
@@ -599,10 +598,10 @@ export function PersonalIdentityModal({
         <Alert
           type="info"
           showIcon
-          message="本人授权与真实收发要分别确认"
+          message="下一步，检查消息收发"
           description={deviceOnly
-            ? '只关联你当前的 LinkHub 账号。回到「连接账号 → 钉钉」查看收发状态。'
-            : '回到「连接账号 → 钉钉」核对本人发送和接收是否已开启。仅完成登录，不代表消息已经送达。'}
+            ? '只关联你当前的 LinkHub 账号。关闭弹窗，查看钉钉的收发状态。'
+            : '关闭弹窗，查看钉钉的收发状态。请和同事互发一条消息确认。'}
         />
         <DingTalkSelfTest />
         <div className="personal-modal__actions">
@@ -614,7 +613,7 @@ export function PersonalIdentityModal({
             重新登录（换账号）
           </Button>
           <Popconfirm
-            title="注销钉钉本人身份？"
+            title="退出当前钉钉账号？"
             description="退出后将停止使用你的钉钉账号收发，可随时重新授权。"
             okText="注销"
             cancelText="取消"
@@ -635,10 +634,10 @@ export function PersonalIdentityModal({
         <Alert
           type="info"
           showIcon
-          message={deviceOnly ? '只连接你的钉钉账号' : '选一种方式开始授权'}
+          message={deviceOnly ? '只连接你的钉钉账号' : '选择登录方式'}
           description={deviceOnly
-            ? '先点「生成钉钉授权码」，再点「打开授权页」。用你自己的钉钉账号确认，不用创建应用。'
-            : 'LinkHub 跑在你正在用的电脑上，选浏览器登录；部署在 WorkBuddy 或其他远程服务器上，选设备码。两种方式都不需要打开钉钉开发者后台。'}
+            ? '点「生成钉钉授权码」，再点「打开授权页」确认。'
+            : '在这台电脑上启动的 LinkHub，选「用浏览器登录」。用别人分享的网址，选「使用授权码登录」。'}
         />
         {!deviceOnly && <div className="personal-modal__method">
           <Button
@@ -651,11 +650,11 @@ export function PersonalIdentityModal({
             onClick={() => void startLogin('browser')}
             data-testid="login-browser"
           >
-            用浏览器登录（推荐）
+            用浏览器登录
           </Button>
           <div className="personal-modal__method-hint">
-            打开钉钉官方授权页后，扫码登录并点「同意」，然后回到 LinkHub 等待连接完成。
-            <strong> 不用输入设备码。</strong>
+            用手机钉钉扫码，选好组织后
+            <strong>点「同意」。</strong>
           </div>
         </div>}
 
@@ -670,15 +669,15 @@ export function PersonalIdentityModal({
             onClick={() => void startLogin('device')}
             data-testid="login-device"
           >
-            {deviceOnly ? '生成钉钉授权码' : '使用设备码登录（远程/无浏览器）'}
+            {deviceOnly ? '生成钉钉授权码' : '使用授权码登录'}
           </Button>
           <div className="personal-modal__method-hint">
-            只在钉钉官方页使用本次授权码，不要把授权码或链接发给别人。审批通过或授权码过期后，请重新获取。
+            请在钉钉官方页确认。不要把授权码或链接发给别人。
           </div>
         </div>
 
         {!deviceOnly && <details className="personal-modal__details">
-          <summary>终端手动登录（高级 / 开发者，可选）</summary>
+          <summary>管理员手动登录</summary>
           <div className="personal-modal__line">
             在运行 LinkHub 的机器终端执行：<Command text={user?.loginCommand ?? 'dws auth login'} />
           </div>
@@ -721,7 +720,7 @@ export function PersonalIdentityModal({
       >
         <div className="personal-modal__start-title">
           {isDevice ? <MobileOutlined /> : <GlobalOutlined />}
-          {deviceOnly ? '确认钉钉本人授权' : isDevice ? '使用设备码登录（远程/无浏览器）' : '用浏览器登录（推荐）'}
+          {deviceOnly ? '在钉钉确认登录' : isDevice ? '使用授权码登录' : '用浏览器登录'}
         </div>
         {canAuthorize && <DingTalkAuthSteps device={isDevice} switching={linked} hasLink={!missingUrl} />}
         {!deviceOnly && info.instructions && !instructionsRedundant && (
@@ -735,11 +734,11 @@ export function PersonalIdentityModal({
           <Alert
             type="warning"
             showIcon
-            message="登录流程已过期"
+            message="本次登录已过期"
             description={
               isDevice
-                ? '授权码已过期，请点「重新获取授权码」后再输入；不要继续使用旧码，否则钉钉页面会提示「授权码无效或已过期」。'
-                : '本次浏览器登录已超时，请点「重新发起」重新打开授权页。'
+                ? '点「重新获取授权码」。不要继续使用旧码。'
+                : '点「重新发起」，再打开授权页。'
             }
           />
         )}
@@ -747,8 +746,8 @@ export function PersonalIdentityModal({
           <Alert
             type="info"
             showIcon
-            message="没有拿到设备码"
-            description="点「我已登录，刷新状态」重新检查；仍没有码时点「重新获取授权码」，不要使用旧码。"
+            message="还没收到授权码"
+            description="点「我已登录，刷新状态」。仍没有码时点「重新获取授权码」。"
           />
         )}
         {isDevice && missingUrl && !missingCode && !expired && phase !== 'error' && (
@@ -756,7 +755,7 @@ export function PersonalIdentityModal({
             type="info"
             showIcon
             message="没有拿到授权链接"
-            description="点「我已登录，刷新状态」重新检查；仍没有链接时点「重新获取授权码」，不要使用旧链接。"
+            description="点「我已登录，刷新状态」。仍没有链接时点「重新获取授权码」。"
           />
         )}
 
@@ -851,7 +850,7 @@ export function PersonalIdentityModal({
           <div className="personal-modal__hint">
             {isDevice
               ? '可以在自己的另一台设备上打开。不要把授权码或链接转发给他人。'
-              : '授权地址只能在运行 LinkHub 的这台电脑上打开；如果 LinkHub 跑在服务器 / 容器里，请改用设备码登录。'}
+              : '授权页只能在运行 LinkHub 的这台电脑上打开。其他设备请改用授权码登录。'}
           </div>
         )}
 
@@ -860,7 +859,7 @@ export function PersonalIdentityModal({
             type="warning"
             showIcon
             message="浏览器拦截了弹窗"
-            description="请点上面的授权链接，或复制授权地址到本机浏览器打开（授权地址只在本次登录有效）。"
+            description="点「打开授权页」，或复制链接到这台电脑的浏览器。"
           />
         )}
 
@@ -874,12 +873,12 @@ export function PersonalIdentityModal({
         {waiting && !expired && (
           <div className="personal-modal__waiting" role="status">
             <span className="personal-modal__pulse" aria-hidden="true" />
-            正在自动检测登录状态（每 2 秒一次）…
+            正在等待钉钉确认…
           </div>
         )}
         {phase === 'timeout' && (
           <div className="personal-modal__hint">
-            自动检测已停止：完成授权后点「我已登录，刷新状态」，或重新发起登录。
+            确认后点「我已登录，刷新状态」。
           </div>
         )}
 
@@ -920,7 +919,7 @@ export function PersonalIdentityModal({
                 disabled={startingMode === 'browser'}
                 onClick={() => void startLogin('device', { force: true })}
               >
-                改用设备码登录
+                改用授权码登录
               </Button>
               <Button
                 icon={<ReloadOutlined />}
@@ -947,8 +946,8 @@ export function PersonalIdentityModal({
           <Alert
             type="error"
             showIcon
-            message="拉起登录失败"
-            description={error || (deviceOnly ? '请重新生成授权码，仍失败请联系部署维护人。' : '请检查 LinkHub 是否在运行、本机工具是否可用，然后重试。')}
+            message="无法启动钉钉登录"
+            description={error || (deviceOnly ? '请重新获取授权码，仍失败请联系管理员。' : '请检查 LinkHub 是否在运行、本机工具是否可用，然后重试。')}
           />
         )}
         {phase === 'timeout' && !active && (
@@ -957,7 +956,7 @@ export function PersonalIdentityModal({
             showIcon
             icon={<WarningOutlined />}
             message="还没有检测到登录"
-            description="请先在浏览器 / 设备完成钉钉授权；完成后点「我已登录，刷新状态」，或重新发起登录。"
+            description="请先在钉钉页面确认，再点「我已登录，刷新状态」。"
           />
         )}
 
@@ -992,8 +991,8 @@ export function PersonalIdentityModal({
         showIcon
         message={deviceOnly ? '服务器还没有开放个人连接' : '需要 LinkHub 主人账号'}
         description={deviceOnly
-          ? '这是 LinkHub 服务权限问题，不是钉钉登录失败。请让部署维护人核对账号隔离设置，处理后用自己的 LinkHub 账号重试。'
-          : '这是 LinkHub 的账号权限，不是钉钉登录失败。请切换到这套 LinkHub 的主人账号，再打开「连接账号 → 钉钉」完成授权。不知道哪个是主人账号，就请部署 LinkHub 的人操作。换设备码或去钉钉开发者后台都不能解决这个提示。'}
+          ? '请管理员允许你连接个人账号，开通后重新登录。'
+          : '请切换到这套 LinkHub 的主人账号，再点「连接账号 → 钉钉」。不知道该用哪个账号时，请联系机主。'}
       />
     );
   } else if (mockMode && user && !deviceOnly) {
@@ -1004,13 +1003,13 @@ export function PersonalIdentityModal({
         showIcon
         message={
           linked
-            ? '本人账号已登录，但钉钉当前仍是演示模式（不会真实收发）'
-            : '钉钉当前是演示模式：可以先登录本人账号'
+            ? '已登录，暂时只能收发模拟消息'
+            : '正在演示，请先登录钉钉'
         }
         description={
           linked
-            ? '登录本身已成功，但收发仍是模拟。请到「连接账号」页启用「仅用本人身份」（立即生效，无需重启），之后消息才会以本人身份真实收发。'
-            : '先完成本人授权，再回「连接账号 → 钉钉」检查真实收发是否已启用。'
+            ? '关闭弹窗，在钉钉卡片中点「启用我的钉钉账号」。'
+            : '登录后，回到钉钉卡片检查消息收发状态。'
         }
       />
     );
@@ -1028,7 +1027,7 @@ export function PersonalIdentityModal({
           type="info"
           showIcon
           message="暂时读不到钉钉的连接状态"
-          description="可能是 LinkHub 版本较旧，或服务暂时不可用；刷新后重试。"
+          description="点「刷新状态」。仍然失败时请联系管理员。"
         />
         <Button icon={<ReloadOutlined />} loading={refreshing} onClick={() => void refreshDetection()}>
           刷新状态
@@ -1047,7 +1046,7 @@ export function PersonalIdentityModal({
     <Modal
       open={open}
       onCancel={onClose}
-      title="连接钉钉本人账号"
+      title="连接钉钉"
       width={600}
       destroyOnHidden
       /** 内容较高：贴顶部摆放而不是垂直居中，避免上下留白不均、底部按钮被裁 */

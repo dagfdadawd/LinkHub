@@ -192,7 +192,7 @@ function renderPage() {
 
 async function showSetup(platform: OnboardingStep['id'], advanced = false) {
   const card = await screen.findByTestId(`connect-step-${platform}`);
-  const toggle = within(card).queryByRole('button', { name: /开始设置|查看详情/ });
+  const toggle = within(card).queryByRole('button', { name: /开始设置|查看详情|查看处理方法/ });
   if (toggle) fireEvent.click(toggle);
   if (advanced) fireEvent.click(within(card).getByText('进阶设置与排查'));
   return card;
@@ -232,14 +232,14 @@ describe('连接权限与部署能力', () => {
     hoisted.authStatus.mockResolvedValueOnce({ user: member, machineOwner: null })
       .mockResolvedValueOnce({ user: owner, machineOwner: owner });
     renderPage();
-    expect(await screen.findByText(/当前是本机成员/)).toBeInTheDocument();
+    expect(await screen.findByText(/请用主人账号连接平台/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '登录主人账号' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '返回收件箱' })).toBeInTheDocument();
     expect(screen.queryByText('高级配置')).toBeNull();
     expect(hoisted.store.mailAccounts).not.toHaveBeenCalled();
     expect(hoisted.store.refreshAppConfig).not.toHaveBeenCalled();
     act(() => { switchSession('one'); });
-    expect(await screen.findByText(/你是本机主人/)).toBeInTheDocument();
+    expect(await screen.findByText(/所有 LinkHub 账号共用这些连接/)).toBeInTheDocument();
     expect(await screen.findByTestId('connect-step-wechat')).toBeInTheDocument();
     expect(hoisted.store.refreshAppConfig).toHaveBeenCalledTimes(1);
   });
@@ -255,7 +255,7 @@ describe('连接权限与部署能力', () => {
     act(() => setSession({ token: 'two', user: member }));
     expect(await screen.findByText(/暂时无法确认当前账号/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '重新检测权限' }));
-    expect(await screen.findByText(/当前是本机成员/)).toBeInTheDocument();
+    expect(await screen.findByText(/请用主人账号连接平台/)).toBeInTheDocument();
     await act(async () => { resolve({ user: owner, machineOwner: owner }); });
     expect(screen.queryByText('高级配置')).toBeNull();
     expect(hoisted.store.refreshOnboarding).not.toHaveBeenCalled();
@@ -274,16 +274,16 @@ describe('连接权限与部署能力', () => {
     hoisted.store.refreshOnboarding.mockResolvedValue(view);
     renderPage();
     const card = await showSetup('dingtalk');
-    expect(screen.getByText('已就绪 0 / 3')).toBeInTheDocument();
+    expect(screen.getByText('已连接 0 / 3')).toBeInTheDocument();
     expect(screen.getByTestId('connect-step-feishu')).toBeInTheDocument();
     expect(screen.queryByTestId('connect-step-wechat')).toBeNull();
     expect(screen.queryByText(/高级配置|机器人|进阶设置与排查/)).toBeNull();
     expect(screen.queryByRole('link', { name: /开发者后台/ })).toBeNull();
-    expect(within(card).getByRole('button', { name: /登录钉钉本人账号/ })).toBeInTheDocument();
+    expect(within(card).getByRole('button', { name: /登录钉钉/ })).toBeInTheDocument();
     fireEvent.click(within(card).getByRole('button', { name: /再查一次连接/ }));
     await waitFor(() => expect(hoisted.store.refreshOnboarding).toHaveBeenCalledTimes(2));
     const feishuCard = await showSetup('feishu');
-    expect(within(feishuCard).getByText('三步连上你的飞书')).toBeVisible();
+    expect(within(feishuCard).getByText('登录飞书并确认')).toBeVisible();
     // 旧返回里不带 feishu- 前缀的飞书动作不应变成隔离档主按钮。
     expect(within(feishuCard).queryByRole('button', { name: /连接飞书账号|复制管理员清单/ })).toBeNull();
     const mailCard = await showSetup('mail');
@@ -301,7 +301,7 @@ describe('连接权限与部署能力', () => {
     }));
     renderPage();
     await showSetup('mail');
-    expect(screen.getAllByText('管理员尚未启用邮箱').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('请管理员检查邮箱的收发设置，处理后点「刷新状态」。').length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: /添加.*邮箱/ })).toBeNull();
     await showSetup('dingtalk');
     expect(screen.queryByRole('button', { name: /登录钉钉/ })).toBeNull();
@@ -320,9 +320,9 @@ describe('连接权限与部署能力', () => {
     }));
     renderPage();
     const card = await showSetup('dingtalk');
-    expect(within(card).queryByRole('button', { name: /登录钉钉本人账号|切回自动身份/ })).toBeNull();
+    expect(within(card).queryByRole('button', { name: /登录钉钉|切回自动身份/ })).toBeNull();
     expect(within(card).getByRole('button', { name: /刷新连接状态/ })).toBeInTheDocument();
-    fireEvent.click(within(card).getByRole('button', { name: /管理钉钉本人账号/ }));
+    fireEvent.click(within(card).getByRole('button', { name: /管理钉钉账号/ }));
     const modal = await screen.findByRole('dialog');
     expect(within(modal).getByRole('button', { name: /重新登录（换账号）/ })).toBeInTheDocument();
     expect(within(modal).getByRole('button', { name: /注\s*销/ })).toBeInTheDocument();
@@ -336,7 +336,7 @@ describe('连接权限与部署能力', () => {
     }));
     renderPage();
     const card = await showSetup('dingtalk');
-    expect(within(card).getAllByText('管理员已关闭接收').length).toBeGreaterThan(0);
+    expect(within(card).getAllByText('请管理员开启钉钉收发，处理后点「刷新状态」。').length).toBeGreaterThan(0);
     expect(within(card).queryByRole('button', { name: /登录|启用本人身份|填写钉钉/ })).toBeNull();
   });
 });
@@ -345,7 +345,7 @@ describe('连接账号页（授权中心）渲染', () => {
   it('首屏先显示设置入口，不直接跳到外站；展开一个平台时收起另一个', async () => {
     renderPage();
 
-    expect(await screen.findByText('已就绪 1 / 4')).toBeInTheDocument();
+    expect(await screen.findByText('已连接 1 / 4')).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /打开飞书开发者后台/ })).toBeNull();
     expect(screen.queryByRole('link', { name: /打开钉钉开发者后台/ })).toBeNull();
     expect(screen.queryByRole('link', { name: /打开 QQ 邮箱/ })).toBeNull();
@@ -358,10 +358,10 @@ describe('连接账号页（授权中心）渲染', () => {
       'connect-step-feishu',
       'connect-step-wechat',
     ]);
-    expect(within(cards[0] as HTMLElement).getByText('需本人授权')).toBeInTheDocument();
+    expect(within(cards[0] as HTMLElement).getByText('待添加')).toBeInTheDocument();
     expect(within(cards[1] as HTMLElement).getByText('需安装')).toBeInTheDocument();
-    expect(within(cards[2] as HTMLElement).getByText('需本人授权')).toBeInTheDocument();
-    expect(within(cards[3] as HTMLElement).getByText('已就绪')).toBeInTheDocument();
+    expect(within(cards[2] as HTMLElement).getByText('待登录')).toBeInTheDocument();
+    expect(within(cards[3] as HTMLElement).getByText('已连接')).toBeInTheDocument();
     // 未就绪的卡片直接展开动作；已就绪卡片默认折叠（详情按钮在卡片头，动作按钮在 body）
     expect(within(cards[3] as HTMLElement).getByRole('button', { name: /查看详情/ })).toBeInTheDocument();
     const dingtalk = await showSetup('dingtalk', true);
@@ -419,15 +419,48 @@ describe('连接账号页（授权中心）渲染', () => {
       .toHaveTextContent('最近 30 天新入库 6 条，重复 10 条，跳过 4 条，1 个会话没拉成功');
   });
 
+  it('同一列表有正常邮箱和收信失败的邮箱时，指出需检查的邮箱，不让用户重复添加', async () => {
+    hoisted.store.refreshOnboarding.mockResolvedValue(onboardingView({
+      steps: [step('mail', 'error', { detail: { accounts: [
+        { key: 'env-1', receiveState: 'ready', canSend: true },
+        { key: 'local-1', receiveState: 'failed', canSend: true, receiveHint: 'IMAP 检查失败' },
+      ] } })],
+    }));
+    renderPage();
+    const card = await showSetup('mail');
+    expect(within(card).getByText(/m\*\*\*e@qq.com 收信检查失败/)).toHaveTextContent('刷新状态');
+    expect(within(card).getByText('可收信')).toBeVisible();
+    expect(within(card).getByText('先检查收信失败的邮箱')).toBeVisible();
+    expect(within(card).queryByText(/三步连上你的邮箱|IMAP 检查失败/)).toBeNull();
+    expect(within(card).getByRole('button', { name: /添加邮箱账号$/ })).toBeVisible();
+  });
+
+  it('只可发送时引导刷新，已连接时提示查看消息，微信未连接时先登录电脑版', async () => {
+    hoisted.store.refreshOnboarding.mockResolvedValue(onboardingView({
+      steps: [
+        step('dingtalk', 'error', { detail: { personalBlocked: true, canSend: true, canReceive: false } }),
+        step('feishu', 'ready', { detail: { identity: { linked: true, displayName: '测试同事' } } }),
+        step('wechat', 'needs_install'),
+      ],
+    }));
+    renderPage();
+    const ding = await screen.findByTestId('connect-step-dingtalk');
+    expect(ding).toHaveTextContent('仅可发送');
+    expect(ding).toHaveTextContent('刷新状态');
+    expect(screen.getByTestId('connect-step-feishu')).toHaveTextContent('测试同事');
+    expect(screen.getByTestId('connect-step-feishu')).toHaveTextContent('收件箱');
+    expect(screen.getByTestId('connect-step-wechat')).toHaveTextContent('先在这台电脑上登录微信');
+  });
+
   it('邮箱账号列表：脱敏地址 + 来源标签；只有本地账号可删除', async () => {
     renderPage();
     await showSetup('mail');
     const list = await screen.findByTestId('mail-accounts');
     expect(within(list).getByText('m***e@qq.com')).toBeInTheDocument();
     expect(within(list).getByText('z***n@163.com')).toBeInTheDocument();
-    expect(within(list).getByText('本地')).toBeInTheDocument();
-    expect(within(list).getByText('来自部署配置')).toBeInTheDocument();
-    expect(within(list).getByText(/不能在页面删除；请让管理员修改部署配置后重新打开 LinkHub/)).toBeInTheDocument();
+    expect(within(list).getByText('手动添加')).toBeInTheDocument();
+    expect(within(list).getByText('管理员添加')).toBeInTheDocument();
+    expect(within(list).getByText(/如需移除，请联系管理员。/)).toBeInTheDocument();
     // env 来源没有删除按钮；file 来源有
     expect(within(list).getAllByRole('button', { name: /删\s*除/ })).toHaveLength(1);
 
@@ -456,15 +489,15 @@ describe('连接账号页（授权中心）渲染', () => {
       }),
     );
     renderPage();
-    expect(await screen.findByText(/当前是前端演示模式：不会连接真实账号/)).toBeInTheDocument();
-    expect(screen.getByText('已就绪 0 / 4')).toBeInTheDocument();
+    expect(await screen.findByText(/演示模式下不会连接真实账号/)).toBeInTheDocument();
+    expect(screen.getByText('已连接 0 / 4')).toBeInTheDocument();
     expect(screen.getAllByText('演示模式').length).toBe(4);
   });
 
   it('后端未提供 /api/onboarding：给中文升级提示与重试，不白屏', async () => {
     hoisted.store.refreshOnboarding.mockResolvedValue(null);
     renderPage();
-    expect(await screen.findByText('授权中心暂不可用')).toBeInTheDocument();
+    expect(await screen.findByText('暂时无法检查账号连接')).toBeInTheDocument();
     expect(screen.getByText(/暂时读不到连接状态/)).toBeInTheDocument();
     const preparation = screen.getByRole('region', { name: '连接前可以准备' });
     expect(within(preparation).getByText(/选择|选服务商/)).toBeInTheDocument();
@@ -506,11 +539,11 @@ describe('连接账号页动作分发', () => {
     expect(screen.getByText('命令')).toBeInTheDocument();
   });
 
-  it('api 动作（钉钉）：只打开「连接钉钉本人账号」弹窗，不预写 identity', async () => {
+  it('api 动作（钉钉）：只打开「连接钉钉」弹窗，不预写 identity', async () => {
     renderPage();
     await showSetup('dingtalk');
-    fireEvent.click(await screen.findByRole('button', { name: /用钉钉本人账号登录（推荐，无需机器人应用）/ }));
-    expect(await screen.findByText('连接钉钉本人账号')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: /^(?:global )?登录钉钉$/ }));
+    expect(await screen.findByText('连接钉钉')).toBeInTheDocument();
     // 二轮 UI 复验 P1：登录前不得 PUT identity（取消/关闭必须无副作用）
     expect(hoisted.store.saveAppConfig).not.toHaveBeenCalled();
   });
@@ -587,7 +620,7 @@ describe('白号改造：缺凭据 / 一登即用 / 邮箱验证', () => {
     // 不把内部变量名直接铺给客户
     expect(missing.textContent).not.toContain('FEISHU_APP_ID');
 
-    fireEvent.click(within(card).getByRole('button', { name: /填写飞书应用凭据/ }));
+    fireEvent.click(within(card).getByRole('button', { name: /填写飞书应用信息/ }));
     await waitFor(() =>
       expect(document.querySelector('.ant-modal-title')?.textContent).toContain('平台应用配置'),
     );
@@ -612,8 +645,8 @@ describe('白号改造：缺凭据 / 一登即用 / 邮箱验证', () => {
     renderPage();
 
     await showSetup('dingtalk');
-    fireEvent.click(await screen.findByRole('button', { name: /用钉钉本人账号登录（推荐，无需机器人应用）/ }));
-    expect(await screen.findByText('连接钉钉本人账号')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: /^(?:global )?登录钉钉$/ }));
+    expect(await screen.findByText('连接钉钉')).toBeInTheDocument();
     expect(hoisted.store.saveAppConfig).not.toHaveBeenCalled();
   });
 
@@ -623,13 +656,13 @@ describe('白号改造：缺凭据 / 一登即用 / 邮箱验证', () => {
     );
     renderPage();
 
-    expect(await screen.findByText('已就绪 1 / 4')).toBeInTheDocument();
+    expect(await screen.findByText('已连接 1 / 4')).toBeInTheDocument();
     // 后端仍给 0 时用「未就绪数」兜底，避免误导客户「没有待办」
-    expect(screen.getByText(/待处理 3 项/)).toBeInTheDocument();
-    expect(screen.queryByText('所有平台均已就绪')).not.toBeInTheDocument();
+    expect(screen.getByText(/还有 3 个平台未完成设置/)).toBeInTheDocument();
+    expect(screen.queryByText('平台已全部连接')).not.toBeInTheDocument();
   });
 
-  it('未验证邮箱账号：显示「未验证」并可点「测试验证」调用 verify 接口', async () => {
+  it('未验证邮箱账号：显示「未验证」并可点「验证邮箱」调用 verify 接口', async () => {
     hoisted.store.mailAccounts.mockResolvedValue([
       { key: 'u1', maskedAddress: 'u***1@qq.com', provider: 'qq', source: 'file', verified: false },
     ]);
@@ -637,7 +670,7 @@ describe('白号改造：缺凭据 / 一登即用 / 邮箱验证', () => {
 
     await showSetup('mail');
     expect(await screen.findByText('未验证')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /测试验证/ }));
+    fireEvent.click(screen.getByRole('button', { name: /验证邮箱/ }));
     await waitFor(() => expect(hoisted.store.mailAccountVerify).toHaveBeenCalledWith('u1'));
   });
 
@@ -708,14 +741,14 @@ describe('二轮 UI 复验：钉钉登录时序 / 未登录提示 / .env 锁定'
 
     await showSetup('dingtalk');
     expect(await screen.findByTestId('dingtalk-identity-warning')).toHaveTextContent(
-      /已启用「仅本人身份」但当前未登录/,
+      /登录前无法发送消息/,
     );
-    const relogin = await screen.findByRole('button', { name: /重新登录钉钉本人账号/ });
+    const relogin = await screen.findByRole('button', { name: /重新登录钉钉/ });
     hoisted.store.dingtalkPersonalStatus.mockResolvedValue({ available: true, authenticated: false });
     hoisted.store.dingtalkPersonalLogin.mockClear();
     fireEvent.click(relogin);
-    expect(await screen.findByText('选一种方式开始授权')).toBeInTheDocument();
-    expect(screen.getByText(/部署在 WorkBuddy 或其他远程服务器上，选设备码/)).toBeInTheDocument();
+    expect(await screen.findByText('选择登录方式')).toBeInTheDocument();
+    expect(screen.getByText(/用别人分享的网址，选「使用授权码登录」/)).toBeInTheDocument();
     expect(hoisted.store.dingtalkPersonalLogin).not.toHaveBeenCalled();
   });
 
@@ -758,7 +791,7 @@ describe('二轮 UI 复验：钉钉登录时序 / 未登录提示 / .env 锁定'
     renderPage();
 
     await showSetup('dingtalk');
-    fireEvent.click(await screen.findByRole('button', { name: /启用本人身份模式/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /启用我的钉钉账号/ }));
     expect(await screen.findByTestId('connect-config-warning')).toHaveTextContent(/钉钉身份策略/);
     expect(screen.queryByText(/已立即生效（无需重启）/)).not.toBeInTheDocument();
   });
@@ -767,8 +800,8 @@ describe('二轮 UI 复验：钉钉登录时序 / 未登录提示 / .env 锁定'
     makeState({ onboarding: onboardingView() });
     renderPage();
     await showSetup('dingtalk');
-    fireEvent.click(await screen.findByRole('button', { name: /用钉钉本人账号登录（推荐，无需机器人应用）/ }));
-    expect(await screen.findByText('连接钉钉本人账号')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: /^(?:global )?登录钉钉$/ }));
+    expect(await screen.findByText('连接钉钉')).toBeInTheDocument();
     const footerClose = document.querySelector('.ant-modal-footer button');
     expect(footerClose).not.toBeNull();
     fireEvent.click(footerClose as HTMLElement);
@@ -815,7 +848,7 @@ describe('二轮复验：身份热应用 / 飞书真实模式动作', () => {
     renderPage();
 
     await showSetup('dingtalk');
-    fireEvent.click(await screen.findByRole('button', { name: /启用本人身份模式/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /启用我的钉钉账号/ }));
     await waitFor(() =>
       expect(hoisted.store.saveAppConfig).toHaveBeenCalledWith({ identity: { dingtalk: 'user' } }),
     );

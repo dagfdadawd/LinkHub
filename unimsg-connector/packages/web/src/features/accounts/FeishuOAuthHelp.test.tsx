@@ -29,13 +29,13 @@ function renderHelp(patch: Partial<Parameters<typeof FeishuOAuthHelp>[0]> = {}) 
 }
 
 describe('FeishuOAuthHelp（20029 自解释面板）', () => {
-  it('结论先行：标题写 20029，正文写清 安全设置 → 重定向 URL，并列出其余原因', () => {
+  it('给出 20029 应对方法、要复制的地址和管理员设置入口', () => {
     renderHelp({ redirectUri: REDIRECT_URI });
 
     expect(screen.getByText(FEISHU_OAUTH_UNFINISHED_TITLE)).toBeInTheDocument();
-    expect(screen.getByText(/打开 飞书开放平台 → 你的应用 → 开发配置 → 安全设置 → 重定向 URL/)).toBeInTheDocument();
+    expect(screen.getByText(/请管理员在飞书应用的「安全设置 → 重定向 URL」中原样添加地址/)).toBeInTheDocument();
     expect(screen.getByTestId('feishu-oauth-unfinished').textContent).toContain('20027');
-    expect(screen.getByTestId('feishu-oauth-unfinished').textContent).toContain('offline_access');
+    expect(screen.getByTestId('feishu-oauth-unfinished').textContent).toContain('请管理员检查收发消息的权限');
     expect(screen.getByTestId('feishu-oauth-unfinished').textContent).toContain('20010');
   });
 

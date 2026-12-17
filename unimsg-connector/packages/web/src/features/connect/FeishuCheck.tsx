@@ -27,7 +27,7 @@ export function FeishuCheck({ check, loadGroups }: {
   return <details className="connect-card__advanced">
     <summary>飞书接入检查</summary>
     <div className="connect-card__advanced-content">
-      <p>切换正式企业后，重新检查应用和本人授权。检查会读取会话列表，不会发送消息或读取正文。</p>
+      <p>点「检查当前应用」查看缺少的权限。只读取会话列表，不读正文，也不发消息。</p>
       <div><Button type="primary" disabled={!!running} loading={running === 'check'} onClick={() => void run('check')}>检查当前应用</Button></div>
       {error && <Alert type="error" message={error} showIcon />}
       {result && <section className="doctor-panel" aria-label="飞书接入检查结果">
@@ -45,7 +45,7 @@ export function FeishuCheck({ check, loadGroups }: {
         {result.checks.some(c => c.id === 'list' && c.status === 'pass') &&
           <Button loading={running === 'groups'} disabled={!!running} onClick={() => void run('groups')}>查找可接收的群</Button>}
         {groups && <div>
-          <p>复制目标群 ID 到飞书设置中的「接收普通发言的群」。{groups.reason}</p>
+          <p>找到群名，复制旁边的群 ID，填入「高级配置 → 飞书 → 接收普通发言的群」。{groups.reason}</p>
           <input type="search" aria-label="筛选群名" placeholder="输入群名筛选" value={keyword} onChange={e => setKeyword(e.target.value)} />
           {visibleGroups.slice(0, 20).map(g => <p key={g.id}>{g.name} <Typography.Text copyable>{g.id}</Typography.Text></p>)}
           {visibleGroups.length > 20 && <p>仅展示前 20 个结果，请缩小范围。</p>}

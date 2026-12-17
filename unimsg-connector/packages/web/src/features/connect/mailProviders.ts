@@ -5,11 +5,12 @@
  * 端口默认按服务商常用值给参考，仍可在「高级设置」里改。
  */
 export const QQ_MAIL_AUTH_GUIDE = 'https://help.mail.qq.com/detail/106/985';
-export const QQ_MAIL_AUTH_PATH = '右上角「设置」→「账号与安全」→「安全设置」→「POP3/IMAP/SMTP 服务」那一栏';
+export const QQ_MAIL_AUTH_PATH = '「设置」→「账号与安全」→「安全设置」→「POP3/IMAP/SMTP 服务」';
 
 export const NETEASE_MAIL_AUTH_GUIDE = 'https://help.mail.126.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac286624f309a1a7089';
-export const NETEASE_MAIL_AUTH_PATH = '顶部「设置」→「POP3/SMTP/IMAP」';
-const neteaseInstructions = (label: string) => `三步：① 打开${label}网页版，点顶部「设置」→「POP3/SMTP/IMAP」。② 点「新增授权密码」（没开过就先开启服务），按提示验证。③ 把生成的那串密码粘到下面，点「测试连接」。`;
+export const NETEASE_MAIL_AUTH_PATH = '「设置」→「POP3/SMTP/IMAP」';
+const neteaseInstructions = (label: string) =>
+  `打开${label}网页版，点${NETEASE_MAIL_AUTH_PATH}。开启收发服务后，点「新增授权密码」。`;
 
 export type MailProviderId = 'qq' | '163' | '126' | 'yeah' | 'gmail' | 'outlook' | 'icloud' | 'custom';
 
@@ -35,7 +36,7 @@ export const MAIL_PROVIDERS: MailProviderPreset[] = [
     smtpHost: 'smtp.qq.com',
     smtpPort: 465,
     helpUrl: 'https://mail.qq.com/',
-    helpText: `三步：① 打开 QQ 邮箱网页版，点右上角「设置」→「账号与安全」→「安全设置」。② 找到「POP3/IMAP/SMTP 服务」那一栏，点「生成授权码」（没开过就先点「开启服务」），按提示验证。③ 把弹出的那串码粘到下面，点「测试连接」。`,
+    helpText: `打开 QQ 邮箱网页版，点${QQ_MAIL_AUTH_PATH}，再点「生成授权码」。未开通时先点「开启服务」。`,
   },
   {
     value: '163',
@@ -75,7 +76,7 @@ export const MAIL_PROVIDERS: MailProviderPreset[] = [
     smtpHost: 'smtp.gmail.com',
     smtpPort: 587,
     helpUrl: 'https://myaccount.google.com/apppasswords',
-    helpText: '三步：① 打开 Google 账号 →「安全性」，先打开两步验证。② 在「应用专用密码」里新建一个，名字随便写。③ 把生成的 16 位密码粘到下面，点「测试连接」。',
+    helpText: '打开 Google 账号，开启两步验证。点「应用专用密码」，为 LinkHub 生成密码。',
   },
   {
     value: 'outlook',
@@ -85,7 +86,7 @@ export const MAIL_PROVIDERS: MailProviderPreset[] = [
     smtpHost: 'smtp.office365.com',
     smtpPort: 587,
     helpUrl: 'https://support.microsoft.com/zh-cn/outlook/pop-imap-and-smtp-settings-for-outlook-com',
-    helpText: 'Outlook 现在不支持授权码登录，这种填法连不上；建议换用 QQ 邮箱、163 邮箱或 Gmail。',
+    helpText: '此处无法用授权码连接 Outlook。请改选 QQ 邮箱、163 邮箱或 Gmail。',
   },
   {
     value: 'icloud',
@@ -95,7 +96,7 @@ export const MAIL_PROVIDERS: MailProviderPreset[] = [
     smtpHost: 'smtp.mail.me.com',
     smtpPort: 587,
     helpUrl: 'https://account.apple.com/',
-    helpText: '三步：① 打开 Apple 账户 →「登录与安全」→「App 专用密码」。② 点「生成 App 专用密码」，名字随便写。③ 把生成的那串密码粘到下面，点「测试连接」。',
+    helpText: '打开 Apple 账户，选「登录与安全」→「App 专用密码」，点「生成 App 专用密码」。',
   },
   {
     value: 'custom',
@@ -104,7 +105,7 @@ export const MAIL_PROVIDERS: MailProviderPreset[] = [
     imapPort: 993,
     smtpHost: '',
     smtpPort: 465,
-    helpText: '填公司邮箱管理员给你的收发信服务器地址和端口；不知道就问管理员。',
+    helpText: '请向邮箱管理员索取收发信地址和端口，展开「高级设置」填写。',
   },
 ];
 

@@ -104,7 +104,7 @@ describe('AppConfigModal（平台应用配置，白号 P0-1）', () => {
     renderModal();
 
     expect(await screen.findByLabelText('App ID')).toBeInTheDocument();
-    expect(screen.getAllByText('由部署配置固定（不可覆盖）').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('仅管理员可改').length).toBeGreaterThan(0);
     expect(screen.getByText('当前：cli_****abcd')).toBeInTheDocument();
     // env 已配置的字段锁定，不能在界面覆盖运维配置
     expect(screen.getByLabelText('App ID')).toBeDisabled();
@@ -201,7 +201,7 @@ describe('AppConfigModal（平台应用配置，白号 P0-1）', () => {
     fireEvent.change(screen.getByLabelText('Client Secret'), { target: { value: 'secret-1' } });
     fireEvent.click(screen.getByRole('button', { name: '保存配置' }));
 
-    expect(await screen.findByText(/部分配置由部署配置固定，本次保存没有覆盖/)).toBeInTheDocument();
+    expect(await screen.findByText(/部分设置只能由管理员修改/)).toBeInTheDocument();
   });
 });
 

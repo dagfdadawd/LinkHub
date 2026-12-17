@@ -108,16 +108,11 @@ describe('飞书 OAuth 回跳反馈', () => {
 });
 
 describe('飞书 20029 自解释文案', () => {
-  it('标题直接点出 20029；正文说清「把哪个地址填到哪里」', () => {
-    expect(FEISHU_OAUTH_UNFINISHED_TITLE).toContain('飞书授权未完成');
-    expect(FEISHU_OAUTH_UNFINISHED_TITLE).toContain('20029');
-    expect(FEISHU_OAUTH_UNFINISHED_TITLE).toContain('重定向 URL 有误');
-
-    expect(FEISHU_OAUTH_REDIRECT_GUIDE).toContain('飞书开放平台只认已登记的回调地址');
-    expect(FEISHU_OAUTH_REDIRECT_GUIDE).toContain('安全设置 → 重定向 URL');
-    expect(FEISHU_OAUTH_REDIRECT_GUIDE).toContain('原样添加');
-    expect(FEISHU_OAUTH_REDIRECT_GUIDE).toContain('含端口、路径，不加结尾斜杠');
-    expect(FEISHU_OAUTH_REDIRECT_GUIDE).toContain('测试应用保存即生效');
+  it('区分未连接和具体的 20029 错误，提示复制地址给管理员', () => {
+    expect(FEISHU_OAUTH_UNFINISHED_TITLE).toContain('飞书还没连上');
+    expect(FEISHU_OAUTH_REDIRECT_GUIDE).toContain('20029 重定向 URL 有误');
+    expect(FEISHU_OAUTH_REDIRECT_GUIDE).toContain('点「复制地址」');
+    expect(FEISHU_OAUTH_REDIRECT_GUIDE).toContain('发给飞书管理员');
   });
 
   it('拿不到回调地址时只给兜底指引，不编造地址', () => {
@@ -129,8 +124,8 @@ describe('飞书 20029 自解释文案', () => {
   it('其余常见原因：每条都有一句话原因 + 可操作动作', () => {
     const joined = FEISHU_OAUTH_COMMON_REASONS.map((item) => `${item.code ?? ''}${item.title}${item.reason}${item.action}`).join('｜');
     expect(joined).toContain('20027');
-    expect(joined).toContain('offline_access');
-    expect(joined).toContain('im:resource');
+    expect(joined).toContain('请管理员检查收发消息的权限');
+    expect(joined).toContain('重新发布应用');
     expect(joined).toContain('20010');
     expect(joined).toContain('可用范围');
     expect(joined).toContain('未发布');

@@ -63,8 +63,8 @@ function GroupChooser({ platform, value, onChange, clearing }: {
       const directory = await services.api.contacts(platform);
       const groups = directory.items.filter(c => c.type === 'group');
       setChoices(groups.map(row => ({ label: row.name + ' · ' + row.id.slice(-6), value: row.id })));
-      setHint(groups.length ? '保存将替换此前的选群范围，重新启动服务后生效。' : directory.reason || '当前没有可用的群，请确认已连接本人账号。');
-    } catch { setHint('群列表读取失败，请检查本人授权。'); }
+      setHint(groups.length ? '保存后只接收新选群的普通消息。请重启 LinkHub 让设置生效。' : directory.reason || '找不到群聊，请先连接自己的账号。');
+    } catch { setHint('读不到群聊列表，请检查账号是否已连接。'); }
     finally { setBusy(false); }
   }
   return <div>
@@ -310,7 +310,7 @@ export function AppConfigModal({
       && Object.keys(modes).length === 0
       && !llmConfig
     ) {
-      errors.push('还没有填写任何配置：请至少填写一个平台的凭据，或切换微信运行模式 / 钉钉「仅用本人身份」。');
+      errors.push('请先填写要修改的内容，再点「保存配置」。');
     }
     return {
       patch: {
@@ -405,7 +405,7 @@ export function AppConfigModal({
           </label>
           {configured ? (
             <Tag color={locked ? 'default' : 'blue'}>
-              {locked ? '由部署配置固定（不可覆盖）' : existing?.source === 'local' ? '本地配置' : '已配置'}
+              {locked ? '仅管理员可改' : existing?.source === 'local' ? '本地配置' : '已配置'}
             </Tag>
           ) : (
             <span className="app-config-field__note">未配置</span>
@@ -431,7 +431,7 @@ export function AppConfigModal({
             value={fieldValue(group.id, def.key)}
             disabled={locked}
             autoComplete="new-password"
-            placeholder={configured ? '已配置，留空保持不变' : def.placeholder ?? '粘贴凭据'}
+            placeholder={configured ? '留空保留原设置' : def.placeholder ?? '粘贴凭据'}
             onChange={(e) => setField(group.id, def.key, e.target.value)}
           />
         ) : (
@@ -439,7 +439,7 @@ export function AppConfigModal({
             id={inputId}
             value={fieldValue(group.id, def.key)}
             disabled={locked}
-            placeholder={configured ? '已配置，留空保持不变' : def.placeholder ?? ''}
+            placeholder={configured ? '留空保留原设置' : def.placeholder ?? ''}
             onChange={(e) => setField(group.id, def.key, e.target.value)}
           />
         )}
@@ -467,10 +467,10 @@ export function AppConfigModal({
     return (
       <div className="app-config-personal" data-testid="app-config-personal-only">
         <div className="app-config-personal__head">
-          <strong>只想用本人身份？不需要钉钉应用</strong>
+          <strong>用自己的钉钉账号收发</strong>
           <span>
-            勾选后保存，会把身份模式切到「仅本人身份」——
-            立即生效、<strong>不需要重启</strong>；之后用「连接账号」页的「用钉钉本人账号登录」完成授权即可。
+            打开下方开关，点「保存配置」。
+            回到「连接账号」点「登录钉钉」。<strong>无需重启。</strong>
           </span>
         </div>
         <div className="app-config-personal__row">
@@ -480,13 +480,13 @@ export function AppConfigModal({
             data-testid="app-config-personal-switch"
             onChange={setPersonalOnly}
           />
-          <span>仅用本人身份（无需机器人凭据）</span>
+          <span>只用我的钉钉账号</span>
           <Tag color={mode === 'user' ? 'success' : 'default'}>
             当前：{mode === 'user' ? '仅本人' : mode === 'bot' ? '仅机器人' : '自动'}
           </Tag>
           {locked && (
             <span className="app-config-field__note">
-              <LockOutlined /> 由部署配置固定（身份策略），不可在此覆盖
+              <LockOutlined /> 请联系管理员更改发送账号
             </span>
           )}
         </div>
@@ -504,19 +504,19 @@ export function AppConfigModal({
     const waitingForWechat = realMode && !restartPending && running && !ready;
     const demo = state.demoMode || (locked && !realMode);
     const status = demo ? '演示模式' : ready ? '已连接' : waitingForWechat ? '等待微信就绪' : '未连接';
-    let guidance = '先在这台 Windows 电脑上打开并登录微信，保持窗口打开，再点「连接微信」。';
+    let guidance = '看到聊天列表后，点下方「连接微信」。';
     if (demo) {
       guidance = state.demoMode
-        ? '请在运行 LinkHub 的 Windows 电脑上连接个人微信。'
+        ? '请在运行 LinkHub 的 Windows 电脑上登录微信。'
         : '请联系管理员开启真实微信连接。';
     } else if (restartPending) {
-      guidance = '请重新打开 LinkHub，再检测微信连接。';
+      guidance = '请重新打开 LinkHub，再点「检测连接」。';
     } else if (ready) {
       guidance = bridge.receiveMode === 'pull'
-        ? '在微信里打开目标聊天，再点收件箱顶部的「导入微信聊天」。如果没读到消息，可改用「手动粘贴」。'
+        ? '先打开要导入的微信聊天，再点收件箱顶部的「导入微信聊天」。看不到消息时选「手动粘贴」。'
         : '新消息会自动进入收件箱。同步时微信可能会切换聊天。';
     } else if (waitingForWechat) {
-      guidance = '请先登录微信并打开主窗口，然后点「重新检测」。';
+      guidance = '请保持微信聊天列表打开，点「重新检测」。';
     }
     let recovery = '请确认 LinkHub 和已登录的微信在同一台 Windows 电脑上，然后重试。';
     if (bridgeError.includes('找不到 Python') || bridgeError.includes('登录已过期')) recovery = bridgeError;
@@ -532,13 +532,13 @@ export function AppConfigModal({
         </div>
         {!demo && !ready && (
           <ol className="app-config-wechat-rpa__steps" data-testid="wechat-steps">
-            <li>在运行 LinkHub 的 Windows 电脑<a href="https://pc.weixin.qq.com/" target="_blank" rel="noopener noreferrer">打开微信官方下载页</a>，点「下载」安装。已安装可跳过；打开微信，按提示扫码并在手机确认，等电脑出现聊天列表。</li>
-            <li>回到此处点「连接微信」；若显示「等待微信就绪」，确认主窗口已登录，再点「重新检测」。</li>
-            <li>连接后点「打开微信收件箱」。手动导入时先打开目标聊天，再从「导入微信聊天」点「读取当前窗口」，填写聊天名称、选单聊或群聊，最后点「导入消息」。</li>
+            <li>没装电脑版微信？<a href="https://pc.weixin.qq.com/" target="_blank" rel="noopener noreferrer">打开微信官方下载页</a>，下载并安装。</li>
+            <li>打开这台电脑上的微信，用手机扫码确认。</li>
+            <li>保持微信窗口打开，回到 LinkHub。</li>
           </ol>
         )}
         <p className="app-config-wechat-rpa__guidance">{guidance}</p>
-        {bridgeError && <Alert type="warning" showIcon message="微信自动连接需要处理" description={recovery} />}
+        {bridgeError && <Alert type="warning" showIcon message="微信还没连上" description={recovery} />}
         {!demo && !restartPending && (
           <div className="app-config-wechat-rpa__row">
             {ready && onWechatInbox ? (
@@ -569,7 +569,7 @@ export function AppConfigModal({
                   { value: 'real', label: '真实微信' },
                 ]}
               />
-              {locked && <span className="app-config-field__note">由部署配置固定</span>}
+              {locked && <span className="app-config-field__note">仅管理员可改</span>}
             </div>
             {group.fields.map((def) => renderField(group, def))}
             <div className="app-config-wechat-rpa__row">
@@ -582,7 +582,7 @@ export function AppConfigModal({
               )}
             </div>
             <div className="app-config-field__note">
-              安装微信连接组件（<strong>管理员操作，普通用户不用管</strong>）
+              <strong>管理员安装微信连接组件</strong>
               <Typography.Text code copyable={{ tooltips: ['复制安装命令', '已复制'] }}>
                 python -m pip install pyautogui pyperclip pywin32 uiautomation
               </Typography.Text>
@@ -604,7 +604,7 @@ export function AppConfigModal({
         <p className="app-config-group__hint">{group.hint}</p>
         {missing.length > 0 && (
           <div className="app-config-group__missing">
-            还缺：{missing.join('、')}（填写并保存后补齐；应用凭据需要重新打开 LinkHub 才生效）
+            请补填 {missing.join('、')}，保存后按提示重新打开 LinkHub。
           </div>
         )}
         {group.id === 'dingtalk' && renderPersonalOnly()}
@@ -642,8 +642,8 @@ export function AppConfigModal({
           className="app-config-alert"
           type="info"
           showIcon
-          message="当前是纯前端演示模式（Mock）"
-          description="演示模式下不会保存真实凭据；连上真实后台后再填写 App ID / Secret 等配置。"
+          message="正在使用演示模式"
+          description="这里不会保存设置。请先连接 LinkHub 服务，再填写应用信息。"
         />
       )}
 
@@ -682,8 +682,8 @@ export function AppConfigModal({
               className="app-config-alert"
               type="warning"
               showIcon
-              message="部分配置由部署配置固定，本次保存没有覆盖"
-              description={`下面这些配置由部署配置固定，页面改不了：${humanizeMissingKeys(saveResult.ignoredByEnv).join('、')}。如需修改，请让管理员改部署配置后重新打开 LinkHub。`}
+              message="部分设置只能由管理员修改"
+              description={`请联系管理员修改 ${humanizeMissingKeys(saveResult.ignoredByEnv).join('、')}，再重新打开 LinkHub。`}
             />
           )}
 
@@ -723,7 +723,7 @@ export function AppConfigModal({
           />
 
           {activeGroup !== 'wechat' && <p className="app-config-footnote">
-            已填的值只显示打码信息，密钥保存后不再回显；下面这些通常由企业管理员提供，普通用户不用管。由部署配置固定的项页面改不了。
+            选择要设置的平台。已保存的密钥不会显示，留空即可保留。
           </p>}
         </>
       ) : null}

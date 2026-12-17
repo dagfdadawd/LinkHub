@@ -74,32 +74,19 @@ const STEP_ICON: Record<string, ReactNode> = {
 };
 
 const PLATFORM_SETUP = {
-  mail: {
-    entry: { label: '打开 QQ 邮箱', url: 'https://mail.qq.com/' },
-    summary: '选择 QQ、163 或其他邮箱，按步骤获取授权码并验证收发。',
-    instructions: 'QQ 邮箱网页版 → 设置 → 账户 → 开启 IMAP/SMTP 并生成授权码。回到这里添加邮箱；其他服务商可在表单中切换。',
-  },
+  mail: { entry: { label: '打开 QQ 邮箱', url: 'https://mail.qq.com/' } },
   dingtalk: {
     entry: { label: '打开钉钉开发者后台', url: 'https://open-dev.dingtalk.com/' },
-    summary: '先检查钉钉官方登录工具，再授权本人的钉钉账号。',
-    instructions: '开发者后台 → 应用开发 → 创建企业内部应用 → 添加机器人并选择 Stream 接收。将应用的 Client ID、Client Secret 和机器人代码填回 LinkHub。',
+    instructions: '创建企业内部应用，添加机器人，选择 Stream 接收。把应用信息和机器人代码填到 LinkHub。',
   },
-  feishu: {
-    entry: { label: '打开飞书开发者后台', url: 'https://open.feishu.cn/app' },
-    summary: '应用已开通就授权本人账号；尚未开通可把步骤交给企业管理员。',
-    instructions: '开发者后台 → 创建企业自建应用 → 凭证与基础信息。将应用凭据填回 LinkHub。使用机器人时添加机器人能力，订阅「接收消息」，选择长连接并发布应用。',
-  },
-  wechat: {
-    entry: { label: '下载 Windows 微信', url: 'https://pc.weixin.qq.com/' },
-    summary: '打开并登录这台 Windows 电脑上的微信，即可开始连接。',
-    instructions: '使用个人微信桌面版。部署在 Docker 里的 LinkHub 需要由管理员设置辅助程序地址。',
-  },
-} satisfies Record<OnboardingStep['id'], { entry: { label: string; url: string }; summary: string; instructions: string }>;
+  feishu: { entry: { label: '打开飞书开发者后台', url: 'https://open.feishu.cn/app' } },
+  wechat: { entry: { label: '下载 Windows 微信', url: 'https://pc.weixin.qq.com/' } },
+};
 
 /** 后端 managers 清单里的「管理员项」：前端只展示/复制，不引导普通用户去改企业后台 */
 function stepOwnerNote(step: OnboardingStep): string | undefined {
-  if (step.state === 'needs_admin') return '需要企业管理员在平台后台开通，可把下面的清单发给管理员。';
-  if (step.state === 'needs_install') return '需要先在这台机器安装/配置运行环境，完成后点「刷新状态」。';
+  if (step.state === 'needs_admin') return '请管理员按下方说明开通。';
+  if (step.state === 'needs_install') return '在使用 LinkHub 的电脑上完成设置后，点「刷新状态」。';
   return undefined;
 }
 
@@ -113,12 +100,12 @@ export function ConnectPage() {
   const shownRole = role === 'pending' ? lastRoleRef.current : role;
   if (shownRole === 'review') return (
     <div className="page connect-page">
-      <header className="page__head connect-page__head"><h1 className="page__title">评审实例的连接范围</h1></header>
-      <Alert type="info" showIcon message="当前连接独立服务器，平台消息为模拟数据"
-        description="登录、消息记录、待办、WebSocket 实时更新与回放均由服务器处理。本实例禁止填写真实密钥和账户。请仅使用虚构内容。" />
+      <header className="page__head connect-page__head"><h1 className="page__title">体验消息收发</h1></header>
+      <Alert type="info" showIcon message="这里只能收发模拟消息"
+        description="请用示例内容练习。不要填写真实账号或密钥。" />
       <div className="connect-card">
-        <h3>验证跨设备同步</h3><p>在两台设备上使用同一评审账号登录。第一台打开「模拟来信」并填写一个测试编号。第二台在收件箱中找到它，回复并加入待办。两端应看到同一条消息的处理记录。</p>
-        <h3>验证平台收发</h3><p>请在团队的标准部署中授权专用测试账号，按《用户使用说明书》逐个平台核对原会话、发送身份和对方收信结果。</p>
+        <h3>用两台设备试一试</h3><p>两台设备登录同一评审账号。在一台上点「模拟来信」并填个编号，在另一台的收件箱里找到它，回复并加入待办。</p>
+        <h3>想用真实账号？</h3><p>请在正式版连接测试账号，按使用说明核对双方收到的消息。</p>
       </div>
     </div>
   );
@@ -128,10 +115,10 @@ export function ConnectPage() {
       <header className="page__head connect-page__head"><h1 className="page__title">连接账号</h1></header>
       <Alert
         type="info" showIcon
-        message={shownRole === 'member' ? '当前是本机成员，只有主人账号可以修改平台连接' : '暂时无法确认当前账号的连接权限'}
+        message={shownRole === 'member' ? '请用主人账号连接平台' : '暂时无法确认当前账号的连接权限'}
         description={shownRole === 'member'
-          ? '这台电脑共用一套平台连接。请主人在自己的账号下设置，或点左下角设置齿轮上方的账号头像，切换到已登录的主人账号。你也可以回到收件箱体验演练。'
-          : '请确认服务可用后重新检测。如果登录已失效，请重新登录。'}
+          ? '你是本机成员。点左下角头像切换到主人账号，或请机主帮你连接。'
+          : '先点「重新检测权限」。如果登录已过期，请重新登录。'}
       />
       <div className="connect-card__actions">
         <Button type="primary" onClick={() => navigate('/inbox')}>返回收件箱</Button>
@@ -189,7 +176,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
         ok = true;
       } else {
         setError(
-          '暂时读不到连接状态。请确认 LinkHub 后端已经启动，然后重试。',
+          '暂时读不到连接状态。请确认 LinkHub 正在运行，再点「重试」。',
         );
       }
       try {
@@ -265,7 +252,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
     const [ok] = await Promise.all([load(true).catch(() => false), store.refreshAccounts()]);
     if (session !== getSession()) return;
     if (ok) toast.success('已刷新各平台连接状态');
-    else toast.error('没读到连接状态，请确认后端已启动后重试');
+    else toast.error('请确认 LinkHub 正在运行，再点「刷新状态」');
   }
 
   /** 打开「平台应用配置」弹窗：定位到对应平台分组 */
@@ -344,7 +331,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
       await Promise.all([load(true), store.refreshAccounts()]);
       return applied;
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : '切换「仅用本人身份」失败，请稍后重试');
+      toast.error(e instanceof Error ? e.message : '未能启用你的钉钉账号，请稍后再试');
       return false;
     }
   }
@@ -370,7 +357,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
       applySaveOutcome(result);
       await Promise.all([load(true), store.refreshAccounts()]);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : '切换真实收信失败，请稍后重试');
+      toast.error(e instanceof Error ? e.message : '未能开启收信，请稍后再试');
     }
   }
 
@@ -380,7 +367,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
     try {
       const result = await store.mailAccountVerify(key);
       if (result.ok) {
-        toast.success('邮箱授权已通过，收信以账号旁的检查状态为准');
+        toast.success('邮箱已验证。等账号旁显示「可收信」再发测试邮件。');
       } else {
         toast.error(result.message ?? '验证失败：请检查邮箱授权码与收信设置');
       }
@@ -399,7 +386,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
       applySaveOutcome(result, true);
       await Promise.all([load(true), store.refreshAccounts()]);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : '切回自动身份失败，请稍后重试');
+      toast.error(e instanceof Error ? e.message : '未能恢复自动选择，请稍后再试');
     }
   }
 
@@ -567,13 +554,13 @@ function ConnectSetup({ owner }: { owner: boolean }) {
     if (mailAccounts.length === 0) {
       return (
         <div className="mail-accounts__empty">
-          还没有通过 LinkHub 添加的邮箱账号。添加后即可在收件箱查看邮件，并以你自己的邮箱回复。
+          还没添加邮箱。
         </div>
       );
     }
     const statusByKey = new Map(mailReceiveViews(onboarding?.steps.find((step) => step.id === 'mail'))
       .map((row) => [row.key, row]));
-    const receiveLabel = { pending: '等待首次收件检查', ready: '收信已就绪', failed: '收件检查失败', disabled: '收信未启用' } as const;
+    const receiveLabel = { pending: '正在检查收信', ready: '可收信', failed: '收信检查失败', disabled: '未开启收信' } as const;
     return (
       <ul className="mail-accounts" data-testid="mail-accounts">
         {mailAccounts.map((account) => {
@@ -587,18 +574,18 @@ function ConnectSetup({ owner }: { owner: boolean }) {
                 <span>{account.provider ? mailProviderLabel(account.provider) : account.label}</span>
               )}
               <Tag color={account.source === 'file' ? 'blue' : 'default'}>
-                {isolated ? '我的账号' : account.source === 'file' ? '本地' : '来自部署配置'}
+                {isolated ? '我的账号' : account.source === 'file' ? '手动添加' : '管理员添加'}
               </Tag>
               {account.verified === true && <Tag color="success">已验证</Tag>}
               {account.verified === false && <Tag color="warning">未验证</Tag>}
               {receive && receive !== 'not_linked' &&
                 <Tag color={receive === 'ready' ? 'success' : 'warning'}>{receiveLabel[receive]}</Tag>}
-              {view?.canSend && <Tag color="blue">可发送</Tag>}
+              {view?.canSend && <Tag color="blue">可发信</Tag>}
             </span>
             {account.source === 'file' ? (
               <Popconfirm
                 title="删除这个邮箱账号？"
-                description={isolated ? '只解除当前账号与该邮箱的连接，不删除邮箱里的邮件。' : '只删除 LinkHub 里保存的账号；部署配置里的不受影响。'}
+                description={isolated ? '只解除当前账号与该邮箱的连接，不删除邮箱里的邮件。' : '只从 LinkHub 移除这个账号，邮箱里的邮件会保留。'}
                 okText="删除"
                 cancelText="取消"
                 onConfirm={() => void deleteMailAccount(account.key)}
@@ -614,14 +601,18 @@ function ConnectSetup({ owner }: { owner: boolean }) {
                 </Button>
               </Popconfirm>
             ) : (
-              <span className="mail-accounts__env-hint">不能在页面删除；请让管理员修改部署配置后重新打开 LinkHub</span>
+              <span className="mail-accounts__env-hint">如需移除，请联系管理员。</span>
             )}
-            {view?.receiveHint && (receive === 'failed' || receive === 'disabled') && (
-              <span className="mail-accounts__verify-hint">{view.receiveHint}</span>
+            {(receive === 'failed' || receive === 'disabled') && (
+              <span className="mail-accounts__verify-hint">
+                {receive === 'disabled' ? '请管理员开启收信，再点「刷新状态」。'
+                  : account.source === 'file' ? '请到邮箱网页版检查收信设置和授权码，再点「刷新状态」。'
+                    : '如果刷新后仍收不到邮件，请管理员检查收信设置和授权码。'}
+              </span>
             )}
             {account.verified === false && (
               <span className="mail-accounts__verify-hint">
-                未验证：点这个账号旁的「测试验证」检查收发连接
+                {account.source === 'file' ? '点「验证邮箱」后才能收信。' : '请联系管理员验证这个邮箱。'}
               </span>
             )}
             {account.verified === false && account.source === 'file' && (
@@ -632,7 +623,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
                 disabled={verifyingKey !== undefined || deletingKey !== undefined}
                 onClick={() => void verifyMailAccount(account.key)}
               >
-                测试验证
+                验证邮箱
               </Button>
             )}
           </li>
@@ -646,8 +637,16 @@ function ConnectSetup({ owner }: { owner: boolean }) {
     const commandActions = actions.filter((a) => a.kind === 'command');
     const buttonActions = actions.filter((a) => a.kind !== 'command');
     /** 客户视图按钮文案：不直接出现 .env 等内部词 */
-    const actionLabel = (action: OnboardingAction): string =>
-      action.label.replace(/\.env 键名/g, '技术细节').replace(/\.env/g, '部署配置');
+    const actionLabel = (action: OnboardingAction): string => {
+      if (action.id === 'feishu-oauth' || action.id === 'feishu-reauthorize') {
+        return action.id === 'feishu-reauthorize' || step.detail?.personalBlocked || action.label.includes('重新')
+          ? '重新授权飞书' : '连接飞书';
+      }
+      if (action.id === 'feishu-admin-checklist') return '复制开通清单';
+      if (action.id === 'feishu-configure') return '填写飞书应用信息';
+      if (action.id === 'feishu-mode-real') return '改为真实模式';
+      return action.label.replace(/\.env 键名/g, '技术细节').replace(/\.env/g, '管理员设置');
+    };
     const renderCommand = (action: OnboardingAction) => (
       <div className="connect-card__command" key={action.id}>
         <span className="connect-card__command-label">命令</span>
@@ -691,7 +690,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
 
   /**
    * 卡片动作：以后端 onboarding.actions 为准，同时保证「白号没有凭据」也有主 CTA：
-   *  - 钉钉：主按钮固定为「用钉钉本人账号登录（推荐，无需机器人应用）」（一登即用）；
+   *  - 钉钉：主按钮固定为「用钉钉本人账号登录」（一登即用）；
    *  - 飞书：缺凭据时补「填写应用凭据」；
    *  - 邮箱：补「添加邮箱账号」。
    * 后端已下发的同名动作会去重，不重复出现两个登录/配置按钮。
@@ -704,7 +703,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
     if (step.id === 'dingtalk' && (isolated || step.detail?.personalBlocked === true)
       && (bound || step.state === 'ready')) {
       return [
-        { id: 'dingtalk-manage-personal', kind: 'api', label: '管理钉钉本人账号' },
+        { id: 'dingtalk-manage-personal', kind: 'api', label: '管理钉钉账号' },
         ...step.actions.filter((a) => a.id !== 'dingtalk-manage-personal' &&
           (!isolated || a.id === 'dingtalk-status')),
       ];
@@ -718,16 +717,16 @@ function ConnectSetup({ owner }: { owner: boolean }) {
     const dingtalkLinked = Boolean(dingtalkIdentity?.user.linked);
     if (isolated && step.id === 'dingtalk') {
       if (!onboarding?.dws.available) return [];
-      return actions.filter((a) => a.id === 'dingtalk-login').map((a) => ({ ...a, label: '登录钉钉本人账号' }));
+      return actions.filter((a) => a.id === 'dingtalk-login').map((a) => ({ ...a, label: '登录钉钉' }));
     }
     if (step.id === 'dingtalk' && !onboarding?.dws.available) {
       return actions.filter((a) => a.id !== 'dingtalk-login' && a.id !== 'dingtalk-personal-login');
     }
     if (step.state === 'ready' && step.id === 'feishu') {
-      actions.unshift({ id: 'feishu-reauthorize', kind: 'api', label: '重新授权飞书本人账号' });
+      actions.unshift({ id: 'feishu-reauthorize', kind: 'api', label: '重新授权飞书' });
     }
     if (step.state === 'ready' && step.id === 'dingtalk' && dingtalkLinked) {
-      actions.unshift({ id: 'dingtalk-manage-personal', kind: 'api', label: '管理钉钉本人账号' });
+      actions.unshift({ id: 'dingtalk-manage-personal', kind: 'api', label: '管理钉钉账号' });
     }
     if (step.id === 'dingtalk' && step.state !== 'ready') {
       actions = actions.filter(
@@ -738,15 +737,15 @@ function ConnectSetup({ owner }: { owner: boolean }) {
       );
       if (dingtalkLinked) {
         // 已登录但运行态还是 mock：只切身份模式，不再重复登录
-        actions.unshift({ id: 'dingtalk-enable-personal-only', kind: 'api', label: '启用本人身份模式（无需重启）' });
+        actions.unshift({ id: 'dingtalk-enable-personal-only', kind: 'api', label: '启用我的钉钉账号' });
       } else {
         // 未登录 / 已切本人身份但登录失效：只打开登录弹窗，不预写配置
         actions.unshift({
           id: 'dingtalk-login',
           kind: 'api',
           label: dingtalkUserUnlinked
-            ? '重新登录钉钉本人账号'
-            : '用钉钉本人账号登录（推荐，无需机器人应用）',
+            ? '重新登录钉钉'
+            : '登录钉钉',
         });
       }
       // 取消登录后的退路：仍保留「填写钉钉应用凭据（改用机器人）」入口
@@ -754,7 +753,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
         actions.push({
           id: 'dingtalk-configure',
           kind: 'api',
-          label: '填写钉钉应用凭据（改用机器人）',
+          label: '设置钉钉机器人',
         });
       }
       // 已启用仅本人身份时，给「切回自动身份」小入口（热应用，无需重启）
@@ -766,7 +765,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
       actions.push({
         id: 'mail-add-fallback',
         kind: 'form',
-        label: mailAccounts.length > 0 ? '再添加一个邮箱' : '添加邮箱账号',
+        label: '添加邮箱账号',
       });
     }
     const hasConfigure = actions.some((action) => action.id.endsWith('-configure'));
@@ -782,7 +781,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
         id: `${step.id}-configure`,
         kind: 'api',
         label: step.id === 'feishu'
-          ? '填写飞书应用凭据'
+          ? '填写飞书应用信息'
           : '填写应用凭据',
       });
     }
@@ -800,7 +799,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
     return actions;
   }
 
-  /** 客户化提示：后端给运维看的「改 .env / MAIL_MODE」文案，换成客户可执行的下一步 */
+  /** 展开进阶设置时，沿用本页的按钮名称。 */
   function customerHint(step: OnboardingStep, hint: string): string {
     // 后端 hint 里的内部键名/命令收进「高级 / 开发者」，客户视图只留人话
     const sanitized = hint
@@ -811,19 +810,112 @@ function ConnectSetup({ owner }: { owner: boolean }) {
       .replace(/DINGTALK_IDENTITY/g, '钉钉身份策略')
       .replace(/FEISHU_IDENTITY/g, '飞书身份策略')
       .replace(/dws auth login[^\s；;。]*/g, '钉钉登录命令（见「高级 / 开发者」）')
-      .replace(/\.env/g, '部署配置')
+      .replace(/\.env/g, '管理员设置')
+      .replace(/「测试验证」/g, '「验证邮箱」')
+      .replace(/「可接收」/g, '「可收信」')
+      .replace(/「连接飞书本人账号」/g, '「连接飞书」')
+      .replace(/「填写飞书应用凭据」/g, '「填写飞书应用信息」')
+      .replace(/「用钉钉本人账号登录（推荐）」/g, '「登录钉钉」')
+      .replace(/「启用本人身份模式」|「仅用本人身份」/g, '「启用我的钉钉账号」')
       .replace(/\bidentity=user\b/g, '本人身份');
-    // 后端 hint 里的「用浏览器登录（推荐）」是弹窗里的按钮名；卡片 CTA 叫法不同，改成真实可见的按钮名
+    // 操作步骤先指向卡片上的登录入口。
     if (step.id === 'dingtalk') {
       return sanitized.replace(
         /点「用浏览器登录（推荐）」/g,
-        '点下方「用钉钉本人账号登录（推荐，无需机器人应用）」',
+        '点下方「登录钉钉」',
       );
     }
     if (step.id === 'mail' && /MAIL_MODE/.test(sanitized)) {
-      return '邮箱通道会随账号自动切换：添加账号并点「测试连接」验证通过后即可真实收信（无需修改部署配置或重启）。';
+      return '添加邮箱后点「测试连接」，通过后点「保存账号」。';
     }
     return sanitized;
+  }
+
+  // 只调整卡片上的文字，连接状态、权限和可用操作仍由原有逻辑决定。
+  function cardText(step: OnboardingStep, blocked: boolean) {
+    const { id, state: status, detail } = step;
+    const ready = status === 'ready';
+    const identity = detail?.identity as { displayName?: string } | undefined;
+    const connected = identity?.displayName ? '当前账号为「' + identity.displayName + '」。' : '';
+    if (detail?.readOnly) return { tag: ready ? '已连接' : '仅可查看', summary: '如需更改连接，请联系机主。' };
+
+    if (id === 'mail') {
+      const accounts = mailReceiveViews(step);
+      const failed = accounts.filter((a) => a.receiveState === 'failed');
+      if (failed.length) {
+        const account = mailAccounts.find((a) => a.key === failed[0].key);
+        const who = failed.length > 1 ? failed.length + ' 个邮箱'
+          : account ? displayMailAddress(account) : '邮箱';
+        return { tag: '收信异常', summary: who + ' 收信检查失败。先点「刷新状态」，仍失败再检查授权码。' };
+      }
+      if (blocked || status === 'needs_admin' || accounts.some((a) => a.receiveState === 'disabled')) {
+        return { tag: '需管理员协助', summary: '请管理员检查邮箱的收发设置，处理后点「刷新状态」。' };
+      }
+      if (accounts.some((a) => a.receiveState === 'pending')) {
+        return { tag: '正在检查', summary: '先等邮箱显示「可收信」，再发一封新邮件试试。' };
+      }
+      if (Number(detail?.unverifiedCount) > 0) {
+        return { tag: '待验证', summary: '展开邮箱列表，按未验证账号旁的提示操作。' };
+      }
+      if (ready) return { tag: '已连接', summary: '去「收件箱」查看新邮件。连接前的邮件不会导入。' };
+      if (status === 'needs_user_auth') return { tag: '待添加', summary: '准备好邮箱地址，按提示到邮箱网页版获取授权码。' };
+    }
+
+    if (ready) {
+      const pull = (detail?.bridge as { receiveMode?: string } | undefined)?.receiveMode === 'pull';
+      if (id === 'wechat') return { tag: '已连接', summary: pull
+        ? '先打开微信聊天，再到「收件箱」点「导入微信聊天」。消息不会自动同步。'
+        : '保持电脑版微信打开，新消息会自动进入「收件箱」。' };
+      return { tag: '已连接', summary: connected + '去「收件箱」查看新消息，或点「新建发送」联系同事。' };
+    }
+    if (blocked) {
+      if (detail?.personalBlocked && step.actions.some((a) => a.id === 'feishu-oauth')) {
+        return { tag: '收信异常', summary: '请管理员检查飞书权限，开通后再点「重新授权飞书」。' };
+      }
+      if (detail?.personalBlocked && detail.canSend === true && detail.canReceive === false) {
+        return { tag: '仅可发送', summary: status === 'needs_admin'
+          ? '收消息的功能还没开启。请联系管理员，开启后点「刷新状态」。'
+          : '暂时收不到新消息。先点「刷新状态」，不用重复登录。' };
+      }
+      if (detail?.personalBlocked && detail.canSend === false) {
+        return { tag: '无法发送', summary: step.actions.some((a) => a.id === 'dingtalk-enable-personal-only')
+          ? '展开后点「启用我的钉钉账号」，不用再扫码。' : '请管理员开启发消息的权限，再点「刷新状态」。' };
+      }
+      if (status === 'needs_admin') return {
+        tag: '需管理员协助', summary: '请管理员开启' + step.label + '收发，处理后点「刷新状态」。',
+      };
+      return { tag: '待检查', summary: '先点「刷新状态」。仍未连接时请联系管理员。' };
+    }
+    if (id === 'wechat') return {
+      tag: status === 'mock' ? '演示模式' : '待连接',
+      summary: '先在这台电脑上登录微信，看到聊天列表后再回来连接。',
+    };
+    if (id === 'dingtalk') {
+      if (status === 'needs_install' || (!onboarding?.dws.available && status !== 'mock')) {
+        return isolated ? { tag: '需管理员协助', summary: '请管理员开通钉钉登录，你的电脑不用安装工具。' }
+          : { tag: '需安装', summary: '先安装钉钉登录工具，再用手机钉钉扫码。' };
+      }
+      if (!isolated && dingtalkIdentity?.user.linked) {
+        return { tag: '待启用', summary: '展开后点「启用我的钉钉账号」，不用再扫码。' };
+      }
+      if (status === 'needs_user_auth') return { tag: '待登录', summary: detail?.receiveEnabled === false
+        ? '登录后只能发送消息。如需收消息，请联系管理员。'
+        : isolated ? '先获取授权码，再用自己的钉钉账号确认。' : '用手机钉钉扫码，选择要接收消息的组织。' };
+    }
+    if (id === 'feishu') {
+      if (step.actions.some((a) => a.id === 'feishu-mode-real')) {
+        return { tag: '演示模式', summary: '展开后点「改为真实模式」，再重新打开 LinkHub。' };
+      }
+      if (status === 'needs_admin' || detail?.configured === false) {
+        return { tag: '需管理员协助', summary: !isolated && step.actions.some((a) => a.id === 'feishu-admin-checklist')
+          ? '点「开始设置」，复制开通清单发给飞书管理员。'
+          : '请飞书管理员填写应用信息，保存后再登录。' };
+      }
+      if (status === 'needs_user_auth') return { tag: '待登录', summary: '登录飞书，确认组织和账号后点「同意」。' };
+    }
+    return status === 'mock'
+      ? { tag: '演示模式', summary: '现在只显示模拟消息。展开查看如何连接真实账号。' }
+      : { tag: '待检查', summary: '先点「刷新状态」。如果还没连上，请查看处理方法。' };
   }
 
   function renderCard(step: OnboardingStep): ReactNode {
@@ -834,14 +926,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
     const setup = PLATFORM_SETUP[step.id];
     const blocked = step.detail?.personalBlocked === true || step.detail?.readOnly === true ||
       (isolated && (step.state === 'needs_admin' || step.state === 'error'));
-    let summary = setup.summary;
-    if (isolated && step.id === 'feishu') summary = step.summary;
-    if (blocked || ready) summary = step.summary;
-    else if (step.id === 'dingtalk' && onboarding?.dws.available) {
-      summary = isolated
-        ? step.detail?.receiveEnabled === false ? '当前只可发送，接收需管理员开启。可使用设备码授权钉钉。' : '使用设备码授权自己的钉钉账号。'
-        : '登录钉钉本人账号，按提示完成授权。';
-    }
+    const { tag, summary } = cardText(step, blocked);
     const ownerNote = stepOwnerNote(step);
     const missingLabels = humanizeMissingKeys(step.detail?.missing);
     const actions = resolvedActions(step).filter((action) =>
@@ -883,9 +968,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
             <div className="connect-card__title-row">
               <span className="connect-card__label">{step.label}</span>
               <Tag color={meta.tagColor} className="connect-card__state">
-                {step.id === 'mail' && !ready &&
-                  mailReceiveViews(step).some(({ receiveState }) => receiveState === 'pending')
-                  ? '等待收件检查' : meta.label}
+                {tag}
               </Tag>
             </div>
             <p className="connect-card__summary">{summary}</p>
@@ -898,7 +981,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
               aria-controls={panelId}
               onClick={() => setExpanded({ [step.id]: !open })}
             >
-              {open ? '收起' : ready || blocked ? '查看详情' : '开始设置'}
+              {open ? '收起' : ready ? '查看详情' : blocked || step.state === 'error' ? '查看处理方法' : '开始设置'}
             </Button>
           </div>
         </header>
@@ -925,8 +1008,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
             )}
             {!isolated && !blocked && step.id === 'dingtalk' && dingtalkUserUnlinked && (
               <div className="connect-card__identity-warning" data-testid="dingtalk-identity-warning">
-                已启用「仅本人身份」但当前未登录：请点下方「重新登录钉钉本人账号」完成授权后再收发；
-                未登录期间的发送会失败并显示原因。
+                请点「重新登录钉钉」。登录前无法发送消息。
               </div>
             )}
             {step.id === 'mail' && !blocked && (
@@ -957,12 +1039,12 @@ function ConnectSetup({ owner }: { owner: boolean }) {
                 className="connect-alert"
                 type="warning"
                 showIcon
-                message="还没连上？如果飞书页面提示「重定向 URL 有误」，按这 3 步处理"
+                message="飞书提示「重定向 URL 有误」？"
                 description={
                   <div>
-                    <div>1. 复制下面这串地址。</div>
-                    <div>2. 发给公司的飞书管理员：请他在飞书后台打开这个应用 →「安全设置」→「重定向 URL」→ 粘贴保存（只做一次）。</div>
-                    <div>3. 回来再点一次「连接飞书本人账号」。</div>
+                    <div>1. 复制下方地址，发给飞书管理员。</div>
+                    <div>2. 请管理员在应用的「安全设置 → 重定向 URL」里添加并保存。</div>
+                    <div>3. 回来点「连接飞书」。</div>
                     {feishu.redirectUri && (
                       <div style={{ marginTop: 6, wordBreak: 'break-all' }}>
                         <Typography.Text code copyable={{ text: feishu.redirectUri }}>{feishu.redirectUri}</Typography.Text>
@@ -996,8 +1078,8 @@ function ConnectSetup({ owner }: { owner: boolean }) {
                 )}
                 {step.id === 'dingtalk' && (
                   <>
-                    <p className="connect-card__summary">钉钉运行环境：{dwsSourceLabel(onboarding?.dws.source)}</p>
-                    <p className="connect-card__summary">仅配置企业机器人时才需要开发者后台；它不是本人授权页。</p>
+                    <p className="connect-card__summary">钉钉登录工具：{dwsSourceLabel(onboarding?.dws.source)}</p>
+                    <p className="connect-card__summary">用自己的钉钉账号登录可跳过以下机器人设置。</p>
                     <Button size="small" icon={<ExportOutlined />} href={setup.entry.url} target="_blank" rel="noreferrer">
                       {setup.entry.label}（仅配置机器人）
                     </Button>
@@ -1027,7 +1109,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
             <LinkOutlined /> 连接账号
           </h1>
           <p className="connect-page__sub">
-            {isolated ? '连接自己的邮箱、钉钉、飞书；不影响其他 LinkHub 账号。微信请下载桌面版。' : owner ? '你是本机主人。这里的设置会影响这台电脑的所有平台连接。' : '选择要连接的平台，按卡片提示完成授权或设置。'}
+            {isolated ? '选择常用的平台，按提示连接。这里的设置只对你的账号生效。' : owner ? '选一个常用平台开始连接。这台电脑上的所有 LinkHub 账号共用这些连接。' : '选一个常用的平台，点「开始设置」。'}
           </p>
         </div>
         <div className="connect-page__head-actions">
@@ -1038,7 +1120,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
             target="_blank"
             rel="noreferrer"
           >
-            获取桌面版（Windows）
+            下载 Windows 版
           </Button>
           {!isolated && <Button type="text" icon={<SettingOutlined />} onClick={() => openAppConfig('feishu')}>
             高级配置
@@ -1060,8 +1142,8 @@ function ConnectSetup({ owner }: { owner: boolean }) {
           className="connect-alert"
           type="info"
           showIcon
-          message="当前是前端演示模式：不会连接真实账号"
-          description="当前没有连上真实后台，这里不会伪造「已连接」；连上真实后台后，会显示各平台真实连接状态、可执行的动作与管理清单。"
+          message="演示模式下不会连接真实账号"
+          description="要接收真实消息，请先启动 LinkHub 服务，再刷新本页。"
         />
       )}
 
@@ -1070,7 +1152,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
           className="connect-alert"
           type="warning"
           showIcon
-          message="授权中心暂不可用"
+          message="暂时无法检查账号连接"
           description={error}
           action={<Button size="small" onClick={() => void load()}>重试</Button>}
         />
@@ -1094,7 +1176,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
           type="warning"
           showIcon
           closable
-          message="以下配置没有生效（由部署配置固定，页面改不了）"
+          message="以下设置只能由管理员修改"
           description={configWarning}
           onClose={() => setConfigWarning(null)}
         />
@@ -1138,21 +1220,21 @@ function ConnectSetup({ owner }: { owner: boolean }) {
           <div className="connect-card__body">
             <strong>连接前可以准备</strong>
             <ol className="connect-card__steps">
-              <li>邮箱：备好本人邮箱地址。恢复后点「开始设置」选服务商，就能看到开通和获取授权码的步骤。</li>
-              <li>钉钉：确认要使用的组织。恢复后从 LinkHub 发起本人授权，不用先打开开发者后台。</li>
-              {!isolated && <li>飞书：先确认企业管理员是否已开通 LinkHub 所需的应用；微信：确认运行 LinkHub 的 Windows 电脑已登录微信。</li>}
+              <li>邮箱：先登录网页版邮箱，选择要连接的账号。</li>
+              <li>钉钉：在手机上登录，确认要用的组织。</li>
+              {!isolated && <li>飞书：请管理员确认已开通应用。微信：先登录电脑版微信。</li>}
             </ol>
-            <p>准备好后点上方「重试」。恢复前这里不能保存设置或确认连接状态。</p>
+            <p>恢复连接后点「重试」，再继续设置。</p>
           </div>
         </section>
       ) : isolated && !onboarding ? null : (
         <>
-          <section className="connect-progress" aria-label="授权进度">
+          <section className="connect-progress" aria-label="连接进度">
             <div className="connect-progress__head">
               <div>
-                <span className="connect-progress__value">{progress.label}</span>
+                <span className="connect-progress__value">已连接 {progress.ready} / {progress.total}</span>
                 {displayNeedsAction > 0 && (
-                  <span className="connect-progress__hint">待处理 {displayNeedsAction} 项</span>
+                  <span className="connect-progress__hint">还有 {displayNeedsAction} 个平台未完成设置，可按需连接。</span>
                 )}
               </div>
             </div>
@@ -1170,15 +1252,15 @@ function ConnectSetup({ owner }: { owner: boolean }) {
               className="connect-alert"
               type="success"
               showIcon
-              message="所有平台均已就绪"
-              description="收件箱会持续汇总各平台消息；需要换账号时回到这一页重新连接即可。"
+              message="平台已全部连接"
+              description="去「收件箱」查看新消息。需要换账号时再回到这里。"
             />
           )}
 
           <p className="connect-page__footnote">
             <CheckCircleOutlined /> {isolated
-              ? '只连接你自己的钉钉和邮箱。完成授权后，回到这里查看本账号的连接状态。'
-              : '保存后按页面提示重新启动，再点「刷新状态」检查连接。'}
+              ? '连接后，去「收件箱」查看新消息。状态没变就点「刷新状态」。'
+              : '连接后，去「收件箱」查看新消息。看到重启提示时，再重新打开 LinkHub。'}
           </p>
         </>
       )}
@@ -1188,7 +1270,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
         identity={dingtalkIdentity}
         mockMode={!isolated && Boolean(dingtalkMocked)}
         deviceOnly={isolated}
-        successToast="钉钉本人授权完成，请在「连接账号」核对收发状态"
+        successToast="钉钉已登录。请查看钉钉卡片，确认能否收发。"
         onRefresh={() => {
           void load(true);
           void store.refreshAccounts();
@@ -1250,20 +1332,21 @@ function WeChatAssistantCard() {
     const timer = setInterval(load, 5000);
     return () => { alive = false; clearInterval(timer); };
   }, []);
-  const how = (
-    <div style={{ maxWidth: 280, lineHeight: 1.8 }}>
-      1. 点右边「下载微信助手」，下载后解压。<br />
-      2. 双击解压出来的「微信助手」，会弹出一个小窗口；把下面的连接码贴进去，点「开始」。<br />
-      3. 小窗口放着别关：别人发你微信会出现在这里；你在这发，也从你的微信发出去。
-    </div>
+  const instructions = (
+    <>
+      1. 点「下载微信助手」，解压后双击「微信助手」。<br />
+      2. 登录电脑版微信，把下方连接码粘贴到助手里，点「开始」。<br />
+      3. 回来看到「已连接」后，保持微信和助手打开。
+    </>
   );
+  const how = <div style={{ maxWidth: 280, lineHeight: 1.8 }}>{instructions}</div>;
   return (
     <div className="connect-alert" style={{ background: '#fff', border: '1px solid #e5e7eb', borderRadius: 10, padding: '12px 16px' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
         <WechatOutlined />
         微信
         <span style={{ fontWeight: 400, fontSize: 12, color: info?.online ? '#389e0d' : '#8c8c8c' }}>
-          {info?.online ? '已在线' : '未连接'}
+          {info?.online ? '已连接' : '未连接'}
         </span>
         <span style={{ marginLeft: 'auto', display: 'inline-flex' }}>
           <Tooltip title={how} placement="topRight" trigger={['hover', 'click']} mouseEnterDelay={0.05}>
@@ -1274,9 +1357,7 @@ function WeChatAssistantCard() {
         </span>
       </div>
       <div style={{ marginTop: 8, fontSize: 13, lineHeight: 1.9, color: '#444' }}>
-        1. 复制下面的口令。<br />
-        2. 双击解压出来的「微信助手」，会弹出一个小窗口；把下面的连接码贴进去，点「开始」。<br />
-        3. 保持它开着：别人发你微信会出现在这里；你在这发，也从你的微信发出去。
+        {info?.online ? '保持电脑版微信和助手打开，去「收件箱」查看新消息。' : instructions}
       </div>
       <div style={{ marginTop: 10 }}>
         <Button size="small" type="primary" icon={<DownloadOutlined />} href={`/downloads/wechat-helper.zip${typeof window !== 'undefined' ? window.location.search : ''}`} target="_blank" rel="noreferrer">
@@ -1285,7 +1366,7 @@ function WeChatAssistantCard() {
       </div>
       {info?.token && (
         <div style={{ marginTop: 8, fontSize: 13 }}>
-          连接码（别发给别人）：<Typography.Text code copyable={{ text: info.token }}>{info.token}</Typography.Text>
+          连接码（仅供自己使用，请勿转发）：<Typography.Text code copyable={{ text: info.token }}>{info.token}</Typography.Text>
         </div>
       )}
     </div>
