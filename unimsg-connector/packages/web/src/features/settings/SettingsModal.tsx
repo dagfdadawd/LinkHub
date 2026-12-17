@@ -46,6 +46,7 @@ import { platformMeta } from '../../utils/format';
 import { Platform } from '../../types';
 import { TraceReplay } from '../trace/TraceReplay';
 import { useSettingsNavigation } from './useSettingsNavigation';
+import './settings-apple.css';
 
 const MAX_AVATAR_BYTES = 300 * 1024;
 const APP_VERSION = '1.1.0';
@@ -64,14 +65,11 @@ const BUILD_TIME = (() => {
 })();
 const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? '';
 
-/** 一行设置：左侧标题 + 说明，右侧控件 */
-function Row({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
+/** 一行设置：左侧标题，右侧控件（不再附带解释性小字） */
+function Row({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="set-row">
-      <div className="set-row__text">
-        <div className="set-row__title">{title}</div>
-        {description && <div className="set-row__desc">{description}</div>}
-      </div>
+      <div className="set-row__title">{title}</div>
       <div className="set-row__control">{children}</div>
     </div>
   );
@@ -84,7 +82,7 @@ export function SettingsModal() {
   const profile = useProfile();
   const prefs = usePreferences();
   const state = useAppState();
-  const { mode, preference, setPreference } = useTheme();
+  const { preference, setPreference } = useTheme();
   const { message } = AntApp.useApp();
   const navigate = useNavigate();
 
@@ -305,24 +303,21 @@ export function SettingsModal() {
                   <div className="settings__avatar" style={{ background: profile.tone }}>
                     {avatarUrl ? <img src={avatarUrl} alt="头像预览" /> : <span>{initialOf(name)}</span>}
                   </div>
-                  <div className="settings__avatar-actions">
-                    <div className="settings__hint">JPG / PNG，小于 300KB；不传图片就用名字首字。</div>
-                    <div className="settings__avatar-btns">
-                      <Button icon={<PictureOutlined />} onClick={() => fileRef.current?.click()}>
-                        上传
+                  <div className="settings__avatar-btns">
+                    <Button icon={<PictureOutlined />} onClick={() => fileRef.current?.click()}>
+                      上传
+                    </Button>
+                    {avatarUrl && (
+                      <Button
+                        icon={<DeleteOutlined />}
+                        onClick={() => {
+                          setAvatarUrl(null);
+                          saveProfile({ ...profile, name: name.trim() || profile.name, avatarUrl: null });
+                        }}
+                      >
+                        移除
                       </Button>
-                      {avatarUrl && (
-                        <Button
-                          icon={<DeleteOutlined />}
-                          onClick={() => {
-                            setAvatarUrl(null);
-                            saveProfile({ ...profile, name: name.trim() || profile.name, avatarUrl: null });
-                          }}
-                        >
-                          移除
-                        </Button>
-                      )}
-                    </div>
+                    )}
                   </div>
                   <input
                     ref={fileRef}
@@ -348,7 +343,7 @@ export function SettingsModal() {
                   />
                 </Row>
 
-                <Row title="头像底色" description="不传图片时，头像用名字首字 + 这个底色。">
+                <Row title="头像底色">
                   <div className="settings__tones">
                     {AVATAR_TONES.map((color) => (
                       <button
@@ -375,7 +370,7 @@ export function SettingsModal() {
             ),
             children: (
               <div className="set-pane">
-                <Row title="主题" description="跟随系统时，系统切深浅色会同步变化。">
+                <Row title="主题">
                   <Segmented
                     value={preference}
                     onChange={(value) => setPreference(value as ThemePreference)}
@@ -386,7 +381,7 @@ export function SettingsModal() {
                     ]}
                   />
                 </Row>
-                <Row title="界面密度" description="紧凑会压缩列表与详情的留白，一屏看更多。">
+                <Row title="界面密度">
                   <Segmented
                     value={prefs.density}
                     onChange={(value) => patchPreferences({ density: value as Density })}
@@ -396,7 +391,7 @@ export function SettingsModal() {
                     ]}
                   />
                 </Row>
-                <Row title="动效" description="减弱会关闭过渡与弹性动画。">
+                <Row title="动效">
                   <Segmented
                     value={prefs.motion}
                     onChange={(value) => patchPreferences({ motion: value as MotionLevel })}
@@ -406,7 +401,6 @@ export function SettingsModal() {
                     ]}
                   />
                 </Row>
-                <div className="set-note">当前生效：{mode === 'dark' ? '暗色' : '明色'}</div>
               </div>
             ),
           },
@@ -419,7 +413,7 @@ export function SettingsModal() {
             ),
             children: (
               <div className="set-pane">
-                <Row title="发送快捷键" description="在回复框里按什么键直接发送。">
+                <Row title="发送快捷键">
                   <Segmented
                     value={prefs.sendKey}
                     onChange={(value) => patchPreferences({ sendKey: value as SendKey })}
@@ -429,7 +423,7 @@ export function SettingsModal() {
                     ]}
                   />
                 </Row>
-                <Row title="显示 AI 建议" description="关闭后详情页不再出现建议卡片。">
+                <Row title="显示 AI 建议">
                   <Switch
                     checked={prefs.showAiDraft}
                     onChange={(checked) => patchPreferences({ showAiDraft: checked })}
@@ -437,10 +431,7 @@ export function SettingsModal() {
                 </Row>
 
                 <div className="set-section__title">新消息提醒</div>
-                <Row
-                  title="提醒级别"
-                  description="「全部新消息」让聚合收件箱真正不漏消息；「仅紧急」只提醒判定为紧急的入站消息（自己手动标的不再响）；关闭后收件箱照常收消息，只是不响不动。"
-                >
+                <Row title="提醒级别">
                   <Segmented
                     value={prefs.alertLevel}
                     onChange={(value) => patchPreferences({ alertLevel: value as AlertLevel })}
@@ -451,7 +442,7 @@ export function SettingsModal() {
                     ]}
                   />
                 </Row>
-                <Row title="提示音" description="提醒触发时播放两声提示音。">
+                <Row title="提示音">
                   <div className="settings__inline-actions">
                     <Button size="small" onClick={previewChime}>
                       试听
@@ -463,20 +454,14 @@ export function SettingsModal() {
                     />
                   </div>
                 </Row>
-                <Row
-                  title="桌面通知"
-                  description="页面不在前台时弹系统通知，点击直达该会话；开启时浏览器会请求通知权限。"
-                >
+                <Row title="桌面通知">
                   <Switch
                     checked={prefs.urgentDesktop}
                     onChange={(checked) => void toggleDesktopAlert(checked)}
                     aria-label="桌面通知"
                   />
                 </Row>
-                <Row
-                  title="平台静音"
-                  description="被静音的平台来了新消息不响不动，收件箱里照常显示；关闭开关即恢复提醒。"
-                >
+                <Row title="平台静音">
                   <div className="settings__platform-mutes">
                     {(Object.values(Platform) as Platform[]).map((p) => (
                       <span key={p} className="settings__platform-mute">
@@ -491,10 +476,7 @@ export function SettingsModal() {
                     ))}
                   </div>
                 </Row>
-                <Row
-                  title="待办到期提醒"
-                  description="到点（或提前）提示音 + 桌面通知，点击直达待办页；关闭后待办只作清单展示。"
-                >
+                <Row title="待办到期提醒">
                   <div className="settings__inline-actions">
                     <Switch
                       checked={prefs.todoReminder}
@@ -516,10 +498,7 @@ export function SettingsModal() {
                     />
                   </div>
                 </Row>
-                <Row
-                  title="免打扰时段"
-                  description="时段内新消息提醒（提示音与桌面通知）都静默，消息照常进收件箱；支持跨夜（如 22:00 → 08:00）。待办到期提醒不受影响——那是你自己定的约会。"
-                >
+                <Row title="免打扰时段">
                   <div className="settings__inline-actions">
                     <Switch
                       checked={prefs.dndEnabled}
@@ -535,7 +514,9 @@ export function SettingsModal() {
                         style={{ width: 96 }}
                         aria-label="免打扰开始"
                       />
-                      <span className="set-note">→</span>
+                      <span className="settings__range-sep" aria-hidden="true">
+                        →
+                      </span>
                       <Input
                         type="time"
                         value={prefs.dndTo}
@@ -559,10 +540,6 @@ export function SettingsModal() {
             ),
             children: (
               <div className="set-pane">
-                <p className="set-note">
-                  快捷回复模板：在回复框点「模板」一键插入（评审 P1-5）。正文支持 {'{对方称呼}'} 变量，
-                  插入时按当前会话的发送人替换；存在本机浏览器，不随账号同步。
-                </p>
                 <div className="tpl-list">
                   {templates.map((t) => (
                     <div key={t.id} className="tpl-list__row">
@@ -646,18 +623,11 @@ export function SettingsModal() {
                     </div>
 
                     <div className="set-section__title">数据归属</div>
-                    <p className="set-hint">
-                      登录后只看到归属你账号的消息。接入平台后新收的消息默认无主，
-                      点下方按钮可把历史/无主消息收进你的收件箱（别人的不会被抢走）。
-                    </p>
                     <Button loading={claiming} onClick={() => void handleClaim()} data-testid="account-claim">
                       认领无主的历史消息
                     </Button>
 
                     <div className="set-section__title">修改密码</div>
-                    <p className="set-hint">
-                      修改成功后，该账号的所有登录（含本机）都会失效，需要用新密码重新登录。
-                    </p>
                     <div className="account-pwd">
                       <Input.Password
                         placeholder="原密码"
@@ -706,13 +676,17 @@ export function SettingsModal() {
                   </>
                 ) : (
                   <>
-                    <p className="set-hint">
-                      当前未登录（正在用演示访问方式，适合本机试用）。
-                      登录后所有消息与发送记录都会归属到你的账号。
-                    </p>
-                    <Button type="primary" onClick={() => navigate('/login')}>
-                      去登录 / 注册
-                    </Button>
+                    <div className="set-kv">
+                      <div>
+                        <span>当前状态</span>
+                        <b>未登录（演示访问方式）</b>
+                      </div>
+                    </div>
+                    <div className="set-actions">
+                      <Button type="primary" onClick={() => navigate('/login')}>
+                        去登录 / 注册
+                      </Button>
+                    </div>
                   </>
                 )}
               </div>
@@ -810,7 +784,6 @@ export function SettingsModal() {
       />
 
       <div className="settings__footer">
-        <span className="settings__hint">设置会立即生效，并保存在本机浏览器。</span>
         <Button className="settings__save" onClick={onClose}>
           完成
         </Button>

@@ -1,0 +1,1145 @@
+/* ==========================================================================
+ * 连接账号页 · 苹果极简版式（iOS / macOS 设置页式 grouped list）
+ *
+ * 约定：
+ *  - 颜色只用 app.css 的语义变量（--bg / --surface / --card / --text / --text-2 /
+ *    --brand / --border …），明暗主题自动适配，不写死浅色值；
+ *  - 字号统一不小于 0.8125rem（13px），不再出现 11–12px 小字；
+ *  - 选择器全部以 .connect-page 开头：main.tsx 先引入组件、后引入 app.css，
+ *    用高一级特异性保证本文件规则稳定覆盖旧样式；
+ *  - 阴影克制，靠留白、1px 描边与分组建立层级。
+ * ========================================================================== */
+
+/* ---------- 页面容器：页头通栏，下方左侧操作列 + 右侧 2 列平台卡片 ---------- */
+
+.connect-page.connect-page {
+  display: block;
+  padding: 0;
+}
+
+.connect-page .connect-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 1160px;
+  margin: 0 auto;
+  padding: 36px 40px 52px;
+}
+
+/* ---------- 页头 ---------- */
+
+.connect-page .connect-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  padding-bottom: 22px;
+  border-bottom: 1px solid var(--border);
+}
+
+.connect-page .connect-head__titles {
+  min-width: 0;
+}
+
+.connect-page .connect-head .page__title {
+  font-family: var(--font-display);
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.03em;
+  color: var(--text);
+}
+
+.connect-page .connect-page__sub {
+  margin: 10px 0 0;
+  max-width: 270px;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  font-size: 0.9375rem;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+
+/* 连接诊断：挂在页头右上角，展开为浮层，不挤动布局 */
+.connect-page .connect-head__side {
+  flex: none;
+  padding-top: 6px;
+}
+
+.connect-page .connect-head__side .connect-card__advanced {
+  position: relative;
+  margin: 0;
+  font-size: 0.8125rem;
+}
+
+.connect-page .connect-head__side .connect-card__advanced > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  cursor: pointer;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.connect-page .connect-head__side .connect-card__advanced > summary::-webkit-details-marker {
+  display: none;
+}
+
+.connect-page .connect-head__side .connect-card__advanced > summary::before {
+  content: '';
+  width: 0;
+  height: 0;
+  border-left: 4px solid currentColor;
+  border-top: 3.5px solid transparent;
+  border-bottom: 3.5px solid transparent;
+  transition: transform 160ms var(--ease-out);
+}
+
+.connect-page .connect-head__side .connect-card__advanced[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.connect-page .connect-head__side .connect-card__advanced > summary:hover {
+  color: var(--text);
+}
+
+.connect-page .connect-head__side .connect-card__advanced > .connect-card__advanced-content {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 40;
+  width: min(560px, calc(100vw - 64px));
+  max-height: min(60vh, 520px);
+  overflow: auto;
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-14);
+  background: var(--surface);
+  box-shadow: 0 16px 40px -12px rgba(0, 0, 0, 0.18);
+}
+
+/* ---------- 提示条 ---------- */
+
+.connect-page .connect-alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.connect-page .connect-alerts:has(> *) {
+  margin-top: 16px;
+}
+
+.connect-page .connect-alerts .connect-alert {
+  margin-bottom: 0;
+}
+
+/* ---------- 主体：左操作列 + 右平台卡片 ---------- */
+
+.connect-page .connect-body {
+  display: grid;
+  grid-template-columns: 170px minmax(0, 1fr);
+  column-gap: 48px;
+  align-items: start;
+  padding-top: 32px;
+}
+
+.connect-page .connect-aside {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  align-self: center;
+  min-width: 0;
+}
+
+.connect-page .connect-page__head-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 0;
+}
+
+.connect-page .connect-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.connect-page .connect-page__head-actions .ant-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: var(--r-pill);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  box-shadow: none;
+}
+
+.connect-page .connect-page__head-actions .ant-btn-primary {
+  background: var(--brand);
+  border-color: transparent;
+  color: var(--on-accent);
+}
+
+.connect-page .connect-page__head-actions .ant-btn-primary:hover,
+.connect-page .connect-page__head-actions .ant-btn-primary:focus-visible {
+  background: var(--brand-ink, var(--brand));
+  border-color: transparent;
+  color: var(--on-accent);
+}
+
+.connect-page .connect-page__head-actions .ant-btn-default {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.connect-page .connect-page__head-actions .ant-btn-default:hover,
+.connect-page .connect-page__head-actions .ant-btn-default:focus-visible {
+  background: var(--surface);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.connect-page .connect-page__head-actions .ant-btn-text {
+  padding: 0 10px;
+  background: transparent;
+  color: var(--text-2);
+}
+
+.connect-page .connect-page__head-actions .ant-btn-text:hover,
+.connect-page .connect-page__head-actions .ant-btn-text:focus-visible {
+  background: var(--hover-fill);
+  color: var(--text);
+}
+
+/* ---------- 轻量进度行（替代整块大卡片 + 粗进度条） ---------- */
+
+.connect-page .connect-progress {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin: 26px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.connect-page .connect-progress__value {
+  font-family: var(--font-sans);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.connect-page .connect-progress__dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.connect-page .connect-progress__dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  background: transparent;
+}
+
+.connect-page .connect-progress__dot.is-on {
+  border-color: var(--brand);
+  background: var(--brand);
+}
+
+.connect-page .connect-progress__hint {
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: var(--text-2);
+}
+
+/* ---------- 分组（未连接 / 已连接） ---------- */
+
+.connect-page .connect-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.connect-page .connect-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.connect-page .connect-group__title {
+  margin: 0 0 8px;
+  padding: 0 14px;
+  font-family: var(--font-sans);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  color: var(--text-2);
+}
+
+.connect-page .connect-group__list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+/* 平台卡片：2 列排布，展开时横跨整行 */
+.connect-page .connect-group__list > .connect-card {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-16, 16px);
+  background: var(--surface);
+  box-shadow: none;
+  overflow: hidden;
+}
+
+.connect-page .connect-group__list > .connect-card--open {
+  grid-column: 1 / -1;
+}
+
+/* ---------- 平台行 ---------- */
+
+.connect-page .connect-card__head {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr);
+  grid-template-areas:
+    'icon titles'
+    'tools tools';
+  align-items: start;
+  column-gap: 14px;
+  row-gap: 16px;
+  min-height: 132px;
+  padding: 18px 18px 16px;
+}
+
+.connect-page .connect-card--open .connect-card__head {
+  min-height: 0;
+}
+
+.connect-page .connect-card .connect-card__icon {
+  grid-area: icon;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 1.25rem;
+}
+
+.connect-page .connect-card__titles {
+  grid-area: titles;
+  padding-top: 1px;
+  gap: 4px;
+}
+
+.connect-page .connect-card__tools {
+  grid-area: tools;
+  justify-self: end;
+  align-self: end;
+}
+
+.connect-page .connect-card .connect-card__icon--mail {
+  background: color-mix(in srgb, var(--plat-mail, var(--copper)) 14%, var(--surface));
+  color: var(--plat-mail, var(--copper));
+}
+
+.connect-page .connect-card .connect-card__icon--dingtalk {
+  background: color-mix(in srgb, var(--plat-dingtalk, var(--brand)) 14%, var(--surface));
+  color: var(--plat-dingtalk, var(--brand));
+}
+
+.connect-page .connect-card .connect-card__icon--feishu {
+  background: color-mix(in srgb, var(--plat-feishu, var(--brand)) 14%, var(--surface));
+  color: var(--plat-feishu, var(--brand));
+}
+
+.connect-page .connect-card .connect-card__icon--wechat {
+  background: color-mix(in srgb, var(--plat-wechat, var(--success)) 14%, var(--surface));
+  color: var(--plat-wechat, var(--success));
+}
+
+.connect-page .connect-card__titles {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+
+.connect-page .connect-card__title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.connect-page .connect-card__label {
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+/* AntD Tag 收起成「小圆点 + 状态词」，不再用彩色底块 */
+.connect-page .connect-card__state.ant-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--text-2);
+}
+
+.connect-page .connect-card__state.ant-tag::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.connect-page .connect-card--ok .connect-card__state.ant-tag {
+  color: var(--success);
+}
+
+.connect-page .connect-card--auth .connect-card__state.ant-tag {
+  color: var(--brand);
+}
+
+.connect-page .connect-card--install .connect-card__state.ant-tag,
+.connect-page .connect-card--admin .connect-card__state.ant-tag {
+  color: var(--warning);
+}
+
+.connect-page .connect-card--error .connect-card__state.ant-tag {
+  color: var(--danger);
+}
+
+.connect-page .connect-card__summary {
+  margin: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+
+.connect-page .connect-card__tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+/* ---------- 行尾操作：统一为蓝色文字 + 箭头（卡片右下角） ---------- */
+
+.connect-page .connect-toggle.ant-btn,
+.connect-page .connect-toggle.ant-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: var(--r-8);
+  background: transparent;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  box-shadow: none;
+  color: var(--brand);
+}
+
+.connect-page .connect-toggle.ant-btn:hover,
+.connect-page .connect-toggle.ant-btn:focus-visible,
+.connect-page .connect-toggle.ant-btn-primary:hover,
+.connect-page .connect-toggle.ant-btn-primary:focus-visible {
+  background: transparent;
+  color: var(--brand-ink, var(--brand));
+}
+
+.connect-toggle__chevron {
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: 1px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.connect-toggle[aria-expanded='true'] .connect-toggle__chevron {
+  transform: rotate(-135deg);
+}
+
+/* ---------- 展开区 ---------- */
+
+.connect-page .connect-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.connect-page .connect-card__instruction {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-12);
+  background: var(--surface);
+  font-size: 0.875rem;
+  line-height: 1.65;
+  color: var(--text);
+}
+
+.connect-page .connect-card__instruction > strong {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.connect-page .connect-card__steps {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0 0 0 1.4rem;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 0.875rem;
+  line-height: 1.65;
+  color: var(--text);
+}
+
+.connect-page .connect-card__instruction details {
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.connect-page .connect-card__instruction details > summary {
+  cursor: pointer;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--brand);
+}
+
+.connect-page .connect-card__instruction details p {
+  margin: 8px 0 0;
+  font-size: 0.875rem;
+  line-height: 1.65;
+  color: var(--text-2);
+}
+
+.connect-page .connect-card__instruction a {
+  color: var(--brand);
+}
+
+.connect-page .connect-card__advanced-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 0;
+  font-size: 0.875rem;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.connect-page .connect-card__owner {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+
+.connect-page .connect-card__hints {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding-left: 1.2rem;
+  font-size: 0.875rem;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.connect-page .connect-card__missing {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-10);
+  background: var(--surface);
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+
+.connect-page .connect-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.connect-page .connect-card__actions .ant-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: var(--r-pill);
+  font-size: 0.8125rem;
+  box-shadow: none;
+}
+
+.connect-page .connect-card__actions .ant-btn:not(.ant-btn-primary):not(.ant-btn-text):not(.ant-btn-link) {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.connect-page .connect-card__actions .ant-btn:not(.ant-btn-primary):not(.ant-btn-text):not(.ant-btn-link):hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.connect-page .connect-card__actions .ant-btn-text,
+.connect-page .connect-card__actions .ant-btn-link {
+  padding: 0 10px;
+  color: var(--brand);
+}
+
+.connect-page .connect-card__copy-preview {
+  font-size: 0.8125rem;
+  color: var(--text-2);
+}
+
+.connect-page .connect-card__copy-preview summary {
+  cursor: pointer;
+  color: var(--brand);
+}
+
+.connect-page .connect-card__copy-preview pre {
+  margin: 8px 0 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-10);
+  background: var(--surface);
+  font-family: var(--mono);
+  font-size: 0.8125rem;
+  line-height: 1.6;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.connect-page .connect-card__command {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.8125rem;
+  color: var(--text-2);
+}
+
+.connect-page .connect-card__command .ant-typography {
+  margin: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: 0.8125rem;
+}
+
+.connect-page .connect-card__identity-warning {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--warning) 36%, var(--border));
+  border-radius: var(--r-10);
+  background: var(--warning-soft);
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+/* ---------- 邮箱账号列表 ---------- */
+
+.connect-page .mail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.connect-page .mail-accounts {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: var(--r-12);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.connect-page .mail-accounts__item {
+  display: flex;
+  align-items: center;
+  gap: 8px 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 0.8125rem;
+}
+
+.connect-page .mail-accounts__item + .mail-accounts__item {
+  border-top: 1px solid var(--border);
+}
+
+.connect-page .mail-accounts__addr {
+  font-family: var(--mono);
+  font-size: 0.8125rem;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.connect-page .mail-accounts__meta {
+  font-size: 0.8125rem;
+  color: var(--text-2);
+}
+
+.connect-page .mail-accounts__verify-hint {
+  flex-basis: 100%;
+  font-size: 0.8125rem;
+  line-height: 1.55;
+  color: var(--warning);
+}
+
+.connect-page .mail-accounts .ant-tag {
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+/* 邮箱添加表单：只把文字放大到正文尺寸，结构与逻辑不动 */
+.connect-page .mail-form {
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-14);
+  background: var(--surface);
+}
+
+.connect-page .mail-form__help,
+.connect-page .mail-form__help a {
+  font-size: 0.8125rem;
+  line-height: 1.6;
+}
+
+.connect-page .mail-form__note,
+.connect-page .mail-form__test-note,
+.connect-page .mail-form__hint-source,
+.connect-page .mail-form__tech,
+.connect-page .mail-form__checks {
+  font-size: 0.8125rem;
+  line-height: 1.55;
+}
+
+/* ---------- 邮箱添加弹窗（AntD Modal，挂在 body 下） ---------- */
+
+.connect-mail-modal .ant-modal-content {
+  padding: 22px 24px 24px;
+  border-radius: var(--r-16, 16px);
+  background: var(--surface);
+  box-shadow: 0 24px 64px -24px rgba(0, 0, 0, 0.28);
+}
+
+.connect-mail-modal .ant-modal-header {
+  margin-bottom: 16px;
+  padding: 0;
+  background: transparent;
+}
+
+.connect-mail-modal .ant-modal-title {
+  font-family: var(--font-display);
+  font-size: 1.125rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.connect-mail-modal .ant-modal-close {
+  top: 18px;
+  inset-inline-end: 18px;
+  color: var(--text-2);
+}
+
+.connect-mail-modal .mail-form {
+  gap: 12px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.connect-mail-modal .mail-form__help,
+.connect-mail-modal .mail-form__help a,
+.connect-mail-modal .mail-form__note,
+.connect-mail-modal .mail-form__test-note,
+.connect-mail-modal .mail-form__hint-source,
+.connect-mail-modal .mail-form__tech,
+.connect-mail-modal .mail-form__checks {
+  font-size: 0.8125rem;
+  line-height: 1.55;
+}
+
+.connect-mail-modal .mail-form__actions .ant-btn {
+  border-radius: var(--r-pill);
+}
+
+/* ---------- 平台设置弹窗（开始设置 / 查看详情 / 查看处理方法统一弹窗） ---------- */
+
+.connect-setup-modal .ant-modal-content {
+  padding: 22px 24px 24px;
+  border-radius: var(--r-16, 16px);
+  background: var(--surface);
+  box-shadow: 0 24px 64px -24px rgba(0, 0, 0, 0.28);
+}
+
+.connect-setup-modal .ant-modal-header {
+  margin-bottom: 14px;
+  padding: 0;
+  background: transparent;
+}
+
+.connect-setup-modal .ant-modal-title {
+  font-family: var(--font-display);
+  font-size: 1.125rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.connect-setup-modal .ant-modal-close {
+  top: 18px;
+  inset-inline-end: 18px;
+  color: var(--text-2);
+}
+
+.connect-setup-modal .ant-modal-body {
+  max-height: min(70vh, 620px);
+  overflow-y: auto;
+  padding: 2px;
+  margin: -2px;
+}
+
+.connect-setup-modal .connect-card__body {
+  padding: 0;
+  border-top: 0;
+  gap: 12px;
+}
+
+/* ---------- 诊断与提示 ---------- */
+
+.connect-page .connect-card__advanced {
+  margin: 20px auto 0;
+  font-size: 0.875rem;
+  color: var(--text-2);
+}
+
+.connect-page .connect-card__advanced > summary {
+  cursor: pointer;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.connect-page .connect-card__advanced > summary:hover {
+  color: var(--text);
+}
+
+.connect-page .connect-card__advanced > .connect-card__advanced-content {
+  margin-top: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-14);
+  background: var(--card);
+}
+
+.connect-page .connect-skeleton {
+  padding: 8px 0;
+}
+
+.connect-page .connect-alert.ant-alert {
+  margin-bottom: 14px;
+  border-radius: var(--r-12);
+}
+
+.connect-page .connect-alert .ant-alert-message,
+.connect-page .connect-alert .ant-alert-description,
+.connect-page .connect-alert .ant-alert-description * {
+  font-size: 0.875rem;
+  line-height: 1.6;
+}
+
+.connect-page .connect-alert__detail {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+/* 重启提示：正文提升到 13px 以上 */
+.connect-page .restart-notice .ant-alert-message,
+.connect-page .restart-notice .ant-alert-description {
+  font-size: 0.875rem;
+  line-height: 1.6;
+}
+
+.connect-page .restart-notice__body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.8125rem;
+  line-height: 1.6;
+}
+
+.connect-page .doctor-panel {
+  border-radius: var(--r-12);
+}
+
+.connect-page .doctor-panel__hint {
+  font-size: 0.8125rem;
+  line-height: 1.55;
+}
+
+/* 飞书 OAuth 帮助面板（accounts 目录组件复用进本页）：只放大文字，不改结构 */
+.connect-page .feishu-oauth-help {
+  font-size: 0.875rem;
+  line-height: 1.6;
+}
+
+.connect-page .feishu-oauth-help__reasons {
+  font-size: 0.8125rem;
+  line-height: 1.6;
+}
+
+/* ---------- 直接挂在页面下的卡片（体验模式说明 / 连接前可以准备） ---------- */
+
+.connect-page .connect-main > .connect-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-14);
+  background: var(--card);
+  box-shadow: none;
+}
+
+.connect-page .connect-main > .connect-card > .connect-card__body {
+  padding: 0;
+  border: 0;
+  gap: 10px;
+}
+
+.connect-page .connect-main > .connect-card h3 {
+  margin: 6px 0 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.connect-page .connect-main > .connect-card p {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.65;
+  color: var(--text-2);
+}
+
+/* ---------- 隔离档：微信助手卡 ---------- */
+
+.connect-page .connect-wechat {
+  margin-bottom: 22px;
+}
+
+.connect-page .connect-wechat__state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--text-2);
+}
+
+.connect-page .connect-wechat__state::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.connect-page .connect-wechat__state.is-online {
+  color: var(--success);
+}
+
+.connect-page .connect-wechat__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.connect-page .connect-wechat__actions .ant-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--r-pill);
+  font-size: 0.8125rem;
+  box-shadow: none;
+}
+
+.connect-page .connect-code.ant-typography {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+/* ---------- 窄屏 ---------- */
+
+@media (max-width: 920px) {
+  .connect-page .connect-shell {
+    max-width: 760px;
+    padding: 30px 24px 44px;
+  }
+
+  .connect-page .connect-head {
+    flex-wrap: wrap;
+  }
+
+  .connect-page .connect-head__side {
+    padding-top: 0;
+  }
+
+  .connect-page .connect-head__side .connect-card__advanced > .connect-card__advanced-content {
+    position: static;
+    width: 100%;
+    max-height: none;
+    margin-top: 10px;
+  }
+
+  .connect-page .connect-page__sub {
+    max-width: 60ch;
+  }
+
+  .connect-page .connect-body {
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+    padding-top: 24px;
+  }
+
+  .connect-page .connect-aside {
+    align-self: stretch;
+    width: 100%;
+  }
+
+  .connect-page .connect-page__head-actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .connect-page .connect-main {
+    width: 100%;
+  }
+}
+
+@media (max-width: 640px) {
+  .connect-page .connect-shell {
+    padding: 22px 16px 32px;
+  }
+
+  .connect-page .connect-head .page__title {
+    font-size: 1.625rem;
+  }
+
+  .connect-page .connect-group__list {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .connect-page .connect-card__head {
+    min-height: 0;
+    padding: 14px;
+    column-gap: 12px;
+    row-gap: 12px;
+  }
+
+  .connect-page .connect-card .connect-card__icon {
+    width: 40px;
+    height: 40px;
+    font-size: 1.0625rem;
+  }
+
+  .connect-page .connect-card__body {
+    padding: 12px 14px 14px;
+  }
+
+  .connect-page .connect-groups {
+    gap: 20px;
+  }
+}

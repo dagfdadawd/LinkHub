@@ -1,0 +1,238 @@
+/* ============================================================
+   渠道筛选 · 单图标胶囊 → 原位丝滑展开
+   收起：一枚紧凑胶囊（当前渠道图标 + 数量）
+   展开：浮层从胶囊原位裁切生长（clip-path），选项依次淡入上浮
+   ============================================================ */
+
+.channel-filter {
+  position: relative;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  height: 32px;
+  min-width: 0;
+}
+
+/* ---------------- 触发胶囊 ---------------- */
+.channel-filter__trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 4px;
+  min-width: 44px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    background-color 200ms var(--ease-out),
+    border-color 200ms var(--ease-out),
+    color 200ms var(--ease-out),
+    box-shadow 200ms var(--ease-out),
+    transform 180ms var(--ease-out);
+}
+
+.channel-filter__trigger:hover {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+}
+
+.channel-filter__trigger:active {
+  transform: scale(0.96);
+}
+
+/* 已选定具体平台：品牌淡底 + 主色文字，克制地提示「正在筛选」 */
+.channel-filter__trigger.has-selection {
+  background: var(--brand-soft);
+  border-color: var(--brand-line);
+  color: var(--brand-ink);
+}
+
+.channel-filter__trigger.has-selection:hover {
+  background: color-mix(in srgb, var(--brand) 12%, var(--surface));
+  border-color: var(--brand-line);
+}
+
+.channel-filter__trigger:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.channel-filter__trigger-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+}
+
+.channel-filter__trigger-count {
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  transition: color 200ms var(--ease-out);
+}
+
+.channel-filter__trigger.has-selection .channel-filter__trigger-count {
+  color: var(--brand-ink);
+  opacity: 0.82;
+}
+
+/* ---------------- 展开浮层 ---------------- */
+.channel-filter__panel {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: 100%;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-16);
+  background: var(--surface);
+  box-shadow: var(--shadow-float);
+  /* 收起：只露出与触发胶囊等大的圆角块，随后整体隐去（不拦指针） */
+  clip-path: inset(
+    0 calc(100% - var(--cf-chip-w, 46px)) calc(100% - 32px) 0 round var(--r-16)
+  );
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    clip-path 240ms var(--ease-out),
+    opacity 140ms var(--ease-out),
+    visibility 0s linear 240ms,
+    background-color 320ms var(--ease-out),
+    border-color 320ms var(--ease-out);
+}
+
+:root[data-theme='dark'] .channel-filter__panel {
+  background: var(--surface-2);
+}
+
+.channel-filter.is-open .channel-filter__panel {
+  /* 展开：从胶囊矩形一路长到完整内容尺寸（含窄栏换行后的高度） */
+  clip-path: inset(0 0 0 0 round var(--r-16));
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    clip-path 280ms var(--ease-out),
+    opacity 150ms var(--ease-out) 20ms,
+    visibility 0s linear 0s,
+    background-color 320ms var(--ease-out),
+    border-color 320ms var(--ease-out);
+}
+
+/* ---------------- 选项 ---------------- */
+.channel-filter__option {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 4px;
+  max-width: 100%;
+  height: 26px;
+  margin: 0;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  opacity: 0;
+  transform: translateX(-6px) scale(0.94);
+  transform-origin: left center;
+  transition:
+    opacity 120ms var(--ease-out),
+    transform 120ms var(--ease-out),
+    background-color 160ms var(--ease-out),
+    color 160ms var(--ease-out);
+}
+
+.channel-filter.is-open .channel-filter__option {
+  opacity: 1;
+  transform: translateX(0) scale(1);
+  /* 依次入场：每项错开 32ms，与浮层展开同时起步 */
+  transition:
+    opacity 220ms var(--ease-out) calc(var(--cf-i, 0) * 32ms + 60ms),
+    transform 260ms var(--ease-out) calc(var(--cf-i, 0) * 32ms + 60ms),
+    background-color 160ms var(--ease-out),
+    color 160ms var(--ease-out);
+}
+
+.channel-filter__option:hover {
+  background: var(--hover-fill);
+  color: var(--text);
+}
+
+.channel-filter__option:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: -2px;
+}
+
+.channel-filter__option.is-active,
+.channel-filter__option.is-active:hover {
+  background: var(--brand);
+  color: var(--on-accent);
+}
+
+.channel-filter__option .anticon {
+  line-height: 0;
+}
+
+.channel-filter__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.channel-filter__count {
+  font-size: 0.6875rem;
+  line-height: 1;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  transition: color 160ms var(--ease-out);
+}
+
+.channel-filter__option.is-active .channel-filter__count {
+  color: var(--on-accent);
+  opacity: 0.82;
+}
+
+/* ---------------- 降低动效 ---------------- */
+@media (prefers-reduced-motion: reduce) {
+  .channel-filter__panel,
+  .channel-filter__option,
+  .channel-filter__trigger {
+    transition-duration: 0.01ms;
+    transition-delay: 0ms;
+  }
+
+  .channel-filter__option {
+    transform: none;
+  }
+}
+
+:root[data-motion='reduced'] .channel-filter__option {
+  transform: none;
+  transition-delay: 0ms;
+}
+
+:root[data-motion='reduced'] .channel-filter__panel {
+  transition-delay: 0ms;
+}

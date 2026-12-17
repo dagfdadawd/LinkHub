@@ -851,7 +851,12 @@ function InboxContent() {
                 共 {filteredConversations.length} 个会话 · {filteredMessageCount} 条消息
               </span>
               {!previewMode && canConfigure && !isolated && import.meta.env.VITE_REVIEW !== 'true' && (
-                <Button type="primary" icon={<DownloadOutlined aria-hidden="true" />} onClick={openWechatImport}>
+                <Button
+                  type="primary"
+                  className="list-header__import-btn"
+                  icon={<DownloadOutlined aria-hidden="true" />}
+                  onClick={openWechatImport}
+                >
                   导入微信聊天
                 </Button>
               )}

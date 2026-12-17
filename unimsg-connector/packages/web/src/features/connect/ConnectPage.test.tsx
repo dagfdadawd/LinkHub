@@ -197,8 +197,9 @@ async function showSetup(platform: OnboardingStep['id'], advanced = false) {
   const card = await screen.findByTestId(`connect-step-${platform}`);
   const toggle = within(card).queryByRole('button', { name: /开始设置|查看详情|查看处理方法/ });
   if (toggle) fireEvent.click(toggle);
-  if (advanced) fireEvent.click(within(card).getByRole('button', { name: /机器人与诊断|更多设置/ }));
-  return card;
+  const dialog = await screen.findByRole('dialog');
+  if (advanced) fireEvent.click(within(dialog).getByRole('button', { name: /机器人与诊断|更多设置/ }));
+  return dialog;
 }
 
 beforeEach(() => {
@@ -277,7 +278,6 @@ describe('连接权限与部署能力', () => {
     hoisted.store.refreshOnboarding.mockResolvedValue(view);
     renderPage();
     const card = await showSetup('dingtalk');
-    expect(screen.getByText('已连接 0 / 3')).toBeInTheDocument();
     expect(screen.getByTestId('connect-step-feishu')).toBeInTheDocument();
     expect(screen.queryByTestId('connect-step-wechat')).toBeNull();
     expect(screen.queryByText(/高级配置|机器人|进阶设置与排查/)).toBeNull();
@@ -304,7 +304,7 @@ describe('连接权限与部署能力', () => {
     }));
     renderPage();
     await showSetup('mail');
-    expect(screen.getByText('管理员尚未启用邮箱')).toBeVisible();
+    expect(screen.getByText('管理员尚未启用邮箱')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /添加.*邮箱/ })).toBeNull();
     await showSetup('dingtalk');
     expect(screen.queryByRole('button', { name: /登录钉钉/ })).toBeNull();
@@ -348,7 +348,8 @@ describe('连接账号页（授权中心）渲染', () => {
   it('首屏先显示设置入口，不直接跳到外站；展开一个平台时收起另一个', async () => {
     renderPage();
 
-    expect(await screen.findByText('已连接 1 / 4')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '连接账号' })).toBeInTheDocument();
+    await screen.findByTestId('connect-step-mail');
     expect(screen.queryByRole('link', { name: /打开飞书开发者后台/ })).toBeNull();
     expect(screen.queryByRole('link', { name: /打开钉钉开发者后台/ })).toBeNull();
     expect(screen.queryByRole('link', { name: /打开 QQ 邮箱/ })).toBeNull();
@@ -434,17 +435,18 @@ describe('连接账号页（授权中心）渲染', () => {
       ] } })],
     }));
     renderPage();
-    const card = await showSetup('mail');
+    const dialog = await showSetup('mail');
+    const card = screen.getByTestId('connect-step-mail');
     expect(within(card).getByText('收信异常')).toBeVisible();
     expect(card.querySelector('header')).toHaveTextContent('当前连接账号：m***e@qq.com、z***n@163.com');
     expect(card.querySelector('header')).not.toHaveTextContent('收信检查失败');
-    expect(within(card).getByRole('group', { name: '邮箱操作' })).toBeVisible();
-    expect(within(card).getByText('可收信')).toBeVisible();
-    const failed = within(card).getByText('m***e@qq.com').closest('li')!;
-    expect(within(failed).getByText('IMAP 检查失败')).toBeVisible();
-    expect(within(card).getByText('z***n@163.com').closest('li')).not.toHaveTextContent('IMAP 检查失败');
-    expect(within(card).queryByText(/先检查收信失败的邮箱|三步连上你的邮箱|进阶设置与排查/)).toBeNull();
-    expect(within(card).getByRole('button', { name: /添加邮箱账号$/ })).toBeVisible();
+    expect(within(dialog).getByRole('group', { name: '邮箱操作' })).toBeInTheDocument();
+    expect(within(dialog).getByText('可收信')).toBeInTheDocument();
+    const failed = within(dialog).getByText('m***e@qq.com').closest('li')!;
+    expect(within(failed).getByText('IMAP 检查失败')).toBeInTheDocument();
+    expect(within(dialog).getByText('z***n@163.com').closest('li')).not.toHaveTextContent('IMAP 检查失败');
+    expect(within(dialog).queryByText(/先检查收信失败的邮箱|三步连上你的邮箱|进阶设置与排查/)).toBeNull();
+    expect(within(dialog).getByRole('button', { name: /添加邮箱账号$/ })).toBeInTheDocument();
   });
 
   it('平台卡片显示当前账号，未连接不沿用旧名称；钉钉无显示名时使用本人登录名', async () => {
@@ -461,7 +463,7 @@ describe('连接账号页（授权中心）渲染', () => {
     expect(ding).toHaveTextContent('仅可发送');
     expect(await within(ding).findByText('当前连接账号：陈晓')).toBeVisible();
     expect(screen.getByTestId('connect-step-feishu').querySelector('p')?.textContent).toBe('当前连接账号：测试同事');
-    expect(screen.getByTestId('connect-step-wechat').querySelector('p')?.textContent).toBe('当前连接账号：未连接');
+    expect(screen.getByTestId('connect-step-wechat').querySelector('p')).toBeNull();
   });
 
   it('邮箱账号列表：可确认删除管理员添加的账号，成功后该行消失', async () => {
@@ -526,7 +528,6 @@ describe('连接账号页（授权中心）渲染', () => {
     );
     renderPage();
     expect(await screen.findByText(/演示模式下不会连接真实账号/)).toBeInTheDocument();
-    expect(screen.getByText('已连接 0 / 4')).toBeInTheDocument();
     expect(screen.getAllByText('演示模式').length).toBe(4);
   });
 
@@ -603,12 +604,12 @@ describe('连接账号页动作分发', () => {
     saveFeishuOAuthRedirectUri(window.sessionStorage, redirectUri);
     renderPage();
 
-    const feishuCard = (await screen.findByTestId('connect-step-feishu')) as HTMLElement;
-    expect(await within(feishuCard).findByText(FEISHU_OAUTH_UNFINISHED_TITLE)).toBeInTheDocument();
-    expect(within(feishuCard).getByTestId('feishu-oauth-redirect-uri')).toHaveTextContent(redirectUri);
-    expect(within(feishuCard).getByRole('button', { name: /复制地址/ })).toBeInTheDocument();
-    expect(within(feishuCard).getByRole('button', { name: /重新授权/ })).toBeInTheDocument();
-    expect(within(feishuCard).getByRole('button', { name: /我知道了/ })).toBeInTheDocument();
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText(FEISHU_OAUTH_UNFINISHED_TITLE)).toBeInTheDocument();
+    expect(within(dialog).getByTestId('feishu-oauth-redirect-uri')).toHaveTextContent(redirectUri);
+    expect(within(dialog).getByRole('button', { name: /复制地址/ })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /重新授权/ })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /我知道了/ })).toBeInTheDocument();
   });
 });
 
@@ -669,8 +670,9 @@ describe('白号改造：缺凭据 / 一登即用 / 邮箱验证', () => {
     const card = await screen.findByTestId('connect-step-wechat');
     expect(within(card).queryByRole('button', { name: '连接微信' })).toBeNull();
     fireEvent.click(within(card).getByRole('button', { name: '开始设置' }));
-    expect(within(card).getByRole('link', { name: /下载电脑版微信/ })).toHaveAttribute('href', 'https://pc.weixin.qq.com/');
-    fireEvent.click(within(card).getByRole('button', { name: '连接微信' }));
+    const setupDialog = await screen.findByRole('dialog', { name: '微信设置' });
+    expect(within(setupDialog).getByRole('link', { name: /下载电脑版微信/ })).toHaveAttribute('href', 'https://pc.weixin.qq.com/');
+    fireEvent.click(within(setupDialog).getByRole('button', { name: '连接微信' }));
     const dialog = await screen.findByRole('dialog', { name: '微信连接设置' });
     expect(await within(dialog).findByRole('button', { name: '连接微信' })).toBeInTheDocument();
     expect(hoisted.store.saveAppConfig).not.toHaveBeenCalled();
@@ -686,15 +688,15 @@ describe('白号改造：缺凭据 / 一登即用 / 邮箱验证', () => {
     expect(hoisted.store.saveAppConfig).not.toHaveBeenCalled();
   });
 
-  it('进度「待处理」按后端 needsAction；ready<total 时绝不显示「全部就绪」', async () => {
+  it('不显示连接进度行，只保留平台卡片', async () => {
     hoisted.store.refreshOnboarding.mockResolvedValue(
       onboardingView({ overall: { ready: 1, total: 4, needsAction: 0 } }),
     );
     renderPage();
 
-    expect(await screen.findByText('已连接 1 / 4')).toBeInTheDocument();
-    // 后端仍给 0 时用「未就绪数」兜底，避免误导客户「没有待办」
-    expect(screen.getByText(/还有 3 个平台未完成设置/)).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: '连接账号' })).toBeInTheDocument();
+    expect(screen.queryByText(/已连接 \d+ \/ \d+/)).toBeNull();
+    expect(screen.queryByText(/个平台未完成设置/)).toBeNull();
     expect(screen.queryByText('平台已全部连接')).not.toBeInTheDocument();
   });
 

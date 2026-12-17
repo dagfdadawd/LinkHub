@@ -8,7 +8,6 @@ import { LoginPage } from '../features/auth/LoginPage';
 import { GroupViewPreview } from '../features/preview/GroupViewPreview';
 import { AuthGate } from '../features/auth/AuthGate';
 import { AutoReplyPage } from '../features/automation/AutoReplyPage';
-import { StatsPage } from '../features/stats/StatsPage';
 
 function LegacyTraceRedirect() {
   const { traceId } = useParams();
@@ -32,7 +31,6 @@ export function App() {
           <Route path="/inbox/:traceId" element={<InboxPage />} />
           <Route path="/todos" element={<TodosPage />} />
           <Route path="/auto-reply" element={<AutoReplyPage />} />
-          <Route path="/stats" element={<StatsPage />} />
           <Route path="/accounts" element={<Navigate to="/connect" replace />} />
           <Route path="/connect" element={<ConnectPage />} />
           <Route path="*" element={<Navigate to="/inbox" replace />} />

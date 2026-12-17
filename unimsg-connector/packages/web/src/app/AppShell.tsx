@@ -5,7 +5,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Alert, App as AntApp, Avatar, Button, Dropdown, Popover, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
 import {
-  CheckOutlined,  BarChartOutlined,
+  CheckOutlined,
   CheckSquareOutlined,
   DownOutlined,
   InboxOutlined,
@@ -132,7 +132,6 @@ function navKeyOf(pathname: string): string {
   if (pathname.startsWith('/todos')) return 'to:/todos';
   if (pathname.startsWith('/connect') || pathname === '/accounts') return 'to:/connect';
   if (pathname.startsWith('/auto-reply')) return 'to:/auto-reply';
-  if (pathname.startsWith('/stats')) return 'to:/stats';
   return 'to:/inbox';
 }
 
@@ -616,13 +615,6 @@ export function AppShell() {
               itemRef={registerNavItem('to:/auto-reply')}
               focused={activeNavKey === 'to:/auto-reply'}
             />
-            <SideLink
-              to="/stats"
-              icon={<BarChartOutlined />}
-              label="看板"
-              itemRef={registerNavItem('to:/stats')}
-              focused={activeNavKey === 'to:/stats'}
-            />
           </div>
 
           <div className="side__group">
@@ -907,13 +899,6 @@ export function AppShell() {
           >
             <ThunderboltOutlined />
             <span>自动回复</span>
-          </NavLink>
-          <NavLink
-            to="/stats"
-            className={({ isActive }) => `mobile-nav__item${isActive ? ' is-active' : ''}`}
-          >
-            <BarChartOutlined />
-            <span>看板</span>
           </NavLink>
           <button
             className="mobile-nav__item"

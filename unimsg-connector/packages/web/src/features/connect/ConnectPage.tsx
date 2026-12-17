@@ -12,12 +12,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { App as AntApp, Alert, Button, Popconfirm, Progress, Skeleton, Tag, Tooltip, Typography } from 'antd';
+import { App as AntApp, Alert, Button, Modal, Popconfirm, Skeleton, Tag, Typography } from 'antd';
 import {
   CheckCircleOutlined,
   CopyOutlined,
   DingdingOutlined,
-  ExclamationCircleOutlined,
   ExportOutlined,
   GlobalOutlined,
   LinkOutlined,
@@ -46,7 +45,6 @@ import {
   displayMailAddress,
   dwsSourceLabel,
   ONBOARDING_STATE_META,
-  overallProgress,
   CONNECT_STEP_ORDER,
   sortOnboardingSteps,
 } from '../../utils/onboarding';
@@ -64,6 +62,7 @@ import {
   humanizeMissingKeys,
   type AppConfigGroup,
 } from './appConfigFields';
+import './connect-apple.css';
 
 const STEP_ICON: Record<string, ReactNode> = {
   mail: <MailOutlined />,
@@ -143,7 +142,8 @@ function ConnectSetup({ owner }: { owner: boolean }) {
   const [mailOpen, setMailOpen] = useState(false);
   const [deletingKey, setDeletingKey] = useState<string>();
   const [verifyingKey, setVerifyingKey] = useState<string>();
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  /** 平台设置弹窗：同一时刻只开一个；`explicit` 记录用户是否已手动开/关过（用于飞书未授权完成的自动弹出） */
+  const [setupState, setSetupState] = useState<{ id: OnboardingStep['id'] | null; explicit: boolean }>({ id: null, explicit: false });
   const [dingtalkOpen, setDingtalkOpen] = useState(false);
   const [blockedLink, setBlockedLink] = useState<{ label: string; url: string } | null>(null);
   const navigate = useNavigate();
@@ -203,14 +203,12 @@ function ConnectSetup({ owner }: { owner: boolean }) {
       isolated ? s.id === 'mail' || s.id === 'dingtalk' || s.id === 'feishu' : (CONNECT_STEP_ORDER as string[]).includes(s.id))),
     [onboarding, isolated],
   );
-  const readyCount = steps.filter((s) => s.state === 'ready').length;
-  const progress = overallProgress(isolated && onboarding ? {
-    ...onboarding, steps, overall: { ...onboarding.overall, ready: readyCount, total: steps.length, needsAction: steps.length - readyCount },
-  } : onboarding);
-  /** 待处理数：以后端 needsAction 为准；若后端仍给 0 但 ready<total，按未就绪数兜底，避免「0 项待处理」误导 */
-  const displayNeedsAction = progress.ready < progress.total
-    ? Math.max(progress.needsAction, progress.total - progress.ready)
-    : progress.needsAction;
+  /** 当前打开的设置弹窗：用户没操作过时，飞书授权未完成会自动弹出帮助 */
+  const activeSetupId: OnboardingStep['id'] | null = setupState.explicit
+    ? setupState.id
+    : (feishu.unfinished ? 'feishu' : null);
+  const openSetup = (id: OnboardingStep['id']): void => setSetupState({ id, explicit: true });
+  const closeSetup = (): void => setSetupState({ id: null, explicit: true });
   const dingtalkStep = steps.find((s) => s.id === 'dingtalk');
 
   const dingtalkAccount = state.accounts.find((a) => a.platform === Platform.DINGTALK);
@@ -272,8 +270,9 @@ function ConnectSetup({ owner }: { owner: boolean }) {
     else toast.error('请确认 LinkHub 正在运行，再点「刷新状态」');
   }
 
-  /** 打开「平台应用配置」弹窗：定位到对应平台分组 */
+  /** 打开「平台应用配置」弹窗：定位到对应平台分组（同时收起平台设置弹窗，避免两层弹窗叠加） */
   function openAppConfig(group: AppConfigGroup): void {
+    closeSetup();
     setAppConfigGroup(group);
     setAppConfigOpen(true);
   }
@@ -361,6 +360,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
    *  - 用户在弹窗里取消/关闭时，不做任何配置变更、不出现「需要重启」。
    */
   async function dingtalkPersonalLoginFlow(): Promise<void> {
+    closeSetup();
     setDingtalkOpen(true);
   }
 
@@ -504,7 +504,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
       return;
     }
     if (action.id === 'dingtalk-manage-personal') {
-      setDingtalkOpen(true);
+      await dingtalkPersonalLoginFlow();
       return;
     }
     // 邮箱：后端下发「启用真实收信」时切 modes.mail=real
@@ -554,8 +554,8 @@ function ConnectSetup({ owner }: { owner: boolean }) {
         void copyText(action.command, '命令');
         break;
       case 'form':
+        closeSetup();
         setMailOpen(true);
-        setExpanded((prev) => ({ ...prev, [step.id]: true }));
         break;
       case 'api':
         void runApiAction(step, action);
@@ -895,13 +895,59 @@ function ConnectSetup({ owner }: { owner: boolean }) {
   function renderCard(step: OnboardingStep): ReactNode {
     const meta = ONBOARDING_STATE_META[step.state];
     const ready = step.state === 'ready';
-    const wechat = step.id === 'wechat';
-    const mail = step.id === 'mail';
-    const open = expanded[step.id] ?? (step.id === 'feishu' && feishu.unfinished);
-    const setup = PLATFORM_SETUP[step.id];
     const blocked = step.detail?.personalBlocked === true || step.detail?.readOnly === true ||
       (isolated && (step.state === 'needs_admin' || step.state === 'error'));
     const tag = cardTag(step, blocked);
+    return (
+      <section
+        className={`connect-card connect-card--${meta.tone}${ready ? ' connect-card--ready' : ''}`}
+        data-testid={`connect-step-${step.id}`}
+        key={step.id}
+      >
+        <header className="connect-card__head">
+          <span className={`connect-card__icon connect-card__icon--${step.id}`} aria-hidden="true">
+            {STEP_ICON[step.id] ?? <LinkOutlined />}
+          </span>
+          <div className="connect-card__titles">
+            <div className="connect-card__title-row">
+              <span className="connect-card__label">{step.label}</span>
+              <Tag color={meta.tagColor} className="connect-card__state">
+                {tag}
+              </Tag>
+            </div>
+            {(() => {
+              const account = currentAccount(step);
+              if (account === '未连接' || account === '仅机主可见') return null;
+              return (
+                <p className="connect-card__summary" style={{ overflowWrap: 'anywhere' }}>
+                  当前连接账号：{account}
+                </p>
+              );
+            })()}
+          </div>
+          <div className="connect-card__tools">
+            <Button
+              size="small"
+              className="connect-toggle"
+              aria-haspopup="dialog"
+              onClick={() => openSetup(step.id)}
+            >
+              {ready ? '查看详情' : blocked || step.state === 'error' ? '查看处理方法' : '开始设置'}
+              <span className="connect-toggle__chevron" aria-hidden="true" />
+            </Button>
+          </div>
+        </header>
+      </section>
+    );
+  }
+
+  /** 平台设置弹窗内容：沿用原卡片展开区的全部动作、步骤与诊断。 */
+  function renderSetupBody(step: OnboardingStep): ReactNode {
+    const wechat = step.id === 'wechat';
+    const mail = step.id === 'mail';
+    const setup = PLATFORM_SETUP[step.id];
+    const blocked = step.detail?.personalBlocked === true || step.detail?.readOnly === true ||
+      (isolated && (step.state === 'needs_admin' || step.state === 'error'));
     const ownerNote = stepOwnerNote(step);
     const missingLabels = humanizeMissingKeys(step.detail?.missing);
     const checkFeishu = step.id === 'feishu' && !isolated && !state.demoMode && !step.detail?.readOnly
@@ -928,7 +974,7 @@ function ConnectSetup({ owner }: { owner: boolean }) {
      * 飞书：「复制给企业管理者的开通清单」必须进主按钮区。
      *
      * 凭据只有管理员能拿到，普通用户唯一能立刻做完的事就是把清单发出去；
-     * 清单入口保持在卡片第一排。
+     * 清单入口保持在弹窗第一排。
      */
     if (step.id === 'feishu' && !isolated) {
       const checklist = actions.find((action) => action.id.endsWith('-admin-checklist'));
@@ -938,182 +984,121 @@ function ConnectSetup({ owner }: { owner: boolean }) {
     const showProblem = step.state === 'error' || step.state === 'needs_admin' || step.state === 'needs_install' || blocked;
     const panelId = `connect-panel-${step.id}`;
     return (
-      <section
-        className={`connect-card connect-card--${meta.tone}${ready ? ' connect-card--ready' : ''}`}
-        data-testid={`connect-step-${step.id}`}
-        key={step.id}
-      >
-        <header className="connect-card__head">
-          <span className="connect-card__icon" aria-hidden="true">
-            {STEP_ICON[step.id] ?? <LinkOutlined />}
-          </span>
-          <div className="connect-card__titles">
-            <div className="connect-card__title-row">
-              <span className="connect-card__label">{step.label}</span>
-              <Tag color={meta.tagColor} className="connect-card__state">
-                {tag}
-              </Tag>
-            </div>
-            <p className="connect-card__summary" style={{ overflowWrap: 'anywhere' }}>
-              当前连接账号：{currentAccount(step)}
-            </p>
-          </div>
-          <div className="connect-card__tools">
-            <Button
-              size="small"
-              type={open || ready || blocked ? 'default' : 'primary'}
-              aria-expanded={open}
-              aria-controls={panelId}
-              onClick={() => setExpanded({ [step.id]: !open })}
-            >
-              {open ? '收起' : ready ? '查看详情' : blocked || step.state === 'error' ? '查看处理方法' : '开始设置'}
-            </Button>
-          </div>
-        </header>
-
-        {open && (
-          <div id={panelId} className="connect-card__body">
-            <PlatformSetupGuide
-              step={step}
-              isolated={isolated}
-              dwsAvailable={Boolean(onboarding?.dws.available)}
-              checkFeishu={checkFeishu}
-              mailActions={mail && renderActions(step, mainActions)}
-              onRefresh={checkFeishu || mainActions.some((a) => a.id.endsWith('-status')) ? undefined : refreshAll}
-              advanced={!mail && !isolated && (
-                <div className="connect-card__advanced-content">
-                  {step.id === 'dingtalk' && (
-                    <>
-                      <p className="connect-card__summary">钉钉登录工具：{dwsSourceLabel(onboarding?.dws.source)}</p>
-                      <div className="connect-card__actions">
-                        <Button size="small" icon={<ExportOutlined />} href={setup.entry.url} target="_blank" rel="noreferrer">
-                          {setup.entry.label}（仅配置机器人）
-                        </Button>
-                      </div>
-                    </>
-                  )}
-                  {showProblem && missingLabels.length > 0 && (
-                    <div className="connect-card__missing" data-testid={`connect-missing-${step.id}`}>
-                      还缺：{missingLabels.join('、')}
-                    </div>
-                  )}
-                  {showProblem && ownerNote && <div className="connect-card__owner">{ownerNote}</div>}
-                  {showProblem && step.hints.length > 0 && (
-                    <ul className="connect-card__hints">
-                      {step.hints.map((hint) => <li key={hint}>{customerHint(step, hint)}</li>)}
-                    </ul>
-                  )}
-                  {renderActions(step, moreActions)}
+      <div id={panelId} className="connect-card__body">
+        <PlatformSetupGuide
+          step={step}
+          isolated={isolated}
+          dwsAvailable={Boolean(onboarding?.dws.available)}
+          checkFeishu={checkFeishu}
+          mailActions={mail && renderActions(step, mainActions)}
+          onRefresh={checkFeishu || mainActions.some((a) => a.id.endsWith('-status')) ? undefined : refreshAll}
+          advanced={!mail && !isolated && (
+            <div className="connect-card__advanced-content">
+              {step.id === 'dingtalk' && (
+                <>
+                  <p className="connect-card__summary">钉钉登录工具：{dwsSourceLabel(onboarding?.dws.source)}</p>
+                  <div className="connect-card__actions">
+                    <Button size="small" icon={<ExportOutlined />} href={setup.entry.url} target="_blank" rel="noreferrer">
+                      {setup.entry.label}（仅配置机器人）
+                    </Button>
+                  </div>
+                </>
+              )}
+              {showProblem && missingLabels.length > 0 && (
+                <div className="connect-card__missing" data-testid={`connect-missing-${step.id}`}>
+                  还缺：{missingLabels.join('、')}
                 </div>
               )}
-            >
-              {!mail && renderActions(step, mainActions)}
-              {wechat && !blocked && (
-                <Button size="small" type="primary" onClick={() => openAppConfig('wechat')}>
-                  {ready ? '管理微信' : '连接微信'}
-                </Button>
+              {showProblem && ownerNote && <div className="connect-card__owner">{ownerNote}</div>}
+              {showProblem && step.hints.length > 0 && (
+                <ul className="connect-card__hints">
+                  {step.hints.map((hint) => <li key={hint}>{customerHint(step, hint)}</li>)}
+                </ul>
               )}
-              {(step.id === 'feishu' || step.id === 'dingtalk') && ready && (
-                <HistoryImportPanel platform={step.id} onDone={() => void load(true)} />
-              )}
-            </PlatformSetupGuide>
-            {!isolated && !blocked && step.id === 'dingtalk' && dingtalkUserUnlinked && (
-              <div className="connect-card__identity-warning" data-testid="dingtalk-identity-warning">
-                请点「重新登录钉钉」。登录前无法发送消息。
-              </div>
-            )}
-            {mail && blocked && <span className="mail-accounts__verify-hint">{step.summary}</span>}
-            {mail && !blocked && (
-              <div className="mail-section">
-                {renderMailList()}
-                {mailOpen && (
-                  <MailAccountForm
-                    isolated={isolated}
-                    onCancel={() => setMailOpen(false)}
-                    onSaved={() => {
-                      setMailOpen(false);
-                      setExpanded((prev) => ({ ...prev, mail: true }));
-                      void load(true);
-                    }}
-                  />
-                )}
-              </div>
-            )}
-
-            {/* 飞书授权未完成（常见 20029 重定向 URL 有误）：在卡片动作旁就地给修复步骤与真实回调地址 */}
-            {step.id === 'feishu' && isolated && feishu.unfinished && step.state !== 'ready' && (
-              <Alert
-                className="connect-alert"
-                type="warning"
-                showIcon
-                message="飞书提示「重定向 URL 有误」？"
-                description={
-                  <div>
-                    <div>1. 复制下方地址，发给飞书管理员。</div>
-                    <div>2. 请管理员在应用的「安全设置 → 重定向 URL」里添加并保存。</div>
-                    <div>3. 回来点「连接飞书」。</div>
-                    {feishu.redirectUri && (
-                      <div style={{ marginTop: 6, wordBreak: 'break-all' }}>
-                        <Typography.Text code copyable={{ text: feishu.redirectUri }}>{feishu.redirectUri}</Typography.Text>
-                      </div>
-                    )}
-                  </div>
-                }
-              />
-            )}
-            {step.id === 'feishu' && !isolated && (
-              <FeishuOAuthHelp
-                className="connect-alert"
-                unfinished={feishu.unfinished}
-                fallbackUrl={feishu.fallbackUrl}
-                redirectUri={feishu.redirectUri}
-                connecting={feishu.connecting}
-                onReconnect={() => void feishu.connect()}
-                onDismiss={feishu.dismiss}
-              />
-            )}
+              {renderActions(step, moreActions)}
+            </div>
+          )}
+        >
+          {!mail && renderActions(step, mainActions)}
+          {wechat && !blocked && (
+            <Button size="small" type="primary" onClick={() => openAppConfig('wechat')}>
+              {step.state === 'ready' ? '管理微信' : '连接微信'}
+            </Button>
+          )}
+          {(step.id === 'feishu' || step.id === 'dingtalk') && step.state === 'ready' && (
+            <HistoryImportPanel platform={step.id} onDone={() => void load(true)} />
+          )}
+        </PlatformSetupGuide>
+        {!isolated && !blocked && step.id === 'dingtalk' && dingtalkUserUnlinked && (
+          <div className="connect-card__identity-warning" data-testid="dingtalk-identity-warning">
+            请点「重新登录钉钉」。登录前无法发送消息。
           </div>
         )}
-      </section>
+        {mail && blocked && <span className="mail-accounts__verify-hint">{step.summary}</span>}
+        {mail && !blocked && (
+          <div className="mail-section">
+            {renderMailList()}
+          </div>
+        )}
+
+        {/* 飞书授权未完成（常见 20029 重定向 URL 有误）：在弹窗动作旁就地给修复步骤与真实回调地址 */}
+        {step.id === 'feishu' && isolated && feishu.unfinished && step.state !== 'ready' && (
+          <Alert
+            className="connect-alert"
+            type="warning"
+            showIcon
+            message="飞书提示「重定向 URL 有误」？"
+            description={
+              <div>
+                <div>1. 复制下方地址，发给飞书管理员。</div>
+                <div>2. 请管理员在应用的「安全设置 → 重定向 URL」里添加并保存。</div>
+                <div>3. 回来点「连接飞书」。</div>
+                {feishu.redirectUri && (
+                  <div style={{ marginTop: 6, wordBreak: 'break-all' }}>
+                    <Typography.Text code copyable={{ text: feishu.redirectUri }}>{feishu.redirectUri}</Typography.Text>
+                  </div>
+                )}
+              </div>
+            }
+          />
+        )}
+        {step.id === 'feishu' && !isolated && (
+          <FeishuOAuthHelp
+            className="connect-alert"
+            unfinished={feishu.unfinished}
+            fallbackUrl={feishu.fallbackUrl}
+            redirectUri={feishu.redirectUri}
+            connecting={feishu.connecting}
+            onReconnect={() => void feishu.connect()}
+            onDismiss={feishu.dismiss}
+          />
+        )}
+      </div>
     );
   }
 
+  const pendingSteps = steps.filter((s) => s.state !== 'ready');
+  const readySteps = steps.filter((s) => s.state === 'ready');
+  const activeSetupStep = activeSetupId ? steps.find((s) => s.id === activeSetupId) : undefined;
 
   return (
     <div className="page connect-page">
-      <header className="page__head connect-page__head">
-        <div>
-          <h1 className="page__title">
-            <LinkOutlined /> 连接账号
-          </h1>
-          <p className="connect-page__sub">
-            {isolated ? '选择常用的平台，按提示连接。这里的设置只对你的账号生效。' : owner ? '选一个常用平台开始连接。这台电脑上的所有 LinkHub 账号共用这些连接。' : '选一个常用的平台，点「开始设置」。'}
-          </p>
-        </div>
-        <div className="connect-page__head-actions">
-          <Button
-            type="primary"
-            icon={<DownloadOutlined />}
-            href={`/downloads/LinkHub-Lite-1.2.0-win-x64.zip${typeof window !== 'undefined' ? window.location.search : ''}`}
-            target="_blank"
-            rel="noreferrer"
-          >
-            下载 Windows 版
-          </Button>
-          {!isolated && <Button type="text" icon={<SettingOutlined />} onClick={() => openAppConfig('feishu')}>
-            高级配置
-          </Button>}
-          <Button
-            icon={<ReloadOutlined />}
-            loading={refreshing}
-            onClick={() => void refreshAll()}
-          >
-            刷新状态
-          </Button>
-        </div>
-      </header>
+      <div className="connect-shell">
+        <header className="connect-head">
+          <div className="connect-head__titles">
+            <h1 className="page__title">连接账号</h1>
+            <p className="connect-page__sub">
+              {isolated ? '这些设置只对你的账号生效。' : owner ? '这台电脑上的所有 LinkHub 账号共用这些连接。' : '选一个常用平台，点「开始设置」。'}
+            </p>
+          </div>
+          {onboarding && runDoctor && (
+            <div className="connect-head__side">
+              <ConnectionDiagnostics runDoctor={runDoctor} />
+            </div>
+          )}
+        </header>
 
-      {isolated && <WeChatAssistantCard />}
+        <div className="connect-alerts">
 
       {state.demoMode && (
         <Alert
@@ -1188,6 +1173,36 @@ function ConnectSetup({ owner }: { owner: boolean }) {
           }
         />
       )}
+        </div>
+
+        <div className="connect-body">
+          <aside className="connect-aside">
+            <div className="connect-page__head-actions">
+              <Button
+                type="primary"
+                icon={<DownloadOutlined />}
+                href={`/downloads/LinkHub-Lite-1.2.0-win-x64.zip${typeof window !== 'undefined' ? window.location.search : ''}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                下载 Windows 版
+              </Button>
+              {!isolated && <Button icon={<SettingOutlined />} onClick={() => openAppConfig('feishu')}>
+                高级配置
+              </Button>}
+              <Button
+                type="text"
+                icon={<ReloadOutlined />}
+                loading={refreshing}
+                onClick={() => void refreshAll()}
+              >
+                刷新状态
+              </Button>
+            </div>
+          </aside>
+
+          <div className="connect-main">
+            {isolated && <WeChatAssistantCard />}
 
       {loading && !onboarding ? (
         <div className="connect-skeleton">
@@ -1207,41 +1222,42 @@ function ConnectSetup({ owner }: { owner: boolean }) {
         </section>
       ) : isolated && !onboarding ? null : (
         <>
-          <section className="connect-progress" aria-label="连接进度">
-            <div className="connect-progress__head">
-              <div>
-                <span className="connect-progress__value">已连接 {progress.ready} / {progress.total}</span>
-                {displayNeedsAction > 0 && (
-                  <span className="connect-progress__hint">还有 {displayNeedsAction} 个平台未完成设置，可按需连接。</span>
-                )}
-              </div>
-            </div>
-            <Progress percent={progress.percent} showInfo={false} strokeColor="var(--brand)" />
-          </section>
-
-          <div className="connect-steps">
-            {steps.map((step) => renderCard(step))}
+          <div className="connect-groups">
+            {pendingSteps.length > 0 && (
+              <section className="connect-group" aria-label="未连接">
+                <h2 className="connect-group__title">未连接</h2>
+                <div className="connect-group__list">
+                  {pendingSteps.map((step) => renderCard(step))}
+                </div>
+              </section>
+            )}
+            {readySteps.length > 0 && (
+              <section className="connect-group" aria-label="已连接">
+                <h2 className="connect-group__title">已连接</h2>
+                <div className="connect-group__list">
+                  {readySteps.map((step) => renderCard(step))}
+                </div>
+              </section>
+            )}
           </div>
 
-          {runDoctor && <ConnectionDiagnostics runDoctor={runDoctor} />}
-
-          {progress.total > 0 && progress.ready >= progress.total && (
-            <Alert
-              className="connect-alert"
-              type="success"
-              showIcon
-              message="平台已全部连接"
-              description="去「收件箱」查看新消息。需要换账号时再回到这里。"
-            />
-          )}
-
-          <p className="connect-page__footnote">
-            <CheckCircleOutlined /> {isolated
-              ? '连接后，去「收件箱」查看新消息。状态没变就点「刷新状态」。'
-              : '连接后，去「收件箱」查看新消息。看到重启提示时，再重新打开 LinkHub。'}
-          </p>
         </>
       )}
+          </div>
+        </div>
+      </div>
+
+      <Modal
+        open={Boolean(activeSetupStep)}
+        title={activeSetupStep ? `${activeSetupStep.label}设置` : ''}
+        footer={null}
+        width={620}
+        className="connect-setup-modal"
+        destroyOnHidden
+        onCancel={closeSetup}
+      >
+        {activeSetupStep && renderSetupBody(activeSetupStep)}
+      </Modal>
 
       <PersonalIdentityModal
         open={dingtalkOpen}
@@ -1273,6 +1289,26 @@ function ConnectSetup({ owner }: { owner: boolean }) {
           navigate('/inbox');
         }}
       />
+
+      <Modal
+        open={mailOpen}
+        title="添加邮箱账号"
+        footer={null}
+        width={600}
+        className="connect-mail-modal"
+        onCancel={() => setMailOpen(false)}
+        destroyOnHidden
+      >
+        <MailAccountForm
+          isolated={isolated}
+          onCancel={() => setMailOpen(false)}
+          onSaved={() => {
+            setMailOpen(false);
+            openSetup('mail');
+            void load(true);
+          }}
+        />
+      </Modal>
     </div>
   );
 }
@@ -1296,10 +1332,11 @@ function actionIcon(action: OnboardingAction): ReactNode {
 
 
 
-/** 微信助手卡片：隔离档用。三步说人话，右边的感叹号悬停给同样的话，不让人猜。 */
+/** 微信助手：隔离档用。收起时只占一行；点「开始设置」展开三步说明、下载与连接码。 */
 function WeChatAssistantCard() {
   const [info, setInfo] = useState<{ token: string; online: boolean; pending: number }>();
   const [failed, setFailed] = useState(false);
+  const [open, setOpen] = useState(false);
   useEffect(() => {
     let alive = true;
     const load = () => {
@@ -1311,41 +1348,80 @@ function WeChatAssistantCard() {
     const timer = setInterval(load, 5000);
     return () => { alive = false; clearInterval(timer); };
   }, []);
-  const instructions = (
-    <>
-      1. 点「下载微信助手」，解压后双击「微信助手」。<br />
-      2. 登录电脑版微信，复制连接码并粘贴到助手里，点「开始」。<br />
-      3. 回来看到「已连接」后，保持微信和助手打开。
-    </>
-  );
-  const how = <div style={{ maxWidth: 280, lineHeight: 1.8 }}>{instructions}</div>;
+  const online = Boolean(info?.online);
   return (
-    <div className="connect-alert" style={{ background: '#fff', border: '1px solid #e5e7eb', borderRadius: 10, padding: '12px 16px' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
-        <WechatOutlined />
-        微信
-        <span style={{ fontWeight: 400, fontSize: 12, color: info?.online ? '#389e0d' : '#8c8c8c' }}>
-          {info?.online ? '已连接' : '未连接'}
-        </span>
-        <span style={{ marginLeft: 'auto', display: 'inline-flex' }}>
-          <Tooltip title={how} placement="topRight" trigger={['hover', 'click']} mouseEnterDelay={0.05}>
-            <Button type="text" size="small" style={{ padding: '0 4px', height: 28 }} aria-label="微信怎么连接">
-              <ExclamationCircleOutlined style={{ color: '#fa8c16', fontSize: 18, cursor: 'pointer' }} />
-            </Button>
-          </Tooltip>
-        </span>
+    <section className="connect-group connect-wechat" aria-label="微信助手">
+      <div className="connect-group__list">
+        <div className="connect-card connect-wechat__row">
+          <header className="connect-card__head">
+            <span className="connect-card__icon connect-card__icon--wechat" aria-hidden="true">
+              <WechatOutlined />
+            </span>
+            <div className="connect-card__titles">
+              <div className="connect-card__title-row">
+                <span className="connect-card__label">微信</span>
+                <span className={`connect-wechat__state${online ? ' is-online' : ''}`}>
+                  {online ? '已连接' : '未连接'}
+                </span>
+              </div>
+            </div>
+            <div className="connect-card__tools">
+              <Button
+                size="small"
+                className="connect-toggle"
+                aria-haspopup="dialog"
+                aria-expanded={open}
+                onClick={() => setOpen(true)}
+              >
+                {online ? '查看详情' : '开始设置'}
+                <span className="connect-toggle__chevron" aria-hidden="true" />
+              </Button>
+            </div>
+          </header>
+          <Modal
+            open={open}
+            title="微信设置"
+            footer={null}
+            width={620}
+            className="connect-setup-modal"
+            destroyOnHidden
+            onCancel={() => setOpen(false)}
+          >
+            <div id="connect-wechat-panel" className="connect-card__body">
+              <ol className="connect-card__steps">
+                <li>点「下载微信助手」，解压后双击打开。</li>
+                <li>登录电脑版微信，把连接码粘贴到助手里，点「开始」。</li>
+                <li>这里显示「已连接」后，保持微信和助手打开。</li>
+              </ol>
+              <div className="connect-wechat__actions">
+                <Button
+                  size="small"
+                  type="primary"
+                  icon={<DownloadOutlined />}
+                  href={`/downloads/wechat-helper.zip${typeof window !== 'undefined' ? window.location.search : ''}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  下载微信助手
+                </Button>
+                {info?.token && (
+                  <Typography.Text
+                    className="connect-code"
+                    copyable={{ text: info.token, tooltips: ['复制连接码', '已复制'] }}
+                  >
+                    连接码（请勿转发）
+                  </Typography.Text>
+                )}
+              </div>
+              {failed && (
+                <div role="alert" className="connect-card__identity-warning">
+                  读取微信连接失败。请检查网络，稍后会自动重试。
+                </div>
+              )}
+            </div>
+          </Modal>
+        </div>
       </div>
-      <div className="connect-card__actions" style={{ marginTop: 8, alignItems: 'center' }}>
-        <Button size="small" type="primary" icon={<DownloadOutlined />} href={`/downloads/wechat-helper.zip${typeof window !== 'undefined' ? window.location.search : ''}`} target="_blank" rel="noreferrer">
-          下载微信助手
-        </Button>
-        {info?.token && (
-          <Typography.Text copyable={{ text: info.token, tooltips: ['复制连接码', '已复制'] }}>
-            连接码（请勿转发）
-          </Typography.Text>
-        )}
-      </div>
-      {failed && <div role="alert" className="connect-card__identity-warning">读取微信连接失败。请检查网络，稍后会自动重试。</div>}
-    </div>
+    </section>
   );
 }

@@ -18,7 +18,6 @@ import {
 } from 'antd';
 import {
   ExportOutlined,
-  LinkOutlined,
   SaveOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
@@ -181,9 +180,8 @@ export function MailAccountForm({
 
   return (
     <div className="mail-form" data-testid="mail-account-form">
-      {preset && (
+      {preset && (preset.helpUrl || provider === 'qq') && (
         <div className="mail-form__help">
-          <span>{preset.helpText}</span>
           {preset.helpUrl && (
             <a href={preset.helpUrl} target="_blank" rel="noreferrer">
               {provider === 'outlook' ? '查看微软连接要求' : provider === 'gmail' ? '打开 Google 应用专用密码页' : provider === 'icloud' ? '打开 Apple 账户管理页' : `打开 ${preset.label}网页版`}
@@ -239,7 +237,6 @@ export function MailAccountForm({
         <Form.Item
           name="authCode"
           label="授权码"
-          extra="粘贴邮箱生成的授权码或专用密码。请勿输入登录密码。"
           rules={[{ required: true, message: '请粘贴邮箱生成的授权码' }]}
         >
           <Input.Password placeholder="粘贴邮箱授权码" autoComplete="off" />
@@ -335,7 +332,6 @@ export function MailAccountForm({
         >
           测试连接
         </Button>
-        <span className="mail-form__test-note">只检查连接，不发邮件，也不保存账号。</span>
         <Button
           type="primary"
           icon={<SaveOutlined />}
@@ -350,9 +346,6 @@ export function MailAccountForm({
             取消
           </Button>
         )}
-      </div>
-      <div className="mail-form__note">
-        <LinkOutlined /> 测试和保存会把授权码发给当前 LinkHub 服务，保存后由它保管。请只在可信的服务上操作。只接收新邮件。
       </div>
     </div>
   );

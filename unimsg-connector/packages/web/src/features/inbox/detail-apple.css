@@ -1,0 +1,220 @@
+/* 收件箱 · 消息详情三处收敛（只作用于 DetailPanel / AiSuggestion / ReplyComposer）
+   1. AI 助手默认收起：不占右侧列，只在详情区右上角留一枚矢量图标按钮；
+   2. 状态 / 优先级 / 身份标签并入头部第一行；
+   3. 回复发送身份挪到输入框左侧，与输入框同处一行。
+   色值一律走 app.css 的语义变量，明暗主题共用；选择器提高一档特异性，
+   避免与 app.css 的既有规则（含容器查询）在同权重下互相覆盖。 */
+
+/* ---------------- 1. AI 助手：收起不占位，展开滑出侧栏 ---------------- */
+.detail.detail--workbench .wb.wb--ai-enabled {
+  grid-template-columns: minmax(0, 1fr) 0px;
+}
+
+.detail.detail--workbench .wb.wb--ai-enabled.wb--ai-open {
+  grid-template-columns: minmax(0, 1fr) var(--ai-w);
+  transition: grid-template-columns 240ms var(--ease-out);
+}
+
+.detail.detail--workbench .wb.wb--ai-enabled .wb__ai {
+  overflow: hidden;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* 面板保持原宽度，随列宽展开被逐步「擦」出来，避免内容在动画中重排 */
+.detail.detail--workbench .wb.wb--ai-enabled .wb__ai > .ai-panel {
+  min-width: 220px;
+}
+
+.detail.detail--workbench .wb.wb--ai-enabled.wb--ai-open .wb__ai {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+  transition: opacity 220ms var(--ease-out);
+}
+
+.detail.detail--workbench .wb__chat {
+  position: relative;
+}
+
+/* 收起态入口：悬浮在聊天区右上角，不占任何布局空间 */
+.detail.detail--workbench .ai-fab {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  z-index: 3;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+
+.detail.detail--workbench .ai-fab:hover {
+  background: var(--hover-fill);
+  color: var(--brand);
+}
+
+.detail.detail--workbench .ai-fab:active {
+  transform: scale(0.94);
+}
+
+.detail.detail--workbench .ai-fab:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.ai-robot-icon {
+  display: block;
+}
+
+@container conversation (max-width: 719px) {
+  /* 窄屏沿用「聊天 / 助手」整页切换，不保留右侧列 */
+  .detail.detail--workbench .wb.wb--ai-enabled,
+  .detail.detail--workbench .wb.wb--ai-enabled.wb--ai-open {
+    grid-template-columns: minmax(0, 1fr);
+    transition: none;
+  }
+
+  .detail.detail--workbench .wb.wb--ai-enabled .wb__ai > .ai-panel {
+    min-width: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .detail.detail--workbench .wb.wb--ai-enabled.wb--ai-open,
+  .detail.detail--workbench .wb.wb--ai-enabled.wb--ai-open .wb__ai {
+    transition: none;
+  }
+}
+
+/* ---------------- 2. 头部：状态 / 优先级标签并入第一行 ---------------- */
+.detail.detail--workbench .chat-head {
+  padding-block: 10px 9px;
+}
+
+.detail.detail--workbench .chat-head__tags {
+  flex: 0 0 auto;
+  margin-left: 4px;
+}
+
+/* 极窄容器才允许标签换到下一行，正常宽度与标题 / 元信息同一行 */
+@container conversation (max-width: 520px) {
+  .detail.detail--workbench .chat-head__lead {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .detail.detail--workbench .chat-head__who {
+    flex: 1 1 160px;
+  }
+
+  .detail.detail--workbench .chat-head__tags {
+    flex: 1 1 100%;
+    margin-left: 0;
+  }
+}
+
+/* ---------------- 3. 回复区：圆角输入框（去掉左侧身份块） ---------------- */
+.detail.detail--workbench .composer.chat-foot {
+  padding-bottom: 12px;
+}
+
+.detail.detail--workbench .composer__editor > textarea.ant-input {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface-2);
+  line-height: 1.65;
+  transition: border-color 160ms var(--ease-out), background-color 160ms var(--ease-out);
+}
+
+.detail.detail--workbench .composer__editor > textarea.ant-input:hover {
+  border-color: var(--border-strong);
+}
+
+.detail.detail--workbench .composer__editor > textarea.ant-input:focus {
+  border-color: var(--brand);
+  background: var(--surface);
+  box-shadow: none;
+}
+
+/* 消息气泡：收的顶最左、发的顶最右（不再被 max-width 居中收窄） */
+.detail.detail--workbench .thread {
+  max-width: none;
+  margin: 0;
+}
+
+.detail.detail--workbench .composer__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.detail.detail--workbench .composer__side {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  padding: 0 12px 0 2px;
+  border-right: 1px solid var(--border);
+}
+
+.detail.detail--workbench .composer__side .composer__identity {
+  flex-direction: column;
+  align-items: flex-start;
+  flex-wrap: nowrap;
+  gap: 5px;
+  margin: 0;
+  white-space: nowrap;
+}
+
+.detail.detail--workbench .composer__side .composer__identity-label {
+  font-size: 0.6875rem;
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.detail.detail--workbench .composer__editor {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.detail.detail--workbench .composer__editor > .composer__quote {
+  margin-bottom: 0;
+}
+
+@container conversation (max-width: 440px) {
+  .detail.detail--workbench .composer__row {
+    gap: 8px;
+  }
+
+  .detail.detail--workbench .composer__side {
+    padding-right: 8px;
+  }
+}
+
+/* AI 面板标题区：副标题单行省略，避免窄列里中文被拆词换行 */
+.detail.detail--workbench .ai-panel__titles {
+  min-width: 0;
+  flex: 1;
+}
+.detail.detail--workbench .ai-panel__sub {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

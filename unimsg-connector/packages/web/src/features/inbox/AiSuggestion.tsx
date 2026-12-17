@@ -63,6 +63,33 @@ function AiMark({ size = 16 }: { size?: number }) {
 
 
 /**
+ * AI 机器人矢量图标（取自用户提供的 AI机器人.svg）。
+ * 内联 SVG + currentColor：矢量在任意缩放下都锐利，颜色跟随主题与按钮状态。
+ */
+export function AiRobotIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 1024 1024"
+      fill="currentColor"
+      aria-hidden="true"
+      focusable="false"
+      className="ai-robot-icon"
+    >
+      <path d="M64 528.064a48 48 0 1 1 96 0v192a48 48 0 0 1-96 0v-192zM864 528.064a48 48 0 1 1 96 0v192a48 48 0 0 1-96 0v-192zM368 896.064a48 48 0 0 1-48-48v-32a48 48 0 1 1 96 0v32a48 48 0 0 1-48 48z" />
+      <path d="M304 960.064a48 48 0 0 1 0-96h96a48 48 0 1 1 0 96h-96zM656 896.064a48 48 0 0 1-48-48v-32a48 48 0 1 1 96 0v32a48 48 0 0 1-48 48z" />
+      <path d="M624 960.064a48 48 0 0 1 0-96h96a48 48 0 1 1 0 96h-96z" />
+      <path d="M384 448m-64 0a64 64 0 1 0 128 0 64 64 0 1 0-128 0Z" />
+      <path d="M640 448m-64 0a64 64 0 1 0 128 0 64 64 0 1 0-128 0Z" />
+      <path d="M750.848 192.224a128 128 0 0 1 118.656 150.016l-50.848 288-1.12 5.696a128 128 0 0 1-119.136 99.936l-5.76 0.128v-73.6a54.4 54.4 0 0 0 53.536-44.928l50.816-288A54.4 54.4 0 0 0 743.424 265.6H280.576a54.4 54.4 0 0 0-53.568 63.872l50.816 288a54.4 54.4 0 0 0 53.536 44.928V736a128 128 0 0 1-124.896-100.064l-1.12-5.696-50.848-288A128 128 0 0 1 280.576 192h462.848l7.424 0.224zM692.608 662.4V736H331.424v-73.6h361.248z" />
+      <path d="M248.8 169.376a32 32 0 0 1 61.824-16.576l16.576 61.824a32 32 0 1 1-61.824 16.576l-16.576-61.824zM480 160a32 32 0 1 1 64 0v32a32 32 0 1 1-64 0V160zM770.88 169.376a32 32 0 1 0-61.792-16.576l-16.576 61.824a32 32 0 0 0 61.824 16.576l16.576-61.824z" />
+      <path d="M608 112c0 26.496-42.976 48-96 48s-96-21.504-96-48S458.976 64 512 64s96 21.504 96 48z" />
+    </svg>
+  );
+}
+
+/**
  * AI 智能助手面板：把「理解这条消息」和「准备怎么回」拆成两个标签页，
  * 再加一个「快捷工具」承接原有的消息操作。
  *
@@ -70,9 +97,14 @@ function AiMark({ size = 16 }: { size?: number }) {
  * 没有后端生成接口的项（例如「对方要解决的问题」）宁可留空，也不在前端编造。
  * 快捷工具里的每个按钮都必须有真实回调（复制 / 已读 / 完成 / 回放），
  * 没有回调就不渲染——不做只有外观的假按钮。
+ *
+ * 展开状态默认自持（单独渲染时默认展开，保持旧行为）；详情页可传入
+ * `open` / `onOpenChange` 受控，让「收起」时整列不占位，只留右上角的图标入口。
  */
 export function AiSuggestion({
   message,
+  open: openProp,
+  onOpenChange,
   onUseDraft,
   onRegenerate,
   regenerating = false,
@@ -83,6 +115,9 @@ export function AiSuggestion({
   onReviewTodo,
 }: {
   message: UnifiedMessage;
+  /** 受控展开态；不传则由面板自己维护（默认展开） */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   onUseDraft: (draft: string) => void;
   onRegenerate: () => void;
   /** 后端正在重新分析：按钮进入 loading，避免连点重复调用模型 */
@@ -95,7 +130,14 @@ export function AiSuggestion({
   onReviewTodo?: () => void;
 }) {
   const { message: toast } = AntApp.useApp();
-  const [open, setOpen] = useState(true);
+  // 受控用外部状态；非受控默认展开，保持组件单独使用时的既有行为
+  const [openState, setOpenState] = useState(true);
+  const open = openProp ?? openState;
+  const setOpen = (next: boolean | ((value: boolean) => boolean)) => {
+    const value = typeof next === 'function' ? next(open) : next;
+    if (openProp === undefined) setOpenState(value);
+    onOpenChange?.(value);
+  };
   const contentId = useId();
   const toggleLabel = open ? '收起 AI 助手' : '展开 AI 助手';
   const [tab, setTab] = useState<AiTab>('analyze');
@@ -171,17 +213,20 @@ export function AiSuggestion({
             {regenerating ? <LoadingOutlined /> : <ReloadOutlined />}
           </button>
         </Tooltip>
-        <button
-          type="button"
-          className="ai-panel__collapse"
-          aria-label={toggleLabel}
-          title={toggleLabel}
-          aria-expanded={open}
-          aria-controls={contentId}
-          onClick={() => setOpen((v) => !v)}
-        >
-          {open ? <RightOutlined /> : <LeftOutlined />}
-        </button>
+        {/* 受控收起时入口由外部（详情区右上角图标）承担，面板内不再重复渲染展开按钮 */}
+        {(open || openProp === undefined) && (
+          <button
+            type="button"
+            className="ai-panel__collapse"
+            aria-label={toggleLabel}
+            title={toggleLabel}
+            aria-expanded={open}
+            aria-controls={contentId}
+            onClick={() => setOpen((value) => !value)}
+          >
+            {open ? <RightOutlined /> : <LeftOutlined />}
+          </button>
+        )}
       </header>
 
       <div className="ai-panel__content" id={contentId}>

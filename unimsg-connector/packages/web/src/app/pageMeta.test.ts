@@ -8,13 +8,11 @@ describe('pageMeta 顶栏标题映射', () => {
       '/accounts',
       '/connect',
       '/auto-reply',
-      '/stats',
     ];
     for (const r of routes) expect(pageMeta(r).title, r).not.toBe('收件箱');
   });
 
-  it('/stats 与 /auto-reply 分别显示看板 / 自动回复', () => {
-    expect(pageMeta('/stats')).toEqual({ eyebrow: 'STATS', title: '看板' });
+  it('/auto-reply 显示自动回复', () => {
     expect(pageMeta('/auto-reply')).toEqual({ eyebrow: 'AUTOMATION', title: '自动回复' });
   });
 

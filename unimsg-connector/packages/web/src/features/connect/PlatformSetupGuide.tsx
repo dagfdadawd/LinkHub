@@ -115,19 +115,19 @@ function IsolatedFeishuAppForm({ redirectUri, initialAppId = '', edit = false }:
   };
   return (
     <div style={{ marginTop: 8, maxWidth: 420 }}>
-      {edit && <div style={{ fontSize: 12, color: '#8c8c8c', marginBottom: 6 }}>请重新填写 App Secret。已保存的密钥不会显示。</div>}
+      {edit && <div style={{ fontSize: '0.8125rem', color: 'var(--text-2)', marginBottom: 6 }}>请重新填写 App Secret。已保存的密钥不会显示。</div>}
       <Input placeholder="App ID" value={appId} onChange={(e) => setAppId(e.target.value)} style={{ marginBottom: 6 }} />
       <Input.Password placeholder="App Secret" value={appSecret} onChange={(e) => setAppSecret(e.target.value)} style={{ marginBottom: 6 }} />
       <Button type="primary" size="small" loading={busy} onClick={() => void save()}>保存</Button>
       {redirectUri && (
-        <div style={{ marginTop: 8, fontSize: 12, lineHeight: 1.6 }}>
+        <div style={{ marginTop: 8, fontSize: '0.8125rem', lineHeight: 1.6 }}>
           请管理员在飞书「安全设置 → 重定向 URL」中添加此地址。
           <div style={{ wordBreak: 'break-all' }}>
             <Typography.Text code copyable={{ text: redirectUri }}>{redirectUri}</Typography.Text>
           </div>
         </div>
       )}
-      {err && <div role="alert" style={{ marginTop: 6, color: '#d4380d' }}>{err}</div>}
+      {err && <div role="alert" style={{ marginTop: 6, color: 'var(--danger)' }}>{err}</div>}
     </div>
   );
 }
@@ -158,7 +158,7 @@ function IsolatedFeishuAppEditor({ redirectUri }: { redirectUri?: string }) {
       {loading
         ? <span>正在读取当前 App ID…</span>
         : <IsolatedFeishuAppForm redirectUri={redirectUri} initialAppId={appId} edit />}
-      {loadError && <div role="alert" style={{ marginTop: 6, color: '#d4380d' }}>{loadError}</div>}
+      {loadError && <div role="alert" style={{ marginTop: 6, color: 'var(--danger)' }}>{loadError}</div>}
     </div>
   );
 }

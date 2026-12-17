@@ -110,6 +110,15 @@ describe('AppShell 顶栏布局', () => {
     expect(container.querySelector('.side-status')).not.toBeNull();
   });
 
+  it('主导航只保留 收件箱/待办/自动回复/连接账号，不再有「看板」入口', () => {
+    renderShell();
+    const navigation = screen.getByRole('navigation', { name: '主导航' });
+    for (const label of ['收件箱', '待办', '自动回复', '连接账号']) {
+      expect(within(navigation).getByRole('link', { name: label })).toBeInTheDocument();
+    }
+    expect(within(navigation).queryByRole('link', { name: '看板' })).toBeNull();
+  });
+
   it('明暗切换在「新建发送」左侧，新建发送是顶栏最右操作', () => {
     const { container } = renderShell();
     const actions = container.querySelector('.cmdbar__actions') as HTMLElement;

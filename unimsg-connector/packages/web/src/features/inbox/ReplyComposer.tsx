@@ -1,5 +1,4 @@
 import { useRef, useState } from 'react';
-import type { ReactNode } from 'react';
 import { Dropdown, Input, Tag, type GetRef } from 'antd';
 import { CommentOutlined, PaperClipOutlined, SendOutlined, UploadOutlined } from '@ant-design/icons';
 import { MsgStatus } from '../../types';
@@ -19,7 +18,6 @@ const MAX_LENGTH = 2000;
 
 export function ReplyComposer({
   message,
-  identity,
   value,
   sending,
   sendDisabled = false,
@@ -30,7 +28,6 @@ export function ReplyComposer({
   submitRef,
 }: {
   message: UnifiedMessage;
-  identity?: ReactNode;
   value: string;
   sending: boolean;
   /** 发送成功后的短暂冷却（防止手滑重复发送同一条回复） */
@@ -113,150 +110,154 @@ export function ReplyComposer({
       onClick={(event) => {
         const target = event.target;
         if (target === event.currentTarget
-          || (target instanceof HTMLElement && target.matches('.composer__identity, .composer__bar'))) {
+          || (target instanceof HTMLElement
+            && target.matches('.composer__row, .composer__editor, .composer__bar'))) {
           textareaRef.current?.focus();
         }
       }}
     >
-      {identity}
-      {quote && (
-        <div className="composer__quote" data-testid="quote-chip">
-          <div className="composer__quote-body">
-            <span className="composer__quote-name">{quote.senderName || '对方'}</span>
-            <span className="composer__quote-text">{quote.text || '（原消息为空）'}</span>
-          </div>
-          <button
-            type="button"
-            className="composer__quote-close"
-            aria-label="取消引用"
-            onClick={() => onClearQuote?.()}
-          >
-            ×
-          </button>
-        </div>
-      )}
-      <TextArea
-        ref={textareaRef}
-        aria-label="回复内容"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={
-          enterToSend ? '输入回复内容…（Enter 发送 · Shift + Enter 换行）' : '输入回复内容…'
-        }
-        autoSize={{ minRows: import.meta.env.VITE_REVIEW === 'true' ? 2 : 3, maxRows: 6 }}
-        maxLength={MAX_LENGTH}
-        onKeyDown={(e) => {
-          if (e.key !== 'Enter' || !canSend) return;
-          // 中文输入法确认候选词时也会触发 Enter，必须排除
-          if (e.nativeEvent.isComposing) return;
-          const shouldSend = enterToSend
-            ? !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey
-            : e.ctrlKey || e.metaKey;
-          if (shouldSend) {
-            e.preventDefault();
-            send();
-          }
-        }}
-        onPaste={(e) => {
-          // 评审 P2-12：截图/复制的文件直接进附件，不用「添加文件」绕一道；
-          // 没有文件时不拦截，让文本粘贴照常走默认行为
-          const files = Array.from(e.clipboardData?.files ?? []);
-          if (files.length === 0) return;
-          e.preventDefault();
-          void pickFiles(files);
-        }}
-      />
-
-      <input
-        ref={fileRef}
-        type="file"
-        accept={linked ? '.txt' : undefined}
-        multiple={!linked}
-        hidden
-        data-testid="reply-file-input"
-        onChange={(e) => {
-          void pickFiles(Array.from(e.target.files ?? []));
-          e.target.value = '';
-        }}
-      />
-      {attachments.length > 0 && (
-        <div className="composer__attachments" aria-label="待发送附件">
-          {attachments.map((a, i) => (
-            <Tag
-              key={`${a.name}-${i}`}
-              icon={<PaperClipOutlined />}
-              closable
-              onClose={() => setAttachments(attachments.filter((_, idx) => idx !== i))}
-            >
-              {a.name} · {formatBytes(a.size)}
-            </Tag>
-          ))}
-        </div>
-      )}
-      {fileError && <div className="composer__file-error" role="alert">{fileError}</div>}
-
-      <div className="composer__bar" role="group" aria-label="回复操作">
-        {import.meta.env.VITE_REVIEW === 'true' && <button type="button" className="composer__attach"
-          disabled={attachments.some(f=>f.name==='答辩安排表.txt') || (linked && attachments.length>0)}
-          title="随回复附上答辩教室、签到和设备的示例文本"
-          onClick={()=>void pickFiles([exampleFile()])}><PaperClipOutlined/>示例文件</button>}
-        {templates.length > 0 && import.meta.env.VITE_REVIEW !== 'true' && (
-          <Dropdown
-            trigger={['click']}
-            menu={{
-              items: templates.map((t) => ({
-                key: t.id,
-                label: (
-                  <span title={applyTemplateVariables(t.content, { contactName })}>
-                    {t.name}
-                  </span>
-                ),
-              })),
-              onClick: ({ key }) => {
-                const tpl = templates.find((x) => x.id === key);
-                if (tpl) insertTemplate(tpl);
-              },
+      <div className="composer__row">
+        <div className="composer__editor">
+          {quote && (
+            <div className="composer__quote" data-testid="quote-chip">
+              <div className="composer__quote-body">
+                <span className="composer__quote-name">{quote.senderName || '对方'}</span>
+                <span className="composer__quote-text">{quote.text || '（原消息为空）'}</span>
+              </div>
+              <button
+                type="button"
+                className="composer__quote-close"
+                aria-label="取消引用"
+                onClick={() => onClearQuote?.()}
+              >
+                ×
+              </button>
+            </div>
+          )}
+          <TextArea
+            ref={textareaRef}
+            aria-label="回复内容"
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            placeholder={
+              enterToSend ? '输入回复内容…（Enter 发送 · Shift + Enter 换行）' : '输入回复内容…'
+            }
+            autoSize={{ minRows: import.meta.env.VITE_REVIEW === 'true' ? 2 : 3, maxRows: 6 }}
+            maxLength={MAX_LENGTH}
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter' || !canSend) return;
+              // 中文输入法确认候选词时也会触发 Enter，必须排除
+              if (e.nativeEvent.isComposing) return;
+              const shouldSend = enterToSend
+                ? !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey
+                : e.ctrlKey || e.metaKey;
+              if (shouldSend) {
+                e.preventDefault();
+                send();
+              }
             }}
-          >
+            onPaste={(e) => {
+              // 评审 P2-12：截图/复制的文件直接进附件，不用「添加文件」绕一道；
+              // 没有文件时不拦截，让文本粘贴照常走默认行为
+              const files = Array.from(e.clipboardData?.files ?? []);
+              if (files.length === 0) return;
+              e.preventDefault();
+              void pickFiles(files);
+            }}
+          />
+
+          <input
+            ref={fileRef}
+            type="file"
+            accept={linked ? '.txt' : undefined}
+            multiple={!linked}
+            hidden
+            data-testid="reply-file-input"
+            onChange={(e) => {
+              void pickFiles(Array.from(e.target.files ?? []));
+              e.target.value = '';
+            }}
+          />
+          {attachments.length > 0 && (
+            <div className="composer__attachments" aria-label="待发送附件">
+              {attachments.map((a, i) => (
+                <Tag
+                  key={`${a.name}-${i}`}
+                  icon={<PaperClipOutlined />}
+                  closable
+                  onClose={() => setAttachments(attachments.filter((_, idx) => idx !== i))}
+                >
+                  {a.name} · {formatBytes(a.size)}
+                </Tag>
+              ))}
+            </div>
+          )}
+          {fileError && <div className="composer__file-error" role="alert">{fileError}</div>}
+
+          <div className="composer__bar" role="group" aria-label="回复操作">
+            {import.meta.env.VITE_REVIEW === 'true' && <button type="button" className="composer__attach"
+              disabled={attachments.some(f=>f.name==='答辩安排表.txt') || (linked && attachments.length>0)}
+              title="随回复附上答辩教室、签到和设备的示例文本"
+              onClick={()=>void pickFiles([exampleFile()])}><PaperClipOutlined/>示例文件</button>}
+            {templates.length > 0 && import.meta.env.VITE_REVIEW !== 'true' && (
+              <Dropdown
+                trigger={['click']}
+                menu={{
+                  items: templates.map((t) => ({
+                    key: t.id,
+                    label: (
+                      <span title={applyTemplateVariables(t.content, { contactName })}>
+                        {t.name}
+                      </span>
+                    ),
+                  })),
+                  onClick: ({ key }) => {
+                    const tpl = templates.find((x) => x.id === key);
+                    if (tpl) insertTemplate(tpl);
+                  },
+                }}
+              >
+                <button
+                  type="button"
+                  className="composer__attach"
+                  aria-label="插入快捷回复模板"
+                  title="插入快捷回复模板（设置 → 模板 可管理）"
+                >
+                  <CommentOutlined /> 模板
+                </button>
+              </Dropdown>
+            )}
             <button
               type="button"
               className="composer__attach"
-              aria-label="插入快捷回复模板"
-              title="插入快捷回复模板（设置 → 模板 可管理）"
+              onClick={() => fileRef.current?.click()}
+              aria-label="添加附件"
+              title={linked ? '只使用不超过 64 KB 的虚构 .txt 文件，内容将传到演练服务' : `添加文件（最多 ${FILE_LIMITS.maxFiles} 个，单个 ≤ ${formatBytes(FILE_LIMITS.maxFileBytes)}）`}
             >
-              <CommentOutlined /> 模板
+              <UploadOutlined /> {linked?'添加 TXT':'添加文件'}
             </button>
-          </Dropdown>
-        )}
-        <button
-          type="button"
-          className="composer__attach"
-          onClick={() => fileRef.current?.click()}
-          aria-label="添加附件"
-          title={linked ? '只使用不超过 64 KB 的虚构 .txt 文件，内容将传到演练服务' : `添加文件（最多 ${FILE_LIMITS.maxFiles} 个，单个 ≤ ${formatBytes(FILE_LIMITS.maxFileBytes)}）`}
-        >
-          <UploadOutlined /> {linked?'添加 TXT':'添加文件'}
-        </button>
-        <span
-          className="composer__count"
-          aria-live="off"
-          title={`回复上限 ${MAX_LENGTH} 字（平台回写通道限制）；「新建发送」上限 4000 字`}
-        >
-          {value.length} / {MAX_LENGTH}
-        </span>
-        <RippleButton
-          buttonRef={submitRef}
-          loading={sending}
-          disabled={!canSend}
-          onClick={send}
-          className={`ripple-btn--${sendState}`}
-          data-testid="send-reply"
-          data-send-state={sendState}
-          title={delivered ? '该消息已有回写内容，可继续编辑后再次发送' : '发送回复'}
-        >
-          <SendOutlined />
-          发送回复
-        </RippleButton>
+            <span
+              className="composer__count"
+              aria-live="off"
+              title={`回复上限 ${MAX_LENGTH} 字（平台回写通道限制）；「新建发送」上限 4000 字`}
+            >
+              {value.length} / {MAX_LENGTH}
+            </span>
+            <RippleButton
+              buttonRef={submitRef}
+              loading={sending}
+              disabled={!canSend}
+              onClick={send}
+              className={`ripple-btn--${sendState}`}
+              data-testid="send-reply"
+              data-send-state={sendState}
+              title={delivered ? '该消息已有回写内容，可继续编辑后再次发送' : '发送回复'}
+            >
+              <SendOutlined />
+              发送回复
+            </RippleButton>
+          </div>
+        </div>
       </div>
     </section>
   );

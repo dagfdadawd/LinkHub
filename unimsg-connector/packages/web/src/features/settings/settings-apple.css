@@ -1,0 +1,225 @@
+/* ============================================================
+   设置弹窗 · 紧凑列表（Apple 设置风格）
+   仅作用于 .settings-modal；颜色全部引用 app.css 的语义变量，明暗两套自适应。
+   字号统一 rem，圆角走 --r-* 令牌。
+   ============================================================ */
+
+.settings-modal .set-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+}
+
+/* 设置分组标题：只做分组，不做说明 */
+.settings-modal .set-section__title {
+  margin: 26px 0 2px;
+  padding: 0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  color: var(--text-2);
+}
+
+.settings-modal .set-pane > .set-section__title:first-child {
+  margin-top: 0;
+}
+
+/* 一行设置：约 46px 高，标题左 / 控件右，行间 hairline */
+.settings-modal .set-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  min-height: 46px;
+  padding: 8px 0;
+  border: 0;
+}
+
+.settings-modal .set-row + .set-row {
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+
+.settings-modal .set-row__title {
+  min-width: 0;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+.settings-modal .set-row__control {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+/* 键值列表（账号信息 / 关于）：同样 46px 紧凑行 + hairline，替代原先的大空行 */
+.settings-modal .set-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.settings-modal .set-kv > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 46px;
+  padding: 9px 0;
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+
+.settings-modal .set-kv > div + div {
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+
+.settings-modal .set-kv span {
+  flex: 0 0 auto;
+  color: var(--text-2);
+}
+
+.settings-modal .set-kv b {
+  min-width: 0;
+  max-width: 72%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  font-weight: 500;
+  color: var(--text);
+}
+
+/* 分组标题下的独立按钮 / 表单 */
+.settings-modal .set-section__title + .ant-btn {
+  align-self: flex-start;
+  margin-top: 6px;
+}
+
+.settings-modal .account-pwd {
+  display: grid;
+  gap: 8px;
+  max-width: 340px;
+  margin-top: 6px;
+}
+
+.settings-modal .account-pwd .ant-btn {
+  justify-self: start;
+}
+
+.settings-modal .set-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 0;
+}
+
+.settings-modal .set-kv + .set-actions {
+  margin-top: 24px;
+}
+
+/* 个人资料：头像行与下方设置行用一条 hairline 分开 */
+.settings-modal .settings__avatar-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+
+.settings-modal .settings__avatar-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* 行内多控件 */
+.settings-modal .settings__inline-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.settings-modal .settings__inline-actions .settings__inline-actions {
+  gap: 8px;
+}
+
+.settings-modal .settings__platform-mutes {
+  gap: 6px 16px;
+}
+
+.settings-modal .settings__platform-mute {
+  color: var(--text-2);
+}
+
+.settings-modal .settings__range-sep {
+  font-size: 0.8125rem;
+  line-height: 1;
+  color: var(--text-3);
+}
+
+/* 模板：列表行保持卡片节奏，新增表单紧跟其后 */
+.settings-modal .tpl-list {
+  gap: 8px;
+  margin: 0;
+}
+
+.settings-modal .tpl-list__row {
+  min-height: 46px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: var(--r-10);
+  background: var(--surface);
+}
+
+.settings-modal .tpl-list__name {
+  color: var(--text);
+}
+
+.settings-modal .tpl-add {
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.settings-modal .tpl-list:empty + .tpl-add {
+  margin-top: 0;
+}
+
+/* 页脚：说明小字已去掉，按钮靠右 */
+.settings-modal .settings__footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding-top: 10px;
+}
+
+@media (max-width: 640px) {
+  .settings-modal .set-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 10px 0;
+  }
+
+  .settings-modal .set-row__control {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    width: 100%;
+  }
+
+  .settings-modal .set-kv > div {
+    align-items: baseline;
+  }
+
+  .settings-modal .set-kv b {
+    max-width: 62%;
+  }
+}

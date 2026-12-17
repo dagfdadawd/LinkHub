@@ -143,7 +143,7 @@ test('网络错误分类：超时 / DNS / 拒绝连接 / TLS 各自归类', () =
 
 test('hostOf：兼容 URL 与 host:port 两种写法', () => {
   assert.equal(hostOf('https://open.feishu.cn/open-apis/x'), 'open.feishu.cn');
-  assert.equal(hostOf('https://qyapi.weixin.qq.com/cgi-bin/gettoken'), 'qyapi.weixin.qq.com');
+  assert.equal(hostOf('https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend'), 'api.dingtalk.com');
   assert.equal(hostOf('imap.qq.com:993'), 'imap.qq.com');
   assert.equal(hostOf('smtp.163.com'), 'smtp.163.com');
 });

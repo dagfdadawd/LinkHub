@@ -162,9 +162,6 @@ export function AutoReplyPage() {
       <div className="page__head">
         <div>
           <h1 className="page__title">自动回复</h1>
-          <p className="auto-reply-page__sub">
-            命中规则的消息会自动回复一次；回复走与人工回复相同的出站链路，可在「发送记录」里核对。
-          </p>
         </div>
         <Button type="primary" icon={<PlusOutlined />} onClick={openCreate} data-testid="create-rule">
           新建规则

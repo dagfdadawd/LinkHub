@@ -6,53 +6,60 @@
    ============================================================ */
 
 :root {
-  /* 语义色 —— Apple：浅灰桌面 + 白卡片 + 系统蓝 */
+  /* 语义色 —— Apple 极简：纯白画布 + 极浅灰卡片 + 单一系统蓝 */
   /* 主色只做三件事：选中 / 主操作 / 链接；大面积一律交给 --brand-soft */
   --brand: #007aff;
   --brand-hover: #0068d9;
   --on-brand: #ffffff;
-  --brand-soft: #eaf3ff;
-  --brand-line: #d6e6fb;
+  --brand-soft: #ebf4ff;
+  --brand-line: #cfe1fa;
 
-  /* 登录 / 注册页专用强调色（#1677ff），不覆盖 --brand，避免影响工作台 */
-  --auth-accent: #1677ff;
-  --auth-accent-hover: #4096ff;
-  --auth-accent-active: #0958d9;
-  --auth-accent-soft: #eff6ff;
-  --auth-accent-border: #dbeafe;
-  --auth-accent-ink: #0958d9;
-  --auth-track: #f3f6fb;
-  --auth-input-border: #e3e8ef;
-  --auth-input-border-hover: #c7d4e6;
-  --auth-card-border: #eaeef4;
-  --auth-label: #475467;
-  --auth-muted: #98a2b3;
+  /* 登录 / 注册页强调色：与 --brand 同一支系统蓝，不覆盖 --brand */
+  --auth-accent: #007aff;
+  --auth-accent-hover: #0068d9;
+  --auth-accent-active: #0058b0;
+  --auth-accent-soft: #f0f6ff;
+  --auth-accent-border: #d6e6fb;
+  --auth-accent-ink: #0058b0;
+  --auth-track: #f5f5f7;
+  --auth-thumb: #ffffff;
+  --auth-input-border: #d2d2d7;
+  --auth-input-border-hover: #aeaeb2;
+  --auth-card-border: rgba(0, 0, 0, 0.08);
+  --auth-label: #424245;
+  --auth-muted: #86868b;
   --auth-shadow:
-    0 1px 2px rgb(16 24 40 / 4%),
-    0 24px 60px -24px rgb(16 24 40 / 18%);
+    0 1px 2px rgba(0, 0, 0, 0.04),
+    0 24px 60px -30px rgba(0, 0, 0, 0.16);
   --copper: #ff9500;
   --copper-soft: #fff4e5;
 
-  /* 三级底色：桌面灰 → 卡片白 → 轻填充。--bg 与 --surface 必须拉开一档，
-     否则「白卡片浮在浅灰桌面」的层次会消失 */
-  --bg: #f5f6f8;
-  --surface: #ffffff;
-  --surface-2: #f5f6f8;
-  --surface-3: #eceef2;
+  /* 明色：纯白页面 + #fbfbfd 卡片 + #f5f5f7 轻填充（参考色板） */
+  --bg: #ffffff;
+  --surface: #fbfbfd;
+  --surface-2: #f5f5f7;
+  --surface-3: #e8e8ed;
+  /* 抬高一档的控件底：用于落在次级表面上的滑块 / 选中高光 */
+  --surface-raised: #ffffff;
 
   --text: #1d1d1f;
-  /* 次级/辅助灰取参考图的 Apple 中性灰阶。
+  /* 次级/辅助灰取参考图的 Apple 中性灰阶（#6e6e73 / #86868b）。
      可读性约定：正文用 --text / --text-2，--text-3 只给时间戳与说明性小字 */
-  --text-2: #86868b;
-  --text-3: #a1a1a6;
+  --text-2: #6e6e73;
+  --text-3: #86868b;
+  /* 旧语义别名（其他样式文件仍在引用）指向新值 */
+  --text-1: var(--text);
+  --text-4: var(--text-3);
 
   /* "彩色字压在同色软底上"专用墨色：配对背景下的对比度全部 ≥4.5
      注意图标仍用 --brand / --success（非文字，只需 3:1） */
   --brand-ink: #0058b0; /* on --brand-soft 6.21:1 */
   --success-ink: #1b6b2f; /* on --success-soft 6.04:1 */
 
-  --border: #e5e5ea;
-  --border-strong: #d8d8de;
+  /* 分隔线 / 边框：发丝级低对比描边（参考色板 rgba(0,0,0,0.1) / #d2d2d7） */
+  --border: rgba(0, 0, 0, 0.1);
+  --border-strong: #d2d2d7;
+  --line: var(--border);
 
   --success: #248a3d;
   --success-soft: #eaf9ee;
@@ -96,28 +103,26 @@
   --radius: var(--r-12);
   --radius-sm: var(--r-10);
   --radius-lg: var(--r-16);
-  --container: color-mix(in srgb, var(--surface-2) 92%, transparent);
+  --container: #f5f5f7;
   --card: var(--container);
 
   /* 三栏工作台专用语义色：气泡 / AI 面板 / 导航选中态。
      只有这里定义色值，规则里一律引用变量（色板单点真相） */
   --nav-active: var(--brand-soft);
-  --nav-active-ink: var(--brand);
+  --nav-active-ink: var(--brand-ink);
   --bubble-in: #ffffff;
   --bubble-in-ink: #1d1d1f;
-  --bubble-out: #eaf3ff;
+  --bubble-out: #e8f2ff;
   --bubble-out-ink: #10314f;
-  --ai-panel-bg: #f3f7fd;
-  --ai-panel-line: #dfeaf9;
-  --hover-fill: #f2f3f6;
+  --ai-panel-bg: #f5f5f7;
+  --ai-panel-line: rgba(0, 0, 0, 0.08);
+  --hover-fill: rgba(0, 0, 0, 0.04);
 
-  /* 阴影：三层叠加（贴地 1px + 中景扩散 + 远景大模糊），低透明度、大模糊、负扩散 → 柔和无硬边 */
-  --shadow-sm: 0 1px 2px rgba(17, 17, 19, 0.035), 0 3px 8px -4px rgba(17, 17, 19, 0.05);
+  /* 阴影：克制的一层贴地 + 一层柔和扩散；结构分层主要靠发丝描边 */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
   /* 三栏工作台的分隔靠 1px 边框，不靠投影：投影只在浮层（弹窗/命令面板）出现 */
-  --shadow-card: 0 1px 2px rgba(17, 17, 19, 0.03), 0 8px 18px -12px rgba(17, 17, 19, 0.07),
-    0 28px 64px -40px rgba(17, 17, 19, 0.16);
-  --shadow-float: 0 2px 6px rgba(17, 17, 19, 0.035), 0 16px 34px -18px rgba(17, 17, 19, 0.09),
-    0 52px 96px -52px rgba(17, 17, 19, 0.22);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.03), 0 6px 16px -10px rgba(0, 0, 0, 0.08);
+  --shadow-float: 0 2px 6px rgba(0, 0, 0, 0.05), 0 16px 40px -20px rgba(0, 0, 0, 0.16);
   --shadow-md: var(--shadow-card);
 
   --header-h: 64px;
@@ -156,96 +161,87 @@
 
 [data-theme='dark'] {
   --brand: #0a84ff;
-  --brand-hover: #0a6fd8;
+  --brand-hover: #409cff;
   --on-brand: #ffffff;
-  --brand-soft: #0a2540;
-  --brand-line: #173a5e;
+  --brand-soft: rgba(10, 132, 255, 0.16);
+  --brand-line: rgba(10, 132, 255, 0.32);
 
-  /* 登录 / 注册页强调色（暗色下提亮，保证对比度） */
-  --auth-accent: #3b8cff;
-  --auth-accent-hover: #69a8ff;
-  --auth-accent-active: #1677ff;
-  --auth-accent-soft: #0c1c33;
-  --auth-accent-border: #1c3a5e;
-  --auth-accent-ink: #8ec2ff;
-  --auth-track: #1c1c1e;
-  --auth-input-border: #3a3a3c;
-  --auth-input-border-hover: #4d4d50;
-  --auth-card-border: #2c2c2e;
-  --auth-label: #c7c7cc;
-  --auth-muted: #8e8e93;
+  /* 登录 / 注册页强调色（与品牌蓝同一支，暗色下提亮） */
+  --auth-accent: #0a84ff;
+  --auth-accent-hover: #409cff;
+  --auth-accent-active: #0071e3;
+  --auth-accent-soft: rgba(10, 132, 255, 0.14);
+  --auth-accent-border: rgba(10, 132, 255, 0.3);
+  --auth-accent-ink: #6cb2ff;
+  --auth-track: #2c2c2e;
+  --auth-thumb: #48484a;
+  --auth-input-border: rgba(255, 255, 255, 0.14);
+  --auth-input-border-hover: rgba(255, 255, 255, 0.24);
+  --auth-card-border: rgba(255, 255, 255, 0.1);
+  --auth-label: #d1d1d6;
+  --auth-muted: rgba(255, 255, 255, 0.55);
   --auth-shadow:
-    0 1px 2px rgb(0 0 0 / 50%),
-    0 24px 60px -24px rgb(0 0 0 / 70%);
+    0 1px 2px rgba(0, 0, 0, 0.5),
+    0 24px 60px -30px rgba(0, 0, 0, 0.7);
   --copper: #ff9f0a;
   --copper-soft: #2a1d0a;
 
+  /* 暗色：OLED 纯黑画布 + #1c1c1e 卡片表面；纯黑只留给页面底，卡片抬一档 */
   --bg: #000000;
-  --surface: #000000;
-  --surface-2: #1d1d1f;
-  --surface-3: #2c2c2e;
+  --surface: #1c1c1e;
+  --surface-2: #2c2c2e;
+  --surface-3: #3a3a3c;
+  --surface-raised: #2c2c2e;
 
-  --text: #f5f5f7;
-  --text-2: #b0b0b5; /* on #141416 8.2:1 */
-  --text-3: #8e8e93; /* on #141416 5.6:1 */
+  --text: #ffffff;
+  --text-2: rgba(255, 255, 255, 0.55);
+  --text-3: rgba(255, 255, 255, 0.42);
+  --text-1: var(--text);
+  --text-4: var(--text-3);
 
   /* 暗色的软底本身很暗，墨色反而要更亮：#0a84ff 只有 4.26，提亮到 5.92 */
   --brand-ink: #4da3ff;
   --success-ink: #30d158;
 
-  --border: #38383a;
-  --border-strong: #48484a;
+  /* 分隔线 / 边框：极淡白描边（参考色板 rgba(255,255,255,0.1)） */
+  --border: rgba(255, 255, 255, 0.1);
+  --border-strong: rgba(255, 255, 255, 0.2);
+  --line: var(--border);
 
   --success: #30d158;
-  --success-soft: #0f2a17;
+  --success-soft: #12291a;
   --warning: #ff9f0a;
-  --warning-soft: #2a1d0a;
+  --warning-soft: #2c2113;
   --danger: #ff453a;
-  --danger-soft: #2b1315;
+  --danger-soft: #2c1517;
 
   --send: #0a84ff;
-  --send-hover: #3d9bff;
+  --send-hover: #409cff;
   --send-ink: #ffffff;
   --send-wave: rgba(255, 255, 255, 0.5);
 
-  /* 暗色主题：主操作同样走亮蓝，白字保对比度；「已发送」态沉到石墨灰 */
+  /* 暗色主题：主操作同样走亮蓝，白字保对比度 */
   --send-ready: #0a84ff;
-  --send-ready-hover: #3d9bff;
+  --send-ready-hover: #409cff;
   --send-ready-ink: #ffffff;
 
-  /* 工作台语义色（暗色）：气泡保持「对方深、自己蓝」的相对关系，
-     AI 面板比聊天底再亮一档，避免整屏糊成一片 */
-  --nav-active: #0a2540;
-  --nav-active-ink: #4da3ff;
-  --bubble-in: #1d1d1f;
-  --bubble-in-ink: #f5f5f7;
-  --bubble-out: #0a2540;
-  --bubble-out-ink: #e8f3ff;
-  --ai-panel-bg: #101a26;
-  --ai-panel-line: #1d2f42;
-  --hover-fill: #232325;
+  /* 工作台语义色（暗色）：气泡保持「对方深、自己蓝」，蓝色只做低饱和软底 */
+  --nav-active: var(--brand-soft);
+  --nav-active-ink: var(--brand-ink);
+  --bubble-in: #2c2c2e;
+  --bubble-in-ink: #ffffff;
+  --bubble-out: rgba(10, 132, 255, 0.22);
+  --bubble-out-ink: #eaf3ff;
+  --ai-panel-bg: #1c1c1e;
+  --ai-panel-line: rgba(255, 255, 255, 0.1);
+  --hover-fill: rgba(255, 255, 255, 0.06);
 
-  /* 工作台语义色（暗色）：气泡保持「对方深、自己蓝」的相对关系，
-     AI 面板比聊天底再亮一档，避免整屏糊成一片 */
-  --nav-active: #0a2540;
-  --nav-active-ink: #4da3ff;
-  --bubble-in: #1d1d1f;
-  --bubble-in-ink: #f5f5f7;
-  --bubble-out: #0a2540;
-  --bubble-out-ink: #e8f3ff;
-  --ai-panel-bg: #101a26;
-  --ai-panel-line: #1d2f42;
-  --hover-fill: #232325;
-
-  /* 三级灰阶：页面 #000 → 容器/抽屉 #141416 → 卡片 #1D1D1F。
-     纯黑底上如果容器与卡片同色，整页会糊成一片没有纵深。 */
-  --container: #141416;
+  /* 灰阶：页面 #000 → 卡片 #1c1c1e → 填充 #2c2c2e → 悬停 #3a3a3c */
+  --container: #2c2c2e;
   --card: var(--container);
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32), 0 3px 10px -5px rgba(0, 0, 0, 0.4);
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 24px -16px rgba(0, 0, 0, 0.5),
-    0 36px 76px -46px rgba(0, 0, 0, 0.75);
-  --shadow-float: 0 2px 8px rgba(0, 0, 0, 0.32), 0 20px 44px -24px rgba(0, 0, 0, 0.55),
-    0 64px 110px -60px rgba(0, 0, 0, 0.85);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px -12px rgba(0, 0, 0, 0.5);
+  --shadow-float: 0 2px 8px rgba(0, 0, 0, 0.45), 0 20px 48px -20px rgba(0, 0, 0, 0.65);
   --shadow-md: var(--shadow-card);
 }
 
@@ -652,7 +648,7 @@ button {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  box-shadow: 0 0 0 3px rgba(82, 196, 26, 0.12);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 14%, transparent);
 }
 
 .header-actions .ant-segmented {
@@ -660,17 +656,17 @@ button {
 }
 
 .header-actions .ant-segmented-item-selected {
-  box-shadow: 0 1px 3px rgba(31, 35, 41, 0.1);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
   color: var(--brand);
   font-weight: 600;
 }
 
 .connection-dot--reconnecting .connection-dot__dot {
-  box-shadow: 0 0 0 3px rgba(250, 173, 20, 0.16);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 16%, transparent);
 }
 
 .connection-dot--offline .connection-dot__dot {
-  box-shadow: 0 0 0 3px rgba(255, 77, 79, 0.14);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 14%, transparent);
 }
 
 .app-body {
@@ -692,7 +688,7 @@ button {
   background: color-mix(in srgb, var(--bg) 88%, transparent);
   backdrop-filter: saturate(180%) blur(20px);
   -webkit-backdrop-filter: saturate(180%) blur(20px);
-  box-shadow: 8px 0 44px -32px rgba(17, 17, 19, 0.2);
+  box-shadow: inset -1px 0 0 var(--border);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1208,7 +1204,7 @@ button {
   display: flex;
   flex-direction: column;
   background: var(--surface);
-  box-shadow: 8px 0 44px -34px rgba(17, 17, 19, 0.26);
+  box-shadow: none;
 }
 
 .list-header {
@@ -2257,15 +2253,15 @@ button {
   background: var(--send);
   color: var(--send-ink);
   /* 光晕跟随当前按钮色，避免明亮蓝底下压着一层雾蓝灰的旧阴影 */
-  box-shadow: 0 1px 2px rgba(17, 17, 19, 0.05),
-    0 10px 26px -18px color-mix(in srgb, var(--send) 90%, transparent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06),
+    0 6px 16px -14px color-mix(in srgb, var(--send) 50%, transparent);
 }
 
 .ripple-btn--solid:hover:not(:disabled) {
   background: var(--send-hover);
   transform: scale(1.045);
-  box-shadow: 0 2px 6px rgba(17, 17, 19, 0.06),
-    0 18px 38px -20px color-mix(in srgb, var(--send-hover) 90%, transparent);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08),
+    0 10px 24px -16px color-mix(in srgb, var(--send-hover) 50%, transparent);
 }
 
 .ripple-btn:active:not(:disabled) {
@@ -2414,6 +2410,14 @@ button {
   transform: translateY(-2px);
   background: color-mix(in srgb, var(--surface) 98%, transparent);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8), var(--shadow-card);
+}
+
+[data-theme='dark'] .surface-card--hover:hover {
+  background: var(--surface);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.08),
+    var(--shadow-card);
 }
 
 /* ---------------- 通用抽屉（运行指标 / 已完成 / 闭环日志共用） ---------------- */
@@ -3721,7 +3725,7 @@ button {
 .ant-btn.settings__save:hover {
   background: var(--brand);
   color: var(--on-brand) !important;
-  box-shadow: 0 1px 2px rgba(17, 17, 19, 0.05), 0 10px 26px -18px color-mix(in srgb, var(--brand) 85%, transparent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 6px 16px -14px color-mix(in srgb, var(--brand) 50%, transparent);
 }
 
 .ant-btn.settings__save:hover:not(:disabled) {
@@ -4809,13 +4813,13 @@ html.vt-morph .detail {
    给一个不透明等价物兜住。 */
 @supports not (color: color-mix(in srgb, #000 50%, transparent)) {
   :root {
-    --container: #f3f3f6;
-    --card: #f3f3f6;
+    --container: #f5f5f7;
+    --card: #f5f5f7;
   }
 
   [data-theme='dark'] {
-    --container: #1b1b1d;
-    --card: #1b1b1d;
+    --container: #2c2c2e;
+    --card: #2c2c2e;
   }
 }
 
@@ -7212,6 +7216,24 @@ html.vt-morph .detail {
   color: var(--text-3);
 }
 
+/* 「导入微信聊天」：收件箱标题行里的小号主按钮，别压过会话标题 */
+.list-header__title-row .list-header__import-btn.ant-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--r-pill);
+  font-size: 0.75rem;
+  font-weight: 500;
+  box-shadow: none;
+}
+
+.list-header__title-row .list-header__import-btn.ant-btn .anticon {
+  font-size: 12px;
+}
+
+.list-header__title-row .list-header__import-btn.ant-btn > .anticon + span {
+  margin-inline-start: 4px;
+}
+
 .list-search .ant-input-prefix {
   color: var(--text-3);
   margin-inline-end: 6px;
@@ -8701,7 +8723,7 @@ html.vt-morph .detail {
 }
 
 :root[data-theme='dark'] {
-  --panel-card: #18181b;
+  --panel-card: #1c1c1e;
 }
 
 /* ---------- 骨架：外圈留白，每个区域是独立卡片 ---------- */
@@ -8901,16 +8923,10 @@ html.vt-morph .detail {
   --glow-tint: var(--plat-mail);
 }
 
-/* 实心果冻块：中心一层同色高光 + 整体 30% 混色，颜色不虚 */
+/* 平台组选中底：平涂淡染 + 同色发丝描边，不再叠径向高光与外发光 */
 .side__glow--platform .side__glow-fill {
-  background:
-    radial-gradient(
-      130% 120% at 50% 22%,
-      color-mix(in srgb, var(--glow-tint) 30%, transparent),
-      transparent 72%
-    ),
-    color-mix(in srgb, var(--glow-tint) 30%, var(--panel-card));
-  box-shadow: 0 12px 22px -16px color-mix(in srgb, var(--glow-tint) 65%, transparent);
+  background: color-mix(in srgb, var(--glow-tint) 16%, var(--panel-card));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--glow-tint) 26%, transparent);
 }
 
 /* 图标底色与高光取同一支色：颜色越一致，选中越像「它自己亮起来」 */
@@ -8944,14 +8960,8 @@ html.vt-morph .detail {
   width: 100%;
   height: 100%;
   border-radius: inherit;
-  background:
-    radial-gradient(
-      130% 130% at 50% 24%,
-      color-mix(in srgb, var(--glow-tint) 26%, transparent),
-      transparent 74%
-    ),
-    color-mix(in srgb, var(--glow-tint) 9%, var(--panel-card));
-  box-shadow: 0 12px 24px -16px color-mix(in srgb, var(--glow-tint) 70%, transparent);
+  background: color-mix(in srgb, var(--glow-tint) 10%, var(--panel-card));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--glow-tint) 20%, transparent);
   animation: nav-glow-jelly 0.52s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
@@ -9073,9 +9083,9 @@ html.vt-morph .detail {
    ===================================================================== */
 
 :root {
-  --card-edge: rgba(255, 255, 255, 0.72);
+  --card-edge: rgba(255, 255, 255, 0.8);
   /* 纯白底上，卡片顶沿改用极淡的灰，白对白才看得见边界 */
-  --card-edge-light: rgba(17, 17, 19, 0.05);
+  --card-edge-light: rgba(0, 0, 0, 0.06);
   /* 四个平台的自有颜色：图标底色与选中高光共用，避免「高光与图标撞色」 */
   --plat-feishu: #3370ff;
   --plat-dingtalk: #00b8d9;
@@ -9084,72 +9094,41 @@ html.vt-morph .detail {
 }
 
 :root[data-theme='dark'] {
-  --card-edge: rgba(255, 255, 255, 0.05);
+  --card-edge: rgba(255, 255, 255, 0.06);
 }
 
-/* 浅色整页纯白：只在默认（非 dark）主题生效 */
-:root:not([data-theme='dark']) .app-shell {
+/* 两套主题统一：纯色画布（明 #fff / 暗 #000），不再叠大面积冷色光晕 */
+:root:not([data-theme='dark']) .app-shell,
+:root[data-theme='dark'] .app-shell {
   background: var(--app-backdrop);
 }
 
-
-:root[data-theme='dark'] .app-shell {
-  background:
-    radial-gradient(
-      120% 90% at 6% -18%,
-      color-mix(in srgb, var(--brand) 14%, transparent),
-      transparent 58%
-    ),
-    radial-gradient(
-      90% 70% at 102% -6%,
-      color-mix(in srgb, var(--copper) 7%, transparent),
-      transparent 62%
-    ),
-    var(--bg);
-}
-
+/* 卡片：单层纯色 + 发丝描边 + 极轻投影（不再用渐变与多层外阴影） */
 .side,
 .page {
-  box-shadow: var(--shadow-card), inset 0 1px 0 var(--card-edge);
+  background: var(--panel-card);
+  box-shadow: 0 0 0 1px var(--border), var(--shadow-sm);
 }
 
-:root:not([data-theme='dark']) .side,
-:root:not([data-theme='dark']) .page {
-  background: linear-gradient(180deg, #ffffff 0%, #fdfdfe 55%, #f9f9fb 100%);
-  box-shadow:
-    0 0 0 1px rgba(17, 17, 19, 0.055),
-    0 1px 1px rgba(17, 17, 19, 0.045),
-    0 3px 6px -4px rgba(17, 17, 19, 0.1),
-    0 18px 34px -22px rgba(17, 17, 19, 0.35),
-    inset 0 1px 0 rgba(255, 255, 255, 0.95),
-    inset 0 -2px 5px -3px rgba(17, 17, 19, 0.06);
-}
-
-/* 收件箱玻璃：冷色底光透过面板，实体边框和内侧反光勾出圆角。 */
+/* 收件箱面板：同一张卡的语言，去掉冷色底光与玻璃渐变 */
 :root {
-  --app-backdrop:
-    radial-gradient(ellipse at 12% 0%, rgb(177 205 246 / 56%), transparent 50%),
-    radial-gradient(ellipse at 95% 100%, rgb(202 207 246 / 55%), transparent 54%),
-    rgb(234 240 248);
-  --inbox-glass: linear-gradient(152deg, rgb(255 255 255 / 86%), rgb(247 251 255 / 49%));
-  --inbox-glass-rim: rgb(92 115 152 / 29%);
-  --inbox-glass-highlight: inset 0 1px 1px rgb(255 255 255 / 95%);
-  --inbox-glass-shadow: 0 2px 4px rgb(52 76 115 / 9%), 0 14px 32px -16px rgb(52 76 115 / 38%);
-  --inbox-glass-fill: rgb(255 255 255 / 58%);
-  --inbox-ai-glass: linear-gradient(152deg, rgb(248 251 255 / 87%), rgb(224 235 255 / 66%));
+  --app-backdrop: #ffffff;
+  --inbox-glass: #fbfbfd;
+  --inbox-glass-rim: rgba(0, 0, 0, 0.08);
+  --inbox-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  --inbox-glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), 0 8px 24px -16px rgba(0, 0, 0, 0.08);
+  --inbox-glass-fill: #ffffff;
+  --inbox-ai-glass: #f5f5f7;
 }
 
 :root[data-theme='dark'] {
-  --app-backdrop:
-    radial-gradient(ellipse at 12% 0%, rgb(45 80 132 / 46%), transparent 50%),
-    radial-gradient(ellipse at 95% 100%, rgb(66 55 112 / 40%), transparent 54%),
-    rgb(11 16 26);
-  --inbox-glass: linear-gradient(152deg, rgb(42 54 76 / 82%), rgb(21 28 43 / 61%));
-  --inbox-glass-rim: rgb(163 188 231 / 31%);
-  --inbox-glass-highlight: inset 0 1px 1px rgb(221 235 255 / 20%);
-  --inbox-glass-shadow: 0 2px 4px rgb(0 0 0 / 22%), 0 14px 32px -16px rgb(0 0 0 / 58%);
-  --inbox-glass-fill: rgb(35 46 64 / 76%);
-  --inbox-ai-glass: linear-gradient(152deg, rgb(47 63 91 / 70%), rgb(24 35 58 / 76%));
+  --app-backdrop: #000000;
+  --inbox-glass: #1c1c1e;
+  --inbox-glass-rim: rgba(255, 255, 255, 0.1);
+  --inbox-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --inbox-glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 32px -16px rgba(0, 0, 0, 0.5);
+  --inbox-glass-fill: #1c1c1e;
+  --inbox-ai-glass: #1c1c1e;
 }
 
 :root[data-theme='dark'] .app-shell:has(.inbox-page) {
@@ -9269,22 +9248,16 @@ html.vt-morph .detail {
    ===================================================================== */
 
 :root {
-  --ai-mark-a: #9b8cff;
-  --ai-mark-b: #5b8cff;
-  --ai-mark-c: #3ac8ff;
+  --ai-mark-a: #64a8ff;
+  --ai-mark-b: #007aff;
+  --ai-mark-c: #5ac8fa;
 }
 
-/* 图标底：同一套渐变语言，配一点内高光，像一枚小徽章 */
+/* 图标底：一层很淡的品牌蓝 + 发丝描边，不再用紫蓝渐变与彩色发光 */
 .ai-panel__icon {
   border-radius: var(--r-10);
-  background: linear-gradient(
-    145deg,
-    color-mix(in srgb, var(--ai-mark-a) 22%, var(--panel-card)),
-    color-mix(in srgb, var(--ai-mark-c) 18%, var(--panel-card))
-  );
-  box-shadow:
-    0 6px 14px -10px color-mix(in srgb, var(--ai-mark-b) 70%, transparent),
-    inset 0 1px 0 var(--card-edge);
+  background: color-mix(in srgb, var(--brand) 10%, var(--surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 18%, transparent);
 }
 
 .ai-mark {
@@ -9306,7 +9279,7 @@ html.vt-morph .detail {
   width: calc((100% - var(--ai-tab-pad) * 2 - var(--ai-tab-gap) * 2) / 3);
   height: 28px;
   border-radius: var(--r-8);
-  background: var(--surface);
+  background: var(--surface-raised);
   box-shadow: var(--shadow-sm);
   pointer-events: none;
   transition: transform 0.42s cubic-bezier(0.34, 1.56, 0.64, 1);
@@ -9450,23 +9423,13 @@ html.vt-morph .detail {
    ===================================================================== */
 
 .avatar-badge {
-  background:
-    radial-gradient(120% 115% at 32% 20%, rgba(255, 255, 255, 0.92), transparent 62%),
-    var(--tag-soft);
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, currentColor 16%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    0 1px 2px rgba(17, 17, 19, 0.07);
+  background: var(--tag-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 14%, transparent);
 }
 
 [data-theme='dark'] .avatar-badge {
-  background:
-    radial-gradient(120% 115% at 32% 20%, rgba(255, 255, 255, 0.1), transparent 62%),
-    var(--tag-soft);
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, currentColor 22%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 1px 2px rgba(0, 0, 0, 0.3);
+  background: var(--tag-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 20%, transparent);
 }
 
 /* 图标头像（无真实联系人时的「我发出的」会话）：图标居中，不参与字体基线 */
@@ -9701,10 +9664,10 @@ html.vt-morph .detail {
   width: calc((100% - 10px) / 2);
   height: 36px;
   border-radius: var(--r-8);
-  background: var(--surface);
+  background: var(--auth-thumb);
   box-shadow:
-    0 1px 2px rgb(16 24 40 / 8%),
-    0 4px 12px -4px rgb(16 24 40 / 12%);
+    0 1px 2px rgba(0, 0, 0, 0.06),
+    0 4px 12px -4px rgba(0, 0, 0, 0.1);
   pointer-events: none;
   /* 1.3 只留一点回弹：能看出“果冻”，但不会明显冲过头 */
   transition:
@@ -9879,8 +9842,8 @@ html.vt-morph .detail {
   border: 1px solid color-mix(in srgb, var(--danger) 24%, var(--auth-input-border));
   background: var(--surface);
   box-shadow:
-    0 1px 2px rgb(16 24 40 / 6%),
-    0 8px 18px -12px rgb(16 24 40 / 34%);
+    0 1px 2px rgba(0, 0, 0, 0.05),
+    0 8px 18px -12px rgba(0, 0, 0, 0.18);
   color: color-mix(in srgb, var(--danger) 72%, var(--text));
 }
 
@@ -9932,7 +9895,7 @@ html.vt-morph .detail {
   border-color: color-mix(in srgb, var(--danger) 30%, var(--auth-input-border));
   background: var(--surface);
   box-shadow:
-    0 1px 2px rgb(16 24 40 / 6%),
+    0 1px 2px rgba(0, 0, 0, 0.05),
     0 4px 12px -6px color-mix(in srgb, var(--danger) 26%, transparent);
 }
 
@@ -9947,7 +9910,7 @@ html.vt-morph .detail {
 .auth-form.is-invalid .ant-input-affix-wrapper:focus-within {
   border-color: color-mix(in srgb, var(--danger) 40%, var(--auth-input-border));
   box-shadow:
-    0 1px 2px rgb(16 24 40 / 6%),
+    0 1px 2px rgba(0, 0, 0, 0.05),
     0 6px 16px -6px color-mix(in srgb, var(--danger) 30%, transparent);
 }
 
@@ -10153,8 +10116,8 @@ html.vt-morph .detail {
   border: 1px solid var(--border);
   border-radius: var(--r-16);
   box-shadow:
-    0 18px 40px -24px rgb(16 24 40 / 42%),
-    0 2px 6px rgb(16 24 40 / 6%);
+    0 18px 40px -24px rgba(0, 0, 0, 0.28),
+    0 2px 6px rgba(0, 0, 0, 0.05);
 }
 
 .acct-pop {

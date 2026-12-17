@@ -478,9 +478,6 @@ export function ComposeModal({
                 placeholder="收件邮箱地址"
                 aria-label="目标会话"
               />
-              <div className="compose-field__hint">
-                留空会复用该平台最近一封邮件往来的地址；首次给新地址发信时直接填写即可。
-              </div>
             </>
           ) : (
             <>
@@ -575,12 +572,9 @@ export function ComposeModal({
                     data-testid="compose-target"
                     optionRender={(option) => renderTargetOption(option.data)}
                   />
-                  {platform !== Platform.WECHAT && (
+                  {platform !== Platform.WECHAT && targetOptions.length === 0 && (
                     <div className="compose-field__hint">
-                      {targetOptions.length === 0
-                        ? platformDirectory?.reason
-                          || `还没有可发送的${isGroup ? '群聊' : '个人'}，收到消息后会出现在这里。`
-                        : platformDirectory?.reason || '可从收件箱会话和平台名录中选择。'}
+                      {`还没有可发送的${isGroup ? '群聊' : '个人'}，收到消息后会出现在这里。`}
                     </div>
                   )}
                 </>
@@ -632,25 +626,17 @@ export function ComposeModal({
                   </Radio>
                   <Radio value="bot">机器人</Radio>
                 </Radio.Group>
-                <div className="compose-field__hint">
-                  当前默认用{effectiveSend === 'user' ? '本人' : '机器人'}身份发送，可切换。
-                </div>
               </>
             ) : effectiveSend === 'mock' ? (
-              <>
-                <IdentityTag role="mock" action="send" />
-                <div className="compose-field__hint">
-                  演示模式：不会真的发出去。
-                </div>
-              </>
+              <IdentityTag role="mock" action="send" />
             ) : (
               <>
                 <IdentityTag role={effectiveSend === 'user' ? 'user' : 'bot'} action="send" />
-                <div className="compose-field__hint">
-                  {effectiveSend === 'user'
-                    ? `会用你自己的账号${identity.user.displayName ? `（${identity.user.displayName}）` : ''}发出去。`
-                    : '你还没连接本人账号，暂时只能用机器人身份发送。'}
-                </div>
+                {effectiveSend !== 'user' && (
+                  <div className="compose-field__hint">
+                    你还没连接本人账号，暂时只能用机器人身份发送。
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -672,9 +658,6 @@ export function ComposeModal({
             左侧小字说明 4000 与回复框 2000 的差异来源，来源依据见 COMPOSE_TEXT_MAX 注释。
           */}
           <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
-            <span className="compose-field__hint" style={{ marginTop: 0 }}>
-              主动发送为出站正文，上限 {COMPOSE_TEXT_MAX} 字（回复框为 2000）
-            </span>
             <span className="composer__count" aria-live="off" data-testid="compose-count">
               {text.length} / {COMPOSE_TEXT_MAX}
             </span>
@@ -725,9 +708,6 @@ export function ComposeModal({
           >
             <CheckSquareOutlined aria-hidden="true" /> 同时加为待办
           </Checkbox>
-          <div className="compose-field__hint">
-            勾选后这条消息同时进「待办」。
-          </div>
           {todoEnabled && (
             <div className="compose-todo__fields">
               <div>

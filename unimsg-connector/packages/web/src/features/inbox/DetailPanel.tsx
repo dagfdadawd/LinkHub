@@ -53,7 +53,7 @@ import { AvatarBadge } from '../../components/AvatarBadge';
 import { IdentityTag } from '../../components/IdentityTag';
 import { PlatformTag } from '../../components/PlatformTag';
 import { StatusBadge } from '../../components/StatusBadge';
-import { AiSuggestion } from './AiSuggestion';
+import { AiRobotIcon, AiSuggestion } from './AiSuggestion';
 import { ForwardModal } from './ForwardModal';
 import { PrioritySelect } from './PrioritySelect';
 import { ReplyComposer } from './ReplyComposer';
@@ -61,6 +61,7 @@ import { StatusActions } from './StatusActions';
 import { StatusFlow } from './StatusFlow';
 import { usePreferences } from '../settings/preferences';
 import { TodoEditor } from '../todos/TodoEditor';
+import './detail-apple.css';
 
 /** 把焦点交给回复框：工作台的主操作是「回复」，不该让人再找一次输入框 */
 function focusComposer() {
@@ -272,6 +273,8 @@ function MessageWorkbench({
   const [messageInfoOpen, setMessageInfoOpen] = useState(false);
   const [todoTarget, setTodoTarget] = useState<UnifiedMessage | null>(null);
   const aiPanelId = useId();
+  /** 有 AI 助手可用（桌面会话 / 关闭了 AI 草稿时不渲染面板与入口） */
+  const aiEnabled = !message.desktop && prefs.showAiDraft;
 
   const showReplyEditor = () => {
     setShowAiView(false);
@@ -419,27 +422,7 @@ function MessageWorkbench({
   const delivery = message.status === MsgStatus.FAILED && rawDeliveryLabel.kind === 'mock'
     ? { text: '发送失败（未送达平台）', kind: 'none' as const }
     : rawDeliveryLabel;
-  // 回复将以哪种身份发出：只有「平台整体 Mock」才说模拟发送；
-  // identity=user 但未登录时发送会失败，提示去登录，不能假称已模拟发送（UI 二轮复验 P2-4）。
   const account = state.accounts.find((a) => a.platform === replyTarget.platform);
-  const platformMock = account?.identity
-    ? account.identity.effectiveSend === 'mock' && account.identity.effectiveReceive === 'mock'
-    : account?.mode === 'mock';
-  const channel = account?.identity;
-  const receivedAs = replyTarget.receivedAs;
-  const sameIdentity = receivedAs && channel?.policy === 'auto'
-    && (receivedAs === 'bot' ? channel.botAvailable : channel.user.linked);
-  const replyIdentity = platformMock || isSimulatedMessage(replyTarget) ? 'mock' : sameIdentity ? receivedAs : channel?.effectiveSend;
-  const replyUserUnlinked = replyIdentity === 'user' && !account?.identity?.user.linked;
-  const replyIdentityHint = replyIdentity === 'user'
-    ? replyUserUnlinked
-      ? '本人身份未登录：发送会失败，请先到「连接账号」完成钉钉本人登录'
-      : '以你本人账号发出'
-    : replyIdentity === 'bot'
-      ? '以机器人身份发出'
-      : replyIdentity === 'mock'
-        ? '演示模式：不会真的发到平台'
-        : '';
 
   async function handleSend(attachments: OutboundAttachment[] = []) {
     const content = text.trim();
@@ -1061,7 +1044,9 @@ function MessageWorkbench({
 
   return (
     <div className="detail detail--workbench" data-testid="detail-panel">
-      <div className={`wb${!message.desktop && prefs.showAiDraft && showAiView ? ' wb--ai-view' : ''}`}>
+      <div
+        className={`wb${aiEnabled ? ' wb--ai-enabled' : ''}${aiEnabled && showAiView ? ' wb--ai-view wb--ai-open' : ''}`}
+      >
         <header className="chat-head">
           <div className="chat-head__lead">
             {onToggleList && (
@@ -1108,6 +1093,16 @@ function MessageWorkbench({
                 </time>
               </div>
             </div>
+            {/* 状态 / 优先级 / 身份与标题同行：不再单独占一行高度 */}
+            <div className="chat-head__tags">
+              <StatusBadge status={message.status} small />
+              <PrioritySelect message={priorityTarget} />
+              {message.needsReview && <span className="chip chip--warn">需人工确认</span>}
+              {message.done && <span className="chip chip--done">已完成</span>}
+              {message.desktop ? <span className="chip">桌面会话 · {message.desktop.confirmedAt ? '本人确认' : '选取收录'}</span>
+                : isSimulatedMessage(message) ? <IdentityTag role="mock" action={isOut(message)?'send':'receive'} />
+                : message.receivedAs && <IdentityTag role={message.receivedAs} action="receive" />}
+            </div>
           </div>
 
           <div className="chat-head__actions">
@@ -1121,16 +1116,6 @@ function MessageWorkbench({
                 aria-label="标为未读"
               />
             </Tooltip>
-            <Tooltip title="回复这个会话（R）">
-              <Button
-                className="chat-head__shortcut"
-                size="small"
-                type="text"
-                icon={<MessageOutlined />}
-                onClick={showReplyEditor}
-                aria-label="回复"
-              />
-            </Tooltip>
             <Button
               className="chat-head__shortcut chat-head__todo"
               size="small"
@@ -1140,7 +1125,7 @@ function MessageWorkbench({
             >
               {message.type === 'todo' ? '编辑待办' : '转待办'}
             </Button>
-            {!message.desktop && prefs.showAiDraft && (
+            {aiEnabled && (
               <Button
                 className="chat-head__ai-toggle"
                 size="small"
@@ -1155,19 +1140,24 @@ function MessageWorkbench({
               <Button size="small" type="text" icon={<MoreOutlined />} aria-label="更多操作" />
             </Dropdown>
           </div>
-
-          <div className="chat-head__tags">
-            <StatusBadge status={message.status} small />
-            <PrioritySelect message={priorityTarget} />
-            {message.needsReview && <span className="chip chip--warn">需人工确认</span>}
-            {message.done && <span className="chip chip--done">已完成</span>}
-            {message.desktop ? <span className="chip">桌面会话 · {message.desktop.confirmedAt ? '本人确认' : '选取收录'}</span>
-              : isSimulatedMessage(message) ? <IdentityTag role="mock" action={isOut(message)?'send':'receive'} />
-              : message.receivedAs && <IdentityTag role={message.receivedAs} action="receive" />}
-          </div>
         </header>
 
         <div className="wb__chat">
+          {/* 默认收起：只在详情区右上角留一枚不占位的图标，点开才展开 AI 助手侧栏 */}
+          {aiEnabled && !showAiView && (
+            <button
+              type="button"
+              className="ai-fab"
+              aria-label="展开 AI 助手"
+              aria-controls={aiPanelId}
+              aria-expanded={false}
+              title="AI 智能助手"
+              data-testid="ai-assistant-toggle"
+              onClick={() => setShowAiView(true)}
+            >
+              <AiRobotIcon size={17} />
+            </button>
+          )}
           <div className="chat-scroll" ref={scrollRef} onScroll={handleChatScroll}>
             <div className="thread">
               {hiddenThreadItems > 0 && (
@@ -1220,10 +1210,12 @@ function MessageWorkbench({
           </div>
         </div>
 
-        {!message.desktop && prefs.showAiDraft && (
+        {aiEnabled && (
           <div id={aiPanelId} className="wb__ai">
             <AiSuggestion
               message={message}
+              open={showAiView}
+              onOpenChange={setShowAiView}
               onUseDraft={(draft) => {
                 editDraft(draft);
                 showReplyEditor();
@@ -1245,18 +1237,6 @@ function MessageWorkbench({
         ) : (
           <ReplyComposer
             message={replyTarget}
-            identity={(replyIdentity || todoReplyTarget) && (
-              <div className="composer__identity" data-testid="reply-identity">
-                <span className="composer__identity-label">{todoReplyTarget ? '回复此待办' : '本次回复'}</span>
-                {replyIdentity && (
-                  <Tooltip title={replyIdentityHint || undefined}>
-                    <span>
-                      <IdentityTag role={replyIdentity} action="send" />
-                    </span>
-                  </Tooltip>
-                )}
-              </div>
-            )}
             value={text}
             sending={sending}
             sendDisabled={cooldown}

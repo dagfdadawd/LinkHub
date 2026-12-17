@@ -71,7 +71,7 @@ export function HistoryImportPanel({ platform, onDone }: HistoryImportPanelProps
         </Button>
       ))}
       {result && (
-        <div role="status" aria-live="polite" style={{ flexBasis: '100%', order: 1, fontSize: 12 }}>{result}</div>
+        <div role="status" aria-live="polite" style={{ flexBasis: '100%', order: 1, fontSize: '0.8125rem' }}>{result}</div>
       )}
     </div>
   );
