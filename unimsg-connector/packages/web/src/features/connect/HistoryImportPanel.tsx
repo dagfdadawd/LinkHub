@@ -5,7 +5,7 @@
  *  - 平台未连接、或旧后端没有该接口时不显示（不误报可用）。
  */
 import { useState } from 'react';
-import { App as AntApp, Button, Typography } from 'antd';
+import { App as AntApp, Button } from 'antd';
 import { services } from '../../store';
 
 export interface HistoryImportPanelProps {
@@ -44,7 +44,7 @@ export function HistoryImportPanel({ platform, onDone }: HistoryImportPanelProps
       onDone?.();
     } catch (e) {
       const text = e instanceof Error && e.message ? e.message : '导入失败，请稍后再试';
-      setResult(text);
+      setResult(text + ' 请检查账号连接后重试。');
       toast.error(text);
     } finally {
       setBusyDays(null);
@@ -54,28 +54,24 @@ export function HistoryImportPanel({ platform, onDone }: HistoryImportPanelProps
   return (
     <div
       data-testid={`history-import-${platform}`}
-      style={{ marginTop: 10, paddingTop: 10, borderTop: '1px dashed var(--border, #eee)' }}
+      role="group"
+      aria-label="导入历史记录"
+      style={{ display: 'contents' }}
     >
-      <div style={{ fontWeight: 500 }}>导入历史记录</div>
-      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-        把开始用 LinkHub 之前的聊天补进收件箱；只导别人发来的，历史消息不会自动回复，也不做 AI 分析。
-      </Typography.Text>
-      <div style={{ display: 'flex', gap: 8, marginTop: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-        {DAY_OPTIONS.map((days) => (
-          <Button
-            key={days}
-            size="small"
-            loading={busyDays === days}
-            disabled={busyDays !== null && busyDays !== days}
-            onClick={() => void run(days)}
-          >
-            导入最近 {days} 天
-          </Button>
-        ))}
-        <span style={{ fontSize: 12, opacity: 0.65 }}>30 天可能要多等一会儿</span>
-      </div>
+      {DAY_OPTIONS.map((days) => (
+        <Button
+          key={days}
+          size="small"
+          title="只导入收到的消息，不会触发自动回复或 AI 分析"
+          loading={busyDays === days}
+          disabled={busyDays !== null && busyDays !== days}
+          onClick={() => void run(days)}
+        >
+          导入最近 {days} 天
+        </Button>
+      ))}
       {result && (
-        <div role="status" aria-live="polite" style={{ fontSize: 12, marginTop: 6 }}>{result}</div>
+        <div role="status" aria-live="polite" style={{ flexBasis: '100%', order: 1, fontSize: 12 }}>{result}</div>
       )}
     </div>
   );

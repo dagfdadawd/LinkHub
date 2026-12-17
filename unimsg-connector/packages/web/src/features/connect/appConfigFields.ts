@@ -42,7 +42,7 @@ export const APP_CONFIG_GROUPS: AppConfigGroupDef[] = [
       { key: 'contactSearch', type: 'switch', label: '允许按姓名查通讯录', optional: true,
         envKey: 'FEISHU_CONTACT_SEARCH', note: '请管理员先开通「搜索用户」权限并发布应用。重启 LinkHub 后重新授权。' },
       { key: 'watchGroups', label: '接收普通发言的群', optional: true, placeholder: 'oc_…，多个群用逗号分隔',
-        envKey: 'FEISHU_WATCH_GROUPS', note: '从「飞书接入检查」复制你有权接收的群 ID。其他群只收 @你的消息。' },
+        envKey: 'FEISHU_WATCH_GROUPS', note: '在飞书卡片点「检查连接状态」，检查通过后可查找并复制你有权接收的群 ID。其他群只收 @你的消息。' },
       {
         key: 'verifyToken',
         label: 'Verification Token',

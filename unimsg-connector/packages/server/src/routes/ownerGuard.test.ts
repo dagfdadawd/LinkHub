@@ -171,6 +171,8 @@ test('普通成员写机器级接口仍 403；读接口放行（wechat/pull、au
         const privateCheck = await request(base, 'POST', path, member, {});
         assert.equal(privateCheck.status, 403, '普通成员不能启动授权或变更接入 ' + path);
       }
+      const removeSharedMail = await request(base, 'DELETE', '/api/mail/accounts/example', member);
+      assert.equal(removeSharedMail.status, 403);
 
       const configUpdate = await request(base, 'PUT', '/api/app-config', member, { modes: { wechat: 'real' } });
       assert.equal(configUpdate.status, 403, '成员不能开启机器主人的真实微信通道');

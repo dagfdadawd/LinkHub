@@ -489,7 +489,7 @@ LinkHub 的账号只回答一个问题：**这台机器上「我是谁」**。�
 | POST | `/api/mail/accounts/test` | Bearer | 邮箱连接自检（body `{provider,address,authCode,imapHost?,smtpHost?,imapPort?,smtpPort?,imapSecure?,smtpSecure?,folders?}`）：只做 IMAP + SMTP 登录自检，**不落盘、不发信、不回显授权码**；返回中文 `imap/smtp` 明细与修复 hint |
 | POST | `/api/mail/accounts` | Bearer | 保存邮箱账号到本地文件并**热加载轮询（无需重启）**，`201`；body 可带 **`verify:true`**（先跑 IMAP/SMTP 登录自检，通过才保存并标记已验证）；普通保存的账号未验证、**不算就绪**（提示「请点『测试连接』验证」）；同地址覆盖更新；本地文件含授权码、仅本机（`DATA_DIR/mail-accounts.json` 或 `.linkhub-mail-accounts.json`，已 gitignore） |
 | POST | `/api/mail/accounts/:key/verify` | Bearer | 对已保存的本地账号跑一次真实 IMAP + SMTP 登录自检：成功写 `verifiedAt` 并热加载（下一轮开始真实收信）；失败 `200 + ok:false` 带中文 `imap/smtp` 原因；`.env` 来源返回 400 |
-| DELETE | `/api/mail/accounts/:key` | Bearer | 删除**本地导入**的邮箱账号；`.env` 来源返回 400 中文（提示改 `.env`）；不存在 404 |
+| DELETE | `/api/mail/accounts/:key` | Bearer | 移除邮箱连接并热加载。来自 `.env` 的账号会在本地标记为停用，重启后继续生效。账号不存在时返回 404。 |
 | GET | `/api/messages` | Bearer | 消息列表，支持 `?platform=&status=`；服务端搜索 / 分页：`?q=`（正文/联系人/待办标题子串）、`?before=`（createdAt 时间游标）、`?limit=`（最新 N 条降序，上限 2000）；三者都不传 = 全量 |
 | GET | `/api/messages/:id` | Bearer | 消息详情（`:id` 传 `traceId`；消息内含 `delivery` 投递标注、`receivedAs` 接收身份，发送失败时有 `failureReason` 可读原因 + 详情页「重试发送」） |
 | GET | `/api/messages/:id/attachments/:index/download` | Bearer | 下载附件（`:id` 传 `traceId`；`?field=replyAttachments` 下载回复附件）。钉钉走 `fileId`/`mediaId` + `dws`，飞书走 `file_key`（按 `receivedAs`/`delivery.identity` 选本人或机器人 token），微信走桥的 `GET /file`（只允许微信文件目录/桥 outbox 白名单），邮件按 `externalId` 里的 `account:folder:uid` 重取原始报文、解出同名 MIME part（原信已删除/归档返回 404，50MB 上限）；返回二进制 + 中文 `Content-Disposition`；图片预览 data URL 可直接还原，既无平台资源也无预览的演示 / 主动发送附件返回 409 |

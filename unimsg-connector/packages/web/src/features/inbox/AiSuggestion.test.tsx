@@ -78,6 +78,18 @@ describe('AiSuggestion 识别来源标注', () => {
 
 
 describe('AiSuggestion 三标签面板（消息分析 / 智能回复 / 快捷工具）', () => {
+  it('侧栏箭头收起后可重新展开到原来的标签', () => {
+    setup();
+    fireEvent.click(screen.getByRole('tab', { name: '智能回复' }));
+    fireEvent.click(screen.getByRole('button', { name: '收起 AI 助手' }));
+    const expand = screen.getByRole('button', { name: '展开 AI 助手' });
+    expect(expand).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('complementary', { name: 'AI 智能助手' })).toHaveClass('ai-panel--collapsed');
+    fireEvent.click(expand);
+    expect(screen.getByRole('button', { name: '收起 AI 助手' })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('tab', { name: '智能回复' })).toHaveAttribute('aria-selected', 'true');
+  });
+
   it('默认停在「消息分析」，切到「智能回复」显示草稿与操作', () => {
     render(
       <AiSuggestion

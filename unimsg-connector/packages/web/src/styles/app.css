@@ -5973,11 +5973,6 @@ html.vt-morph .detail {
   color: var(--text-3);
 }
 
-.mail-accounts__env-hint {
-  font-size: 0.7188rem;
-  color: var(--text-3);
-}
-
 .mail-accounts__empty {
   padding: 10px 12px;
   border: 1px dashed var(--border);
@@ -7510,7 +7505,7 @@ html.vt-morph .detail {
 .wb {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
   height: 100%;
   min-height: 0;
 }
@@ -7520,6 +7515,7 @@ html.vt-morph .detail {
 }
 
 .wb__chat {
+  grid-area: 2 / 1;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -7528,6 +7524,7 @@ html.vt-morph .detail {
 }
 
 .wb__ai {
+  grid-area: 2 / 2;
   display: flex;
   min-width: 0;
   min-height: 0;
@@ -7619,6 +7616,30 @@ html.vt-morph .detail {
   display: none;
 }
 
+@container conversation (width > 719px) {
+  .wb:has(> .wb__ai > .ai-panel--collapsed) {
+    grid-template-columns: minmax(0, 1fr) 50px;
+  }
+
+  .ai-panel--collapsed {
+    align-self: start;
+  }
+
+  .ai-panel--collapsed .ai-panel__head {
+    justify-content: center;
+    padding: 2px 0;
+  }
+
+  .ai-panel--collapsed .ai-panel__collapse {
+    margin-left: 0;
+  }
+
+  .ai-panel--collapsed .ai-panel__head > :not(.ai-panel__collapse),
+  .ai-panel--collapsed .ai-panel__content {
+    display: none;
+  }
+}
+
 @container conversation (max-width: 719px) {
   .wb:has(> .wb__ai) {
     grid-template-columns: minmax(0, 1fr);
@@ -7634,9 +7655,11 @@ html.vt-morph .detail {
   }
 
   .wb--ai-view .wb__chat {
-    grid-area: 2 / 1;
     visibility: hidden;
-    opacity: 0;
+  }
+
+  .wb__ai .ai-panel__collapse {
+    display: none;
   }
 
   .chat-head__ai-toggle.ant-btn {
@@ -7835,16 +7858,11 @@ html.vt-morph .detail {
 
 /* 底部回复区 */
 .chat-foot {
-  flex: 0 0 auto;
+  grid-area: 3 / 1 / 4 / -1;
+  min-width: 0;
   padding: 10px 22px 16px;
   border-top: 1px solid var(--border);
   background: var(--surface);
-}
-
-.chat-foot > * {
-  max-width: 900px;
-  margin-left: auto;
-  margin-right: auto;
 }
 
 /* ---------------- 回复编辑器 ---------------- */
@@ -7860,9 +7878,16 @@ html.vt-morph .detail {
     box-shadow var(--dur-fast) var(--ease-out);
 }
 
-.composer:focus-within {
-  border-color: var(--brand);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 14%, transparent);
+.composer.chat-foot {
+  padding: 10px 22px 16px;
+  border-width: 1px 0 0;
+  border-radius: 0;
+  box-shadow: none;
+  cursor: text;
+}
+
+.composer.chat-foot:focus-within {
+  border-top-color: var(--brand);
 }
 
 .composer .ant-input {
@@ -7938,7 +7963,7 @@ html.vt-morph .detail {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  padding-bottom: 8px;
+  padding-bottom: 0;
   font-size: 0.75rem;
   color: var(--text-3);
 }
@@ -8009,7 +8034,8 @@ html.vt-morph .detail {
 .ai-panel__collapse {
   margin-left: auto;
   width: 26px;
-  height: 26px;
+  height: 28px;
+  flex: 0 0 26px;
   display: grid;
   place-items: center;
   border: 0;
@@ -8025,6 +8051,13 @@ html.vt-morph .detail {
 .ai-panel__collapse:hover {
   background: var(--surface);
   color: var(--text);
+}
+
+.ai-panel__content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .ai-tabs {
@@ -8493,7 +8526,8 @@ html.vt-morph .detail {
     padding: 16px 16px 8px;
   }
 
-  .chat-foot {
+  .chat-foot,
+  .composer.chat-foot {
     padding: 8px 16px 14px;
   }
 }
@@ -8513,10 +8547,6 @@ html.vt-morph .detail {
   .list-pane {
     border-right: 0;
   }
-
-  .chat-foot > * {
-    max-width: none;
-  }
 }
 
 @media (max-width: 640px) {
@@ -8532,7 +8562,8 @@ html.vt-morph .detail {
     padding: 14px 14px 6px;
   }
 
-  .chat-foot {
+  .chat-foot,
+  .composer.chat-foot {
     padding: 8px 14px 12px;
   }
 }
@@ -8564,7 +8595,7 @@ html.vt-morph .detail {
 }
 
 /* 面板级的低精度提示：贴在标签下方，不占某个标签的内容区 */
-.ai-panel > .ai-precision {
+.ai-panel__content > .ai-precision {
   margin: 0 12px 8px;
 }
 

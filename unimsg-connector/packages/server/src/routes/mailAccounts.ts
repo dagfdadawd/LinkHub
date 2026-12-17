@@ -4,7 +4,7 @@
  *  - GET    /api/mail/accounts        本地 + .env 账号脱敏列表（授权码永不下发）
  *  - POST   /api/mail/accounts/test   只做 IMAP/SMTP 登录自检（不落盘、不发信、不打印授权码）
  *  - POST   /api/mail/accounts        校验 + 保存到本地文件 + 热加载轮询（无需重启）
- *  - DELETE /api/mail/accounts/:key   只允许删本地导入账号；.env 来源 → 400 中文提示
+ *  - DELETE /api/mail/accounts/:key   移除连接并热加载轮询；.env 来源记录为停用
  *
  * 安全：authCode 只在服务端内存/本地文件中；响应、日志、错误信息都不含授权码。
  */
@@ -240,7 +240,7 @@ export function mailAccountsRouter(deps: MailAccountsRouterDeps = {}): Router {
   r.delete('/mail/accounts/:key', (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     try {
-      const { removed, snapshot } = store(req).remove(String(req.params.key ?? ''));
+      const { removed } = store(req).remove(String(req.params.key ?? ''));
       res.json({
         ok: true,
         data: {
@@ -252,7 +252,6 @@ export function mailAccountsRouter(deps: MailAccountsRouterDeps = {}): Router {
           hotReloaded: true,
         },
       });
-      void snapshot;
     } catch (e) {
       sendError(res, e);
     }

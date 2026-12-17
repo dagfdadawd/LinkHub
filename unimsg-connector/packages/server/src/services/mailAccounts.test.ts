@@ -2,7 +2,7 @@
  * 邮箱账号运行时导入（个人版「连接账号」页）单测：
  *  - 输入校验/预设推导/脱敏；
  *  - 本地文件加载/合并（file 覆盖 env + warn）/增删/热加载回调；
- *  - 授权码永不出现在脱敏视图；env 来源不可删（400 语义）。
+ *  - 授权码永不出现在脱敏视图；移除 env 连接在重启后仍生效。
  * 全部使用临时文件，不连网络、不碰真实账号。
  */
 import { test, after, beforeEach } from 'node:test';
@@ -192,9 +192,14 @@ test('Store：启动合并 env+file（file 覆盖同 key + warn）、热加载�
   assert.ok(!config.mail.accounts.some((a) => a.key === 'runtime'));
   assert.equal(changes.at(-1), '删除邮箱账号');
   assert.ok(!loadMailAccountsFile(file).entries.some((a) => a.key === 'runtime'));
+
+  const removedOverride = store.remove('envmail');
+  assert.equal(removedOverride.removed.address, 'override@qq.com');
+  assert.deepEqual(removedOverride.snapshot.accounts.map((account) => account.key), ['newmail']);
+  assert.deepEqual(loadMailAccountsFile(file).disabledEnvKeys, ['envmail']);
 });
 
-test('Store：env 来源账号不可删（中文错误）、不存在的 key 404、无显式 MAIL_ENABLED 时自动启用轮询', () => {
+test('Store：移除 env 连接后立即停止使用，冷启动继续隐藏，可手动重新添加', () => {
   const dir = tempDir();
   const file = join(dir, 'mail-accounts.json');
   resetConfig([envAccount()]);
@@ -205,10 +210,26 @@ test('Store：env 来源账号不可删（中文错误）、不存在的 key 404
   store.init();
   assert.equal(config.mail.enabled, true, '有账号且未显式关闭 → 自动启用轮询');
 
-  assert.throws(
-    () => store.remove('envmail'),
-    (e: unknown) => e instanceof MailAccountsError && e.code === 'env-source' && /来自 \.env/.test(e.message),
-  );
+  assert.equal(store.remove('ENVMAIL').removed.key, 'envmail');
+  assert.deepEqual(config.mail.accounts, []);
+  assert.equal(config.mail.enabled, false);
+  assert.equal(config.runtime[Platform.MAIL].canSend, false);
+  assert.deepEqual(loadMailAccountsFile(file).disabledEnvKeys, ['envmail']);
+  assert.ok(!readFileSync(file, 'utf8').includes('env-secret-code'));
+
+  resetConfig([envAccount()]);
+  const restarted = new MailAccountsStore({ file, log: () => {}, warn: () => {} });
+  assert.deepEqual(restarted.init().masked, []);
+  assert.equal(restarted.accountOf('envmail'), undefined);
+  restarted.addOrUpdate({ key: 'envmail', address: 'env@qq.com', authCode: 'new-code' });
+  assert.equal(restarted.markVerified('envmail').snapshot.masked[0]?.source, 'file');
+  assert.deepEqual(restarted.remove('envmail').snapshot.accounts, []);
+});
+
+test('Store：不存在或输入无效时不写文件', () => {
+  const file = join(tempDir(), 'mail-accounts.json');
+  const store = new MailAccountsStore({ file, log: () => {}, warn: () => {} });
+  store.init();
   assert.throws(
     () => store.remove('nope'),
     (e: unknown) => e instanceof MailAccountsError && e.code === 'not-found',

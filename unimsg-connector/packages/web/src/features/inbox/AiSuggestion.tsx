@@ -1,15 +1,15 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import type { ReactNode } from 'react';
 import { App as AntApp, Button, Tooltip } from 'antd';
 import {
   CheckOutlined,
   CopyOutlined,
-  DownOutlined,
   HistoryOutlined,
+  LeftOutlined,
   LoadingOutlined,
   MailOutlined,
   ReloadOutlined,
-  UpOutlined,
+  RightOutlined,
 } from '@ant-design/icons';
 import type { UnifiedMessage } from '../../types';
 import { IntentTag } from '../../components/IntentTag';
@@ -96,6 +96,8 @@ export function AiSuggestion({
 }) {
   const { message: toast } = AntApp.useApp();
   const [open, setOpen] = useState(true);
+  const contentId = useId();
+  const toggleLabel = open ? '收起 AI 助手' : '展开 AI 助手';
   const [tab, setTab] = useState<AiTab>('analyze');
   /** 高光块按序号平移：三栏等宽，位置不依赖测量 */
   const tabIndex = Math.max(0, TABS.findIndex((item) => item.key === tab));
@@ -148,7 +150,7 @@ export function AiSuggestion({
   ].filter(Boolean) as Array<{ key: string; icon: ReactNode; label: string; onClick: () => void }>;
 
   return (
-    <aside className="ai-panel" aria-label="AI 智能助手">
+    <aside className={open ? 'ai-panel' : 'ai-panel ai-panel--collapsed'} aria-label="AI 智能助手">
       <header className="ai-panel__head">
         <span className="ai-panel__icon" aria-hidden="true">
           <AiMark size={15} />
@@ -172,16 +174,17 @@ export function AiSuggestion({
         <button
           type="button"
           className="ai-panel__collapse"
-          aria-label={open ? '收起 AI 助手' : '展开 AI 助手'}
+          aria-label={toggleLabel}
+          title={toggleLabel}
           aria-expanded={open}
+          aria-controls={contentId}
           onClick={() => setOpen((v) => !v)}
         >
-          {open ? <UpOutlined /> : <DownOutlined />}
+          {open ? <RightOutlined /> : <LeftOutlined />}
         </button>
       </header>
 
-      {open && (
-        <>
+      <div className="ai-panel__content" id={contentId}>
           <div className="ai-tabs" role="tablist" aria-label="AI 功能">
             {/* 选中高光：一块随标签切换滑动的白片，动效与侧栏导航同一套弹簧曲线 */}
             <span
@@ -352,8 +355,7 @@ export function AiSuggestion({
               </section>
             )}
           </div>
-        </>
-      )}
+      </div>
     </aside>
   );
 }

@@ -391,9 +391,14 @@ export function startMailPoller(
         mailMark(account.key, account.folders.find(f => f.toUpperCase() === 'INBOX') ?? 'INBOX', ownerId)));
       for (const mark of evidence.keys()) if (!live.has(mark)) evidence.delete(mark);
       for (const { account, ownerId } of accounts) {
+        const isCurrentAccount = () => ownerId
+          ? isolatedAccounts?.().some(({ ownerId: activeOwner, account: active }) =>
+            activeOwner === ownerId && active.key === account.key && active.authCode === account.authCode)
+          : config.mail.accounts.includes(account);
         const folders = account.folders.length > 0 ? account.folders : ['INBOX'];
         for (const folder of folders) {
           if (stopped) return;
+          if (!isCurrentAccount()) break;
           const mark = mailMark(account.key, folder, ownerId);
           const inbox = folder.toUpperCase() === 'INBOX';
           const revision = inbox ? mailRevision(account) : '';
@@ -405,14 +410,14 @@ export function startMailPoller(
               folder,
               last,
               fetch: async (sinceUid, limit) => {
+                if (stopped || !isCurrentAccount()) throw new Error('邮箱连接已更改，停止本次导入');
                 const batch = await fetchFolder(account, sinceUid, limit, folder);
                 if (batch.failedUids?.length) partial = true;
                 return batch;
               },
               ingest: (raw) => {
                 if (stopped) throw new Error('邮箱轮询已停止');
-                if (ownerId && !isolatedAccounts?.().some(({ ownerId: activeOwner, account: active }) =>
-                  activeOwner === ownerId && active.key === account.key && active.authCode === account.authCode)) {
+                if (!isCurrentAccount()) {
                   throw new Error('邮箱连接已更改，停止本次导入');
                 }
                 return svc.ingest(Platform.MAIL, raw, ownerId, ownerId ? 'real' : undefined);
@@ -422,6 +427,7 @@ export function startMailPoller(
             });
 
             if (stopped) return;
+            if (!isCurrentAccount()) break;
             if (!parseWatermark(result.watermark)) throw new Error('收件箱检查结果无效');
             if (inbox) evidence.set(mark, { revision, ok: !partial, at: Date.now() });
             const changed = !last
@@ -443,6 +449,7 @@ export function startMailPoller(
             }
           } catch (e) {
             if (stopped) return;
+            if (!isCurrentAccount()) break;
             if (inbox) evidence.set(mark, { revision, ok: false, at: Date.now() });
             if (ownerId) console.error('[mail] 个人邮箱检查未通过，请在连接账号页查看收件状态');
             else console.error(`[mail] ${account.label}/${folder} 轮询失败:`, errMessage(e));

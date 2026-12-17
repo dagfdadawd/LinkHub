@@ -180,20 +180,23 @@ test('邮箱接口：GET 脱敏列表（无授权码）、POST test 调注入实
   });
 });
 
-test('邮箱接口：.env 来源账号 DELETE → 400 中文（提示改 .env）', async () => {
+test('邮箱接口：可移除 .env 来源账号并热加载，响应不含授权码', async () => {
+  const changes: string[] = [];
   config.mail.accounts.push(envAccount());
-  const store = makeStore();
+  const store = makeStore(changes);
   store.init();
   await withServer({ store }, async (base) => {
     const list = await call(base, 'GET', '/api/mail/accounts');
     assert.equal(list.json.data.accounts[0].source, 'env');
-    assert.equal(list.json.data.accounts[0].removable, false);
+    assert.equal(list.json.data.accounts[0].removable, true);
     assert.ok(!JSON.stringify(list.json).includes('env-secret-code'));
 
     const res = await call(base, 'DELETE', '/api/mail/accounts/envmail');
-    assert.equal(res.status, 400);
-    assert.match(res.json.error, /来自 \.env/);
-    assert.match(res.json.error, /MAIL_ENVMAIL/);
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.json.data.removed, { key: 'envmail', label: '.env 邮箱', address: 'e**@qq.com' });
+    assert.ok(!JSON.stringify(res.json).includes('env-secret-code'));
+    assert.equal(changes.at(-1), '删除邮箱账号');
+    assert.deepEqual((await call(base, 'GET', '/api/mail/accounts')).json.data.accounts, []);
   });
 });
 test('POST /api/mail/accounts/:key/verify：成功写 verifiedAt；失败保持未验证；env 来源 400', async () => {

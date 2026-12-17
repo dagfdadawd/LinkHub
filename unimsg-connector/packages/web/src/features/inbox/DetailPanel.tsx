@@ -1218,41 +1218,6 @@ function MessageWorkbench({
               )}
             </div>
           </div>
-
-          <footer className="chat-foot">
-            {!replyTarget.desktop && (replyIdentity || todoReplyTarget) && (
-              <div className="composer__identity" data-testid="reply-identity">
-                <span className="composer__identity-label">{todoReplyTarget ? '回复此待办' : '本次回复'}</span>
-                {/* 回复不提供身份切换：一律跟随后端平台策略（用户要换身份去「新建发送」）。
-                    这里只如实显示这次会以哪个身份发出。 */}
-                {replyIdentity && (
-                  <Tooltip title={replyIdentityHint || undefined}>
-                    <span>
-                      <IdentityTag role={replyIdentity} action="send" />
-                    </span>
-                  </Tooltip>
-                )}
-              </div>
-            )}
-            {replyTarget.desktop ? <DesktopReply key={replyTarget.traceId} source={replyTarget} /> : <ReplyComposer
-              message={replyTarget}
-              value={text}
-              sending={sending}
-              sendDisabled={cooldown}
-              {...(quoteTarget
-                ? {
-                  quote: {
-                    text: String(quoteTarget.body ?? '').slice(0, 120),
-                    senderName: quoteTarget.sender?.name ?? '',
-                  },
-                }
-                : {})}
-              onClearQuote={() => setQuoteTarget(null)}
-              onChange={editDraft}
-              submitRef={retryButton}
-              onSend={handleSend}
-            />}
-          </footer>
         </div>
 
         {!message.desktop && prefs.showAiDraft && (
@@ -1272,6 +1237,42 @@ function MessageWorkbench({
               onReviewTodo={() => setTodoTarget(message)}
             />
           </div>
+        )}
+        {replyTarget.desktop ? (
+          <footer className="chat-foot">
+            <DesktopReply key={replyTarget.traceId} source={replyTarget} />
+          </footer>
+        ) : (
+          <ReplyComposer
+            message={replyTarget}
+            identity={(replyIdentity || todoReplyTarget) && (
+              <div className="composer__identity" data-testid="reply-identity">
+                <span className="composer__identity-label">{todoReplyTarget ? '回复此待办' : '本次回复'}</span>
+                {replyIdentity && (
+                  <Tooltip title={replyIdentityHint || undefined}>
+                    <span>
+                      <IdentityTag role={replyIdentity} action="send" />
+                    </span>
+                  </Tooltip>
+                )}
+              </div>
+            )}
+            value={text}
+            sending={sending}
+            sendDisabled={cooldown}
+            {...(quoteTarget
+              ? {
+                quote: {
+                  text: String(quoteTarget.body ?? '').slice(0, 120),
+                  senderName: quoteTarget.sender?.name ?? '',
+                },
+              }
+              : {})}
+            onClearQuote={() => setQuoteTarget(null)}
+            onChange={editDraft}
+            submitRef={retryButton}
+            onSend={handleSend}
+          />
         )}
         {todoTarget && (
           <TodoEditor

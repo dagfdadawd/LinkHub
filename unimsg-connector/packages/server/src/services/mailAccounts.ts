@@ -11,7 +11,7 @@
  *
  * 与 .env 的关系：
  *  - 启动时把文件账号并入 `config.mail.accounts`；key 冲突时**文件覆盖 env** 并 warn（本地导入以用户最近操作为准）；
- *  - env 来源的账号不允许删（DELETE 返回 400 中文，提示去改 .env）；
+ *  - 页面移除 env 账号时，本地文件会记录停用的 key，重启后仍会跳过对应的 env 配置；
  *  - MAIL_ENABLED 未显式设置时，合并后只要有任何账号就自动启用轮询。
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -56,7 +56,7 @@ export interface MaskedMailAccount {
   smtpSecure: boolean;
   folders: string[];
   source: MailAccountSource;
-  /** 是否可删除（仅本地文件来源可删；env 来源要改 .env） */
+  /** 当前存储是否支持通过页面解除连接 */
   removable: boolean;
   /** 是否已验证（env 来源=true；本地导入需测试连接成功） */
   verified: boolean;
@@ -96,24 +96,26 @@ export function mailAccountsFilePath(env: NodeJS.ProcessEnv = process.env): stri
 }
 
 /** 读取本地文件（容错：缺失=空；损坏=带回 issue，不阻断启动） */
-export function loadMailAccountsFile(file: string): { entries: StoredMailAccount[]; issues: string[] } {
+export function loadMailAccountsFile(file: string): { entries: StoredMailAccount[]; disabledEnvKeys: string[]; issues: string[] } {
   const issues: string[] = [];
-  if (!existsSync(file)) return { entries: [], issues };
+  if (!existsSync(file)) return { entries: [], disabledEnvKeys: [], issues };
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(file, 'utf8'));
   } catch (e) {
     issues.push(`本地邮箱账号文件解析失败（${file}）：${e instanceof Error ? e.message : String(e)}；已忽略`);
-    return { entries: [], issues };
+    return { entries: [], disabledEnvKeys: [], issues };
   }
-  const rawList = Array.isArray(parsed)
-    ? parsed
-    : (parsed && typeof parsed === 'object'
-      ? (parsed as Record<string, unknown>).accounts
-      : undefined);
+  const record = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? parsed as Record<string, unknown>
+    : undefined;
+  const rawList = Array.isArray(parsed) ? parsed : record?.accounts;
+  const disabledEnvKeys = Array.isArray(record?.disabledEnvKeys)
+    ? record.disabledEnvKeys.filter((key): key is string => typeof key === 'string')
+    : [];
   if (!Array.isArray(rawList)) {
     issues.push(`本地邮箱账号文件结构不对（${file}）：应为 { "accounts": [...] } 或数组；已忽略`);
-    return { entries: [], issues };
+    return { entries: [], disabledEnvKeys, issues };
   }
   const entries: StoredMailAccount[] = [];
   rawList.forEach((item, index) => {
@@ -132,17 +134,18 @@ export function loadMailAccountsFile(file: string): { entries: StoredMailAccount
       : undefined;
     entries.push(verifiedAt ? { ...built.account, verifiedAt } : built.account);
   });
-  return { entries, issues };
+  return { entries, disabledEnvKeys, issues };
 }
 
 /** 写本地账号文件（原子写 + 非 Windows chmod 600；含授权码，绝不打印内容） */
-export function saveMailAccountsFile(file: string, accounts: StoredMailAccount[]): void {
+export function saveMailAccountsFile(file: string, accounts: StoredMailAccount[], disabledEnvKeys: string[] = []): void {
   const dir = dirname(file);
   mkdirSync(dir, { recursive: true });
   const payload = {
     version: 1,
     // 注意：authCode 存在本地文件里（个人版体验优先），因此文件必须 chmod 600 + gitignore
     accounts: [...accounts].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)),
+    ...(disabledEnvKeys.length > 0 ? { disabledEnvKeys: [...disabledEnvKeys].sort() } : {}),
   };
   const tmp = `${file}.${process.pid}.tmp`;
   try {
@@ -179,8 +182,9 @@ export interface MailAccountsStoreOptions {
  */
 export class MailAccountsStore {
   readonly file: string;
-  /** .env 来源账号（启动快照，运行期不可删） */
-  private envAccounts: MailAccount[];
+  /** .env 来源账号的启动快照 */
+  private readonly envAccounts: MailAccount[];
+  private disabledEnvKeys = new Set<string>();
   private fileAccounts: StoredMailAccount[] = [];
   private issues: string[] = [];
   private initialized = false;
@@ -204,6 +208,7 @@ export class MailAccountsStore {
       this.initialized = true;
       const loaded = loadMailAccountsFile(this.file);
       this.fileAccounts = loaded.entries;
+      this.disabledEnvKeys = new Set(loaded.disabledEnvKeys);
       this.issues = loaded.issues;
       for (const issue of this.issues) this.warn(`[mail] ${issue}`);
       this.applyMerged();
@@ -215,7 +220,7 @@ export class MailAccountsStore {
   /** 当前快照（脱敏视图可直接下发） */
   snapshot(): MailAccountsSnapshot {
     const sources: Record<string, MailAccountSource> = {};
-    for (const account of this.envAccounts) sources[account.key] = 'env';
+    for (const account of this.activeEnvAccounts()) sources[account.key] = 'env';
     for (const account of this.fileAccounts) sources[account.key] = 'file';
     const accounts = this.isolated ? [...this.fileAccounts] : [...config.mail.accounts];
     return {
@@ -243,7 +248,7 @@ export class MailAccountsStore {
       smtpSecure: account.smtpSecure,
       folders: account.folders,
       source,
-      removable: source === 'file',
+      removable: true,
       verified: source === 'env' ? true : Boolean(verifiedAt),
       ...(source === 'file' && verifiedAt ? { verifiedAt } : {}),
     };
@@ -265,7 +270,7 @@ export class MailAccountsStore {
     }
     const account = built.account;
     const warnings: string[] = [];
-    const envConflict = this.envAccounts.some((a) => a.key === account.key);
+    const envConflict = this.activeEnvAccounts().some((a) => a.key === account.key);
     if (envConflict) {
       warnings.push(`账号 key「${account.key}」也存在于 .env：本地导入的配置已覆盖 .env（如需统一请直接改 .env 并删除本地账号）`);
     }
@@ -303,7 +308,7 @@ export class MailAccountsStore {
   markVerified(key: string): { account: StoredMailAccount; snapshot: MailAccountsSnapshot } {
     const normalized = key.trim().toLowerCase();
     if (!normalized) throw new MailAccountsError('缺少账号 key', 'validation');
-    if (this.envAccounts.some((a) => a.key === normalized)) {
+    if (this.sourceOf(normalized) === 'env' && this.accountOf(normalized)) {
       throw new MailAccountsError(
         `邮箱账号「${normalized}」来自 .env：默认视为已验证，无需在页面验证（要改凭据请修改 .env 并重启）。`,
         'env-source',
@@ -321,30 +326,29 @@ export class MailAccountsStore {
     return { account: this.fileAccounts[index]!, snapshot: this.snapshot() };
   }
 
-  /** 删除本地账号；env 来源的 key 抛 MailAccountsError('env-source') */
+  /** 移除运行中的连接，同时防止同 key 的 env 配置在重启或删除覆盖项后恢复。 */
   remove(key: string): { removed: MailAccount; snapshot: MailAccountsSnapshot } {
     const normalized = key.trim().toLowerCase();
     if (!normalized) throw new MailAccountsError('缺少账号 key', 'validation');
-    if (this.envAccounts.some((a) => a.key === normalized)) {
-      throw new MailAccountsError(
-        `邮箱账号「${normalized}」来自 .env：请修改 .env 里对应的 MAIL_${normalized.toUpperCase()}_* 变量并重启，而不是在本地删除。`,
-        'env-source',
-      );
-    }
-    const index = this.fileAccounts.findIndex((a) => a.key === normalized);
-    if (index < 0) throw new MailAccountsError(`本地没有找到邮箱账号「${normalized}」（可能已删除）`, 'not-found');
-    const [removed] = this.fileAccounts.splice(index, 1);
-    try { this.persist(); } catch (e) { this.fileAccounts.splice(index, 0, removed!); throw e; }
+    const removed = this.accountOf(normalized);
+    if (!removed) throw new MailAccountsError(`本地没有找到邮箱账号「${normalized}」（可能已删除）`, 'not-found');
+    const remaining = this.fileAccounts.filter((a) => a.key !== normalized);
+    const disabled = new Set(this.disabledEnvKeys);
+    if (this.envAccounts.some((a) => a.key === normalized)) disabled.add(normalized);
+    saveMailAccountsFile(this.file, remaining, [...disabled]);
+    this.fileAccounts = remaining;
+    this.disabledEnvKeys = disabled;
     this.applyMerged();
-    this.log(`[mail] 已删除本地邮箱账号「${removed!.label}」<${maskMailAddress(removed!.address)}>（热加载）`);
+    this.log(`[mail] 已移除邮箱账号「${removed.label}」<${maskMailAddress(removed.address)}>（热加载）`);
     this.onChange('删除邮箱账号');
-    return { removed: removed!, snapshot: this.snapshot() };
+    return { removed, snapshot: this.snapshot() };
   }
 
   /** 从磁盘重新加载（外部改了文件时用；启动/删除/新增已自动刷新） */
   reloadFromDisk(): MailAccountsSnapshot {
     const loaded = loadMailAccountsFile(this.file);
     this.fileAccounts = loaded.entries;
+    this.disabledEnvKeys = new Set(loaded.disabledEnvKeys);
     this.issues = loaded.issues;
     this.applyMerged();
     this.logSummary();
@@ -352,13 +356,18 @@ export class MailAccountsStore {
   }
 
   private persist(): void {
-    saveMailAccountsFile(this.file, this.fileAccounts);
+    saveMailAccountsFile(this.file, this.fileAccounts, [...this.disabledEnvKeys]);
+  }
+
+  private activeEnvAccounts(): MailAccount[] {
+    return this.envAccounts.filter((account) => !this.disabledEnvKeys.has(account.key));
   }
 
   /** env + file 合并（file 覆盖同 key env），并同步回 config.mail.accounts */
   private applyMerged(): void {
     const merged = new Map<string, MailAccount>();
-    for (const account of this.envAccounts) merged.set(account.key, account);
+    const envAccounts = this.activeEnvAccounts();
+    for (const account of envAccounts) merged.set(account.key, account);
     for (const account of this.fileAccounts) {
       if (merged.has(account.key)) {
         this.warn(`[mail] 本地账号覆盖 .env 中同名账号 key=${account.key}（以本地文件为准）`);
@@ -371,16 +380,16 @@ export class MailAccountsStore {
     // 未显式 MAIL_ENABLED=false 时：有账号就自动启用轮询（个人版导入账号后无需再改 .env）
     if (!config.mail.enabledExplicit) config.mail.enabled = list.length > 0;
     // P0-3：按当前账号重算邮箱运行画像（否则启动时算好的 mock 永远不会变成 real）
-    this.recomputeRuntime();
+    this.recomputeRuntime(envAccounts);
   }
 
   /** 按当前账号重算 config.runtime[MAIL]（P0-3：界面添加账号后真实收发立即成立） */
-  private recomputeRuntime(): void {
+  private recomputeRuntime(envAccounts: MailAccount[]): void {
     const rt = config.runtime[Platform.MAIL];
     const verifiedFileKeys = this.fileAccounts.filter((a) => a.verifiedAt).map((a) => a.key);
     const computed = computeMailRuntimeAfterAccounts({
       policy: rt.policy,
-      envAccounts: this.envAccounts,
+      envAccounts,
       verifiedFileKeys,
     });
     rt.mode = computed.mode;

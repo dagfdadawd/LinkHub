@@ -1,18 +1,21 @@
 import { useState } from 'react';
+import type { ReactNode } from 'react';
 import { Alert, Button, Typography } from 'antd';
+import { ReloadOutlined } from '@ant-design/icons';
 import type { FeishuReadiness } from '@unimsg/shared';
 import type { ContactDirectory } from '../../services/api';
 
-export function FeishuCheck({ check, loadGroups }: {
+export function FeishuCheck({ check, loadGroups, renderActions }: {
   check: () => Promise<FeishuReadiness>;
   loadGroups: () => Promise<ContactDirectory>;
+  renderActions: (checkButton: ReactNode) => ReactNode;
 }) {
   const [result, setResult] = useState<FeishuReadiness>();
   const [groups, setGroups] = useState<ContactDirectory>();
-  const [running, setRunning] = useState('');
+  const [running, setRunning] = useState<'check' | 'groups'>();
   const [error, setError] = useState('');
   const [keyword, setKeyword] = useState('');
-  async function run(action: string) {
+  async function run(action: 'check' | 'groups') {
     setError('');
     setRunning(action);
     setGroups(undefined);
@@ -20,17 +23,19 @@ export function FeishuCheck({ check, loadGroups }: {
       if (action === 'check') { setResult(undefined); setResult(await check()); }
       else setGroups(await loadGroups());
     } catch {
-      setError('检查未完成。请确认使用的是主人账号，服务已启动。');
-    } finally { setRunning(''); }
+      setError(action === 'check' ? '飞书连接检查未完成，请确认 LinkHub 服务与网络正常后重试。' : '暂时无法读取群列表，请稍后重试。');
+    } finally { setRunning(undefined); }
   }
   const visibleGroups = groups?.items.filter(entry => entry.type === 'group' && entry.name.includes(keyword.trim())) ?? [];
-  return <details className="connect-card__advanced">
-    <summary>飞书接入检查</summary>
-    <div className="connect-card__advanced-content">
-      <p>点「检查当前应用」查看缺少的权限。只读取会话列表，不读正文，也不发消息。</p>
-      <div><Button type="primary" disabled={!!running} loading={running === 'check'} onClick={() => void run('check')}>检查当前应用</Button></div>
+  return <>
+      {renderActions(
+        <Button size="small" icon={<ReloadOutlined aria-hidden="true" />} disabled={!!running}
+          loading={running === 'check'} onClick={() => void run('check')}>
+          检查连接状态
+        </Button>,
+      )}
       {error && <Alert type="error" message={error} showIcon />}
-      {result && <section className="doctor-panel" aria-label="飞书接入检查结果">
+      {result && <section className="doctor-panel" aria-label="飞书接入检查结果" aria-live="polite">
         <header className="doctor-panel__head"><strong>{result.mode === 'mock' ? '模拟模式' : '真实通道'}</strong>
           <span>待处理 {result.checks.filter(c => c.status === 'fix').length} 项</span></header>
         <ul className="doctor-panel__list">
@@ -52,6 +57,5 @@ export function FeishuCheck({ check, loadGroups }: {
           {!visibleGroups.length && <p>未找到可见的群聊。</p>}
         </div>}
       </section>}
-    </div>
-  </details>;
+  </>;
 }

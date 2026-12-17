@@ -51,7 +51,7 @@ function AdminSteps({ step, canCheck }: Pick<Props, 'step' | 'canCheck'>) {
       <li><strong>登记登录后的返回地址。</strong> 左侧「开发配置 → 安全设置 → 重定向 URL」，添加下方完整地址并保存。
         核对协议、域名、端口和路径，不要填开发者后台地址或登录后的浏览器地址。
         {callback ? <div><Typography.Text code copyable={{ tooltips: ['复制回调地址', '已复制'] }}>{callback}</Typography.Text></div>
-          : <p>未拿到有效地址。{canCheck ? '回 LinkHub 展开「飞书接入检查」，点「检查当前应用」，核对「网页授权回调」。' : '请部署维护人核对回调地址后再点「刷新状态」。'}</p>}
+          : <p>未拿到有效地址。{canCheck ? '回 LinkHub 点「检查连接状态」，核对「网页授权回调」。' : '请部署维护人核对回调地址后再点「刷新状态」。'}</p>}
         {callback && (/^http:/.test(callback) || ['localhost', '127.0.0.1', '[::1]', '0.0.0.0'].includes(new URL(callback).hostname)) &&
           <p>本机调试地址不能直接交给外部成员使用。线上请维护人先配置可访问的 HTTPS 回调，再回来复制。</p>}
       </li>
@@ -70,7 +70,7 @@ function VerifyPersonal({ canCheck }: Pick<Props, 'canCheck'>) {
     <summary>如何检查私聊和群聊收发？</summary>
     <ol className="connect-card__steps">
       {canCheck && <>
-      <li>在此卡片展开「飞书接入检查 → 检查当前应用」。核对应用、本人账号、单聊和群聊读取、本人发送及会话读取。
+      <li>在此卡片点「检查连接状态」。核对应用、本人账号、单聊和群聊读取、本人发送及会话读取。
         「待处理」按对应提示修复，「需核实」要人工确认。检查会读取可见会话列表，不读正文，也不会发消息。</li>
       <li>要收指定群的普通发言？会话读取通过后点「查找可接收的群」，按群名查找，只复制你有权处理的群 ID。
         由机主到「高级配置 → 飞书 → 接收普通发言的群」填入，点「保存配置」，按页面提示生效。</li>
@@ -126,10 +126,10 @@ export function FeishuSetupGuide({ step, onRefresh, canCheck = true }: Props) {
       {issue ? <>
         {step.hints.length ? step.hints.map((hint, i) => <li key={i}>{hint}</li>)
           : <li>{readOnly ? '请机主完成设置。' : '请管理员检查飞书收发设置。'}</li>}
-        {!readOnly && <li>修复后{authAction ? '点「重新授权飞书」，再' : ''}回「连接账号」点「刷新状态」{canCheck ? '，再展开「飞书接入检查」核对' : ''}。</li>}
+        {!readOnly && <li>修复后{authAction ? '点「重新授权飞书」，再' : ''}回「连接账号」点{canCheck ? '「检查连接状态」' : '「刷新状态」'}。</li>}
       </> : ready ? <>
         <li>请同事发一条飞书消息。到「收件箱」回复，确认对方收到了。</li>
-        <li>{canCheck ? '收不到？展开「飞书接入检查」，点「检查当前应用」。' : '收不到？当前版本不能自动检查应用，请机主核对授权。'}</li>
+        <li>{canCheck ? '收不到？点「检查连接状态」查看各项检查结果。' : '收不到？当前版本不能自动检查应用，请机主核对授权。'}</li>
       </> : mock ? <>
         <li>{modeAction ? '点下方「改为真实模式」，再重新打开 LinkHub。' : '请管理员关闭演示模式，再重新打开 LinkHub。'}</li>
         <li>点「刷新状态」，按新提示继续。</li>

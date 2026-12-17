@@ -467,7 +467,7 @@ export class AppStore {
     await Promise.all([this.refreshOnboarding(), this.refreshAccounts()]);
   }
 
-  /** 删除本地邮箱账号（.env 来源后端会拒绝）；随后刷新授权中心与账号页 */
+  /** 移除邮箱连接，随后刷新授权中心与账号页 */
   async mailAccountDelete(key: string): Promise<void> {
     await this.api.mailAccountDelete(key);
     await Promise.all([this.refreshOnboarding(), this.refreshAccounts()]);

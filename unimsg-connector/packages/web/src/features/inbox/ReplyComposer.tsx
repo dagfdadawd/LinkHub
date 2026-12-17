@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
-import { Dropdown, Input, Tag } from 'antd';
+import type { ReactNode } from 'react';
+import { Dropdown, Input, Tag, type GetRef } from 'antd';
 import { CommentOutlined, PaperClipOutlined, SendOutlined, UploadOutlined } from '@ant-design/icons';
 import { MsgStatus } from '../../types';
 import type { UnifiedMessage, OutboundAttachment } from '../../types';
@@ -18,6 +19,7 @@ const MAX_LENGTH = 2000;
 
 export function ReplyComposer({
   message,
+  identity,
   value,
   sending,
   sendDisabled = false,
@@ -28,6 +30,7 @@ export function ReplyComposer({
   submitRef,
 }: {
   message: UnifiedMessage;
+  identity?: ReactNode;
   value: string;
   sending: boolean;
   /** 发送成功后的短暂冷却（防止手滑重复发送同一条回复） */
@@ -42,6 +45,7 @@ export function ReplyComposer({
   submitRef?: React.RefObject<HTMLButtonElement>;
 }) {
   const prefs = usePreferences();
+  const textareaRef = useRef<GetRef<typeof TextArea>>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [attachments, setAttachments] = useState<OutboundAttachment[]>([]);
   const [fileError, setFileError] = useState('');
@@ -103,7 +107,18 @@ export function ReplyComposer({
   }
 
   return (
-    <section className="composer" aria-label="回复编辑器">
+    <section
+      className="composer chat-foot"
+      aria-label="回复编辑器"
+      onClick={(event) => {
+        const target = event.target;
+        if (target === event.currentTarget
+          || (target instanceof HTMLElement && target.matches('.composer__identity, .composer__bar'))) {
+          textareaRef.current?.focus();
+        }
+      }}
+    >
+      {identity}
       {quote && (
         <div className="composer__quote" data-testid="quote-chip">
           <div className="composer__quote-body">
@@ -121,6 +136,8 @@ export function ReplyComposer({
         </div>
       )}
       <TextArea
+        ref={textareaRef}
+        aria-label="回复内容"
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={
@@ -178,7 +195,7 @@ export function ReplyComposer({
       )}
       {fileError && <div className="composer__file-error" role="alert">{fileError}</div>}
 
-      <div className="composer__bar">
+      <div className="composer__bar" role="group" aria-label="回复操作">
         {import.meta.env.VITE_REVIEW === 'true' && <button type="button" className="composer__attach"
           disabled={attachments.some(f=>f.name==='答辩安排表.txt') || (linked && attachments.length>0)}
           title="随回复附上答辩教室、签到和设备的示例文本"

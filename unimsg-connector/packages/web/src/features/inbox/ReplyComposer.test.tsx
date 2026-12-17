@@ -41,6 +41,15 @@ function setup(
 }
 
 describe('ReplyComposer', () => {
+  it('点击回复栏空白可聚焦输入框', () => {
+    const { textarea } = setup();
+    fireEvent.click(screen.getByRole('region', { name: '回复编辑器' }));
+    expect(textarea).toHaveFocus();
+    textarea.blur();
+    fireEvent.click(screen.getByRole('group', { name: '回复操作' }));
+    expect(textarea).toHaveFocus();
+  });
+
   it('空内容时发送按钮禁用，Ctrl+Enter 不触发', () => {
     const { onSend, textarea } = setup();
     expect(screen.getByTestId('send-reply')).toBeDisabled();

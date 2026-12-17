@@ -80,7 +80,7 @@ describe('飞书开通：区分员工本人、应用管理员和机主', () => {
     render(<FeishuSetupGuide step={fixture({ state: 'ready', actions: [] })} />);
     expect(screen.getByText('试着收发一条飞书消息')).toBeVisible();
     fireEvent.click(screen.getByText(/如何检查私聊和群聊收发/));
-    expect(screen.getByText(/在此卡片展开/)).toHaveTextContent('不读正文，也不会发消息');
+    expect(screen.getByText(/在此卡片点「检查连接状态」/)).toHaveTextContent('不读正文，也不会发消息');
     expect(screen.getByText(/查找可接收的群/)).toHaveTextContent('接收普通发言的群');
     expect(screen.getByText(/两个不同编号/)).toHaveTextContent('@你');
     expect(screen.getByText(/两个不同编号/)).toHaveTextContent('原会话');
